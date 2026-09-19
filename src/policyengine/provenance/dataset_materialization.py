@@ -16,6 +16,7 @@ from policyengine.utils.hashing import sha256_file
 from .manifest import (
     CountryReleaseManifest,
     _artifact_revision,
+    _dataset_for_year,
     build_hf_uri,
     dataset_logical_name,
     get_release_manifest,
@@ -179,10 +180,12 @@ def materialize_dataset(
     *,
     allow_unmanaged: bool = False,
     data_dir: Path = DEFAULT_DATA_DIR,
+    year: Optional[int] = None,
 ) -> DatasetSource:
     """Select a dataset source and return the local file used for calculation."""
 
     manifest = get_release_manifest(country_id)
+    dataset = _dataset_for_year(manifest, dataset, year)
     if dataset is None or dataset == manifest.default_dataset_uri:
         return _use_bundle_dataset(
             country_id,

@@ -23,6 +23,10 @@ from policyengine.provenance.dataset_materialization import (
     materialize_dataset,
 )
 from policyengine.provenance.manifest import (
+    _artifact_revision,
+    _dataset_for_year,
+    _dataset_years,
+    build_hf_uri,
     dataset_logical_name,
     get_release_manifest,
     resolve_dataset_reference,
@@ -432,6 +436,101 @@ def _require_self_contained_hdf5(path: str | Path) -> None:
             file.visititems(check_node)
 
 
+def _validate_annual_file_year(path: str, year: int) -> None:
+    """Reject a mislabeled producer artifact before any engine interpretation."""
+    with pd.HDFStore(path, mode="r") as store:
+        if "_time_period" not in store:
+            raise ValueError(f"Annual dataset {path} requires _time_period={year}")
+        stored = store["_time_period"]
+        if len(stored) != 1 or stored.iloc[0] != year:
+            raise ValueError(
+                f"Annual dataset {path} has _time_period={stored.tolist()}, expected {year}"
+            )
+
+
+def _annual_dataset(
+    source: DatasetSource,
+    family: str,
+    year: int,
+    input_sources: Optional[dict] = None,
+) -> PolicyEngineUSDataset:
+    _validate_annual_file_year(source.path, year)
+    identity = hashlib.sha256(
+        json.dumps(
+            {
+                "source": source.source_uri,
+                "sha256": source.bundle_dataset.sha256
+                if source.bundle_dataset is not None
+                else sha256_file(Path(source.path)),
+                "year": year,
+                "annual_input_sources": input_sources or {},
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    return PolicyEngineUSDataset(
+        id=f"{family}_{year}_{identity}",
+        name=f"{family}-year-{year}",
+        description=f"Certified annual US inputs for {year} from {family}",
+        filepath=source.path,
+        year=year,
+        metadata={
+            "annual_dataset_family": family,
+            "annual_input_sources": input_sources or {},
+            **build_runtime_dataset_provenance(
+                source.source_uri, source.path, source.bundle_dataset
+            ),
+        },
+    )
+
+
+def _annual_input_sources(manifest, dataset: Optional[str], year: int) -> dict:
+    """Freeze the history pins without fetching any earlier inputs."""
+    return {
+        str(input_year): {
+            "dataset": artifact,
+            "uri": build_hf_uri(
+                reference.repo_id or manifest.data_package.repo_id,
+                reference.path,
+                reference.revision or _artifact_revision(manifest.data_package),
+            ),
+            "sha256": reference.sha256,
+        }
+        for input_year, artifact in _dataset_years(
+            manifest, dataset, include_history=True
+        ).items()
+        if input_year <= year
+        for reference in [manifest.datasets[artifact]]
+    }
+
+
+def _validate_annual_tables(reference: dict, annual: dict, year: int) -> None:
+    for entity, baseline_table in reference.items():
+        baseline_table = pd.DataFrame(baseline_table)
+        annual_table = pd.DataFrame(annual[entity])
+        identifiers = [name for name in baseline_table if name.endswith("_id")]
+        if (
+            not baseline_table.columns.equals(annual_table.columns)
+            or len(baseline_table) != len(annual_table)
+            or not baseline_table[identifiers].equals(annual_table[identifiers])
+        ):
+            raise ValueError(
+                f"Annual {year} {entity} schema, rows or IDs differ from the source year"
+            )
+
+
+def _derived_cache_identity() -> dict:
+    from .spm import resolve_spm_selection
+
+    return {
+        "format": 1,
+        "model": _runtime_policyengine_us_metadata(),
+        "core": importlib_metadata.version("policyengine-core"),
+        "wrapper": importlib_metadata.version("policyengine"),
+        "spm": resolve_spm_selection(),
+    }
+
+
 def create_datasets(
     datasets: Optional[list[str]] = None,
     years: list[int] = [2024, 2025, 2026, 2027, 2028],
@@ -461,7 +560,27 @@ def create_datasets(
 
     dataset_requests: list[Optional[str]] = datasets or [None]
     result = {}
+    manifest = get_release_manifest("us")
     for dataset in dataset_requests:
+        annual_years = _dataset_years(manifest, dataset)
+        if annual_years:
+            family = dataset_logical_name(dataset or manifest.default_dataset)
+            for year in years:
+                _dataset_for_year(manifest, dataset, year)
+                source = materialize_dataset(
+                    "us",
+                    dataset,
+                    year=year,
+                    allow_unmanaged=allow_unmanaged,
+                    data_dir=Path(data_folder),
+                )
+                result[f"{family}_{year}"] = _annual_dataset(
+                    source,
+                    family,
+                    year,
+                    input_sources=_annual_input_sources(manifest, dataset, year),
+                )
+            continue
         # A bundle URI supplied by a region registry selects the same source
         # as its logical name.
         selection = dataset
@@ -813,7 +932,15 @@ def load_datasets(
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
     result = {}
+    manifest = get_release_manifest("us")
     for dataset in datasets:
+        if _dataset_years(manifest, dataset):
+            result.update(
+                create_datasets(
+                    datasets=[dataset], years=years, data_folder=data_folder
+                )
+            )
+            continue
         dataset_stem, identity = _year_file_request(
             dataset, data_folder, allow_local=True
         )
@@ -1509,6 +1636,30 @@ def ensure_datasets(
         Datasets keyed by artifact filename stem and year.
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
+
+    manifest = get_release_manifest("us")
+    if any(_dataset_years(manifest, dataset) for dataset in datasets):
+        result = {}
+        for dataset in datasets:
+            if _dataset_years(manifest, dataset):
+                result.update(
+                    create_datasets(
+                        datasets=[dataset],
+                        years=years,
+                        data_folder=data_folder,
+                        allow_unmanaged=allow_unmanaged,
+                    )
+                )
+            else:
+                result.update(
+                    ensure_datasets(
+                        datasets=[dataset],
+                        years=years,
+                        data_folder=data_folder,
+                        allow_unmanaged=allow_unmanaged,
+                    )
+                )
+        return result
 
     # Check that every year file exists and is current. A year file cut
     # under another register of renamed stored inputs may have lost one, so
