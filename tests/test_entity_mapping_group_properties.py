@@ -542,6 +542,26 @@ def test_divide_passes_a_whole_value_through_unchanged():
         assert mapped["value"].tolist() == [amount]
 
 
+def test_divide_splits_a_long_timedelta_to_the_nanosecond():
+    """A 2**62 ns timedelta split 2:1 keeps each share to the nanosecond.
+
+    Each share divides by the three members and then multiplies by the
+    members its household holds, so it never passes through a float.
+    """
+    mapped = _mapped(
+        _one_tax_unit([1, 1, 2], {"value": pd.Timedelta(2**62, "ns")}),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    third = 1_537_228_672_809_129_301  # 2**62 // 3
+    assert mapped["value"].tolist() == [
+        pd.Timedelta(2 * third, "ns"),
+        pd.Timedelta(third, "ns"),
+    ]
+
+
 def test_divide_rounds_a_split_decimal_once():
     """Two of three members in household 1 give it Decimal 200.00 / 3.
 

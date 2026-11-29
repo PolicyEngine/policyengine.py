@@ -99,11 +99,12 @@ def _split_object_share(value, pair_count: int, source_count: int):
     """Return pair_count / source_count of one value in an object column.
 
     Decimal, Fraction and integer values multiply by the pair count before
-    dividing, so they round at most once. A float multiplies by the ratio,
-    which stays below 1, so its share cannot overflow.
+    dividing, so they round at most once. A float divides by
+    source_count / pair_count, which is at least 1, so its share cannot
+    overflow.
     """
     if isinstance(value, (float, np.floating)):
-        return value * (pair_count / source_count)
+        return value / (source_count / pair_count)
     return value * pair_count / source_count
 
 
@@ -141,14 +142,17 @@ def map_to_entity(
 
             Group → group 'divide' gives a target holding every member of a
             source that source's value unchanged. A target holding some of
-            the members gets value * (members it holds / source members): a
-            float multiplier below 1 for numeric and timedelta columns, so no
-            share overflows, and an integer multiply then one division for
-            object columns such as Decimal. Integer and boolean columns come
-            out as float. A share smaller than its dtype can hold, such as
-            half of 1 ns, rounds. Members with no target link keep their
-            shares out of every target, and a source or member with a null id
-            belongs to no group.
+            the members gets value / (source members / members it holds) in
+            numeric and float object columns; that divisor is at least 1, so
+            no share overflows. Timedelta columns divide by the source member
+            count and then multiply by the members the target holds. Other
+            object columns, such as Decimal, take value * members it holds /
+            source members, which rounds once. Integer and boolean columns
+            come out as float. A share smaller than its dtype can hold, such
+            as half of 1 ns, rounds, and a target's total can still overflow
+            when several sources add up past the dtype's range. Members with
+            no target link keep their shares out of every target, and a
+            source or member with a null id belongs to no group.
 
     Returns:
         MicroDataFrame: The mapped data at the target entity level
@@ -419,7 +423,7 @@ def map_to_entity(
 
                 # A target holding every member of a source gets its value
                 # unchanged, with no arithmetic to round or overflow. Other
-                # rows get value * pair_count / source_count.
+                # rows get pair_count / source_count of the value.
                 split = pair_n != source_n
                 shares = linked[[target_link_key]].copy()
                 for col in agg_cols:
@@ -438,14 +442,24 @@ def map_to_entity(
                             index=values.index[split],
                             dtype=object,
                         )
+                    elif pd.api.types.is_timedelta64_dtype(values.dtype):
+                        # Timedeltas count whole nanoseconds. Dividing by the
+                        # integer source count rounds each share to the
+                        # nanosecond once, and multiplying by the smaller
+                        # pair count keeps it within range.
+                        share = values.copy()
+                        part = values[split] / source_n[split] * pair_n[split]
                     else:
-                        # The ratio stays below 1, so no share overflows. The
-                        # output dtype is that of values times the ratio
-                        # (float for integer and boolean columns), whether or
-                        # not any row splits.
-                        ratio = pair_n[split] / source_n[split]
-                        share = values.astype((values.iloc[:0] * ratio.iloc[:0]).dtype)
-                        part = values[split] * ratio
+                        # The divisor is at least 1, so no share overflows,
+                        # and it is exact when the pair count divides the
+                        # source count or is a power of 2. The output dtype is
+                        # that of values over the divisor (float for integer
+                        # and boolean columns), whether or not any row splits.
+                        divisor = source_n[split] / pair_n[split]
+                        share = values.astype(
+                            (values.iloc[:0] / divisor.iloc[:0]).dtype
+                        )
+                        part = values[split] / divisor
                     share.loc[part.index] = part
                     shares[col] = share
 
