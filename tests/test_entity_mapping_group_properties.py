@@ -13,6 +13,8 @@ These tests call the module-level function on plain tables, so they run
 without a country model under ``pytest --noconftest``.
 """
 
+import decimal
+import math
 from collections import Counter, namedtuple
 from decimal import Decimal
 from itertools import permutations
@@ -410,12 +412,13 @@ def test_divide_leaves_out_the_share_of_a_member_with_no_target_link():
     assert mapped["value"].tolist() == [50.0]
 
 
-def _one_tax_unit(households, values: dict, weights=None) -> dict:
+def _one_tax_unit(households, values: dict, weights=None, as_object=False) -> dict:
     """Tables for tax unit 7, whose members link to ``households``.
 
     ``values`` maps a column name to the tax unit's amount, kept as given so
-    integer, Decimal and other dtypes reach map_to_entity unchanged. A
-    household link of None leaves that member without a household.
+    integer, Decimal and other dtypes reach map_to_entity unchanged; Decimal
+    amounts, and every amount when ``as_object`` is set, sit in object
+    columns. A household link of None leaves that member without a household.
     """
     person = pd.DataFrame(
         {
@@ -428,7 +431,8 @@ def _one_tax_unit(households, values: dict, weights=None) -> dict:
     tax_unit = pd.DataFrame({"tax_unit_id": [7], "tax_unit_weight": 1.0})
     for column, amount in values.items():
         tax_unit[column] = pd.Series(
-            [amount], dtype=object if isinstance(amount, Decimal) else None
+            [amount],
+            dtype=object if as_object or isinstance(amount, Decimal) else None,
         )
     linked = sorted({h for h in households if h is not None})
     household = pd.DataFrame({"household_id": linked, "household_weight": 1.0})
@@ -440,8 +444,11 @@ def _one_tax_unit(households, values: dict, weights=None) -> dict:
 
 
 def test_divide_keeps_large_values_finite():
-    """Dividing before multiplying keeps the largest int64 and float64 values
-    in range: two members in one household pass on the whole amount."""
+    """No share of a large int64 or float64 amount overflows.
+
+    Members who share one household pass on the whole amount, and a split of
+    the largest float gives finite shares.
+    """
     big_int = _mapped(
         _one_tax_unit([1, 1], {"value": np.int64(2**62)}),
         "tax_unit",
@@ -458,6 +465,23 @@ def test_divide_keeps_large_values_finite():
         ["value"],
     )
     assert big_float["value"].tolist() == [1e308]
+    largest = np.finfo(np.float64).max
+    whole = _mapped(
+        _one_tax_unit([1, 1, 1], {"value": largest}),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    assert whole["value"].tolist() == [largest]
+    split = _mapped(
+        _one_tax_unit([1, 1, 2], {"value": largest}),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    assert split["value"].tolist() == pytest.approx([largest / 3 * 2, largest / 3])
 
 
 def test_divide_maps_columns_named_like_its_counts():
@@ -485,6 +509,157 @@ def test_divide_counts_members_not_their_weights():
     data = _one_tax_unit([1, 2], {"value": 100.0}, weights=[1.0, 3.0])
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     assert dict(zip(mapped["household_id"], mapped["value"])) == {1: 50.0, 2: 50.0}
+
+
+def test_divide_passes_a_whole_value_through_unchanged():
+    """A household holding every member of a tax unit gets its exact value.
+
+    The value passes through with no arithmetic, so it does not round, even
+    when Decimal traps inexact results or the amount is the smallest float or
+    1 ns.
+    """
+    with decimal.localcontext() as context:
+        context.traps[decimal.Inexact] = True
+        mapped = _mapped(
+            _one_tax_unit([1, 1, 1], {"value": Decimal("100.00")}),
+            "tax_unit",
+            "household",
+            "divide",
+            ["value"],
+        )
+    assert mapped["value"].tolist() == [Decimal("100.00")]
+    for households, amount in [
+        ([1, 1], 5e-324),
+        ([1, 1], pd.Timedelta(1, "ns")),
+    ]:
+        mapped = _mapped(
+            _one_tax_unit(households, {"value": amount}),
+            "tax_unit",
+            "household",
+            "divide",
+            ["value"],
+        )
+        assert mapped["value"].tolist() == [amount]
+
+
+def test_divide_rounds_a_split_decimal_once():
+    """Two of three members in household 1 give it Decimal 200.00 / 3.
+
+    Multiplying before dividing rounds each Decimal share once, so the
+    shares add back to 100.00.
+    """
+    mapped = _mapped(
+        _one_tax_unit([1, 1, 2], {"value": Decimal("100.00")}),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    assert mapped["value"].tolist() == [
+        Decimal("200.00") / 3,
+        Decimal("100.00") / 3,
+    ]
+    assert sum(mapped["value"]) == Decimal("100.00")
+
+
+# pandas 2 warns when map_to_entity's closing fillna downcasts an object
+# column of floats; pandas 3 keeps the column as object.
+@pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
+def test_divide_keeps_floats_in_object_columns_finite():
+    """The largest float, held in an object column, splits into finite shares."""
+    largest = np.finfo(np.float64).max
+    mapped = _mapped(
+        _one_tax_unit([1, 1, 2], {"value": largest}, as_object=True),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    assert mapped["value"].tolist() == pytest.approx([largest / 3 * 2, largest / 3])
+
+
+def test_divide_gives_integer_columns_float_shares_either_way():
+    """An integer column maps to float whether or not any unit splits."""
+    whole = _mapped(
+        _one_tax_unit([1, 1], {"value": np.int64(10)}),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    split = _mapped(
+        _one_tax_unit([1, 2], {"value": np.int64(10)}),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    assert whole["value"].dtype == np.float64
+    assert split["value"].dtype == np.float64
+    assert whole["value"].tolist() == [10.0]
+    assert split["value"].tolist() == [5.0, 5.0]
+
+
+def test_divide_gives_nothing_from_a_source_with_no_id():
+    """Rows with a null tax unit id belong to no tax unit.
+
+    Tax unit 7 has two members, one in household 1 and one with no
+    household. A tax unit row with a null id and a person with a null tax
+    unit link add nothing, so household 1 gets only tax unit 7's $50 share.
+    """
+    person = pd.DataFrame(
+        {
+            "person_id": [0, 1, 2],
+            "tax_unit_id": [7, 7, None],
+            "household_id": [1, None, 1],
+            "person_weight": 1.0,
+        }
+    )
+    household = pd.DataFrame({"household_id": [1], "household_weight": 1.0})
+    for amounts, expected in [
+        ([Decimal("100.00"), Decimal("80.00")], Decimal("50.00")),
+        ([100.0, 80.0], 50.0),
+    ]:
+        tax_unit = pd.DataFrame({"tax_unit_id": [7, None], "tax_unit_weight": 1.0})
+        tax_unit["value"] = pd.Series(
+            amounts, dtype=object if isinstance(expected, Decimal) else None
+        )
+        data = {
+            "person": MicroDataFrame(person, weights="person_weight"),
+            "tax_unit": MicroDataFrame(tax_unit, weights="tax_unit_weight"),
+            "household": MicroDataFrame(household, weights="household_weight"),
+        }
+        mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+        assert mapped["value"].tolist() == [expected]
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    st.floats(allow_nan=False, allow_infinity=False),
+    st.lists(st.integers(1, 3), min_size=1, max_size=6),
+)
+def test_divide_splits_any_finite_float_into_finite_shares(amount, households):
+    """Any finite float splits into finite shares that add back to it.
+
+    Tax unit 7's members link to households drawn from 1 to 3. A household
+    holding every member gets the amount exactly, from the largest floats to
+    the smallest.
+    """
+    mapped = _mapped(
+        _one_tax_unit(households, {"value": amount}),
+        "tax_unit",
+        "household",
+        "divide",
+        ["value"],
+    )
+    shares = mapped["value"].tolist()
+    assert all(math.isfinite(share) for share in shares)
+    if len(set(households)) == 1:
+        assert shares == [amount]
+    # Quarter each share so the total cannot overflow near the largest float.
+    assert math.fsum(share / 4 for share in shares) == pytest.approx(
+        amount / 4, rel=1e-12, abs=1e-320
+    )
 
 
 @settings(max_examples=50, deadline=None)
