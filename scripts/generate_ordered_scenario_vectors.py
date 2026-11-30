@@ -14,20 +14,21 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT))
+if __name__ == "__main__":
+    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
+    sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
 from policyengine.provenance.ordered_scenario import (  # noqa: E402
     build_ordered_scenario,
 )
-from tests import ordered_receipt_modifiers as modifiers  # noqa: E402
 
 PATH = ROOT / "src/policyengine/data/schemas/ordered_scenario_plan.v1.vectors.json"
 REVISION = {"repository": "PolicyEngine/test", "git_sha": "a" * 40}
 
 
 def build_vectors():
+    from tests import ordered_receipt_modifiers as modifiers
+
     def leaves(*functions):
         return [(function, dict(REVISION)) for function in functions]
 

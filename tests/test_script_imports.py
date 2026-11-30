@@ -3,9 +3,9 @@
 Tests import the scripts under ``scripts/`` as modules. A script that put the
 checkout's ``src`` first on ``sys.path`` when imported made every later test in
 the session read ``src/policyengine.egg-info``, which editable setuptools
-installs leave behind, as the installed distribution's metadata (#623). Only a
-script's entry point, under ``if __name__ == "__main__":``, sets up the import
-path or environment it runs with.
+installs leave behind, as the installed distribution's metadata (#623).
+Scripts can configure the interpreter when run directly. Calling an imported
+script's entry point must restore any temporary changes to the import path.
 """
 
 import json
@@ -29,8 +29,8 @@ from tests.fixtures.import_path import (
 
 SCRIPT_NAMES = sorted(path.stem for path in SCRIPTS_DIR.glob("*.py"))
 
-# Runs in a fresh interpreter, so no earlier import is cached and each script's
-# module code (and its sibling scripts') runs again for every name.
+# Runs outside pytest, with sibling scripts removed from the module cache
+# before each import. The installed policyengine package is shared.
 PROBE = """
 import importlib, json, os, sys
 
@@ -96,10 +96,7 @@ def test_importing_a_script_leaves_sys_path_alone(script_imports, name):
     outcome = script_imports[name]
     assert "error" not in outcome, outcome.get("error")
     before, after = outcome["path_before"], outcome["path_after"]
-    assert after == before, (
-        f"importing scripts/{name}.py added {[e for e in after if e not in before]} "
-        f"and removed {[e for e in before if e not in after]}"
-    )
+    assert after == before, f"importing scripts/{name}.py changed sys.path"
 
 
 @pytest.mark.parametrize("name", SCRIPT_NAMES)
@@ -181,9 +178,33 @@ def test_reordering_entries_is_a_change_exactly_when_the_order_differs(path, dat
     assert bool(import_path_changes(path, after)) == (list(after) != path)
 
 
+def test_bundle_can_run_when_imported_from_the_checkout():
+    code = """
+import os
+import sys
+
+path, environment = list(sys.path), dict(os.environ)
+from scripts import bundle, certify_data_release
+assert callable(certify_data_release.main)
+assert bundle.main(["check"]) == 0
+assert sys.path == path
+assert dict(os.environ) == environment
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=CHECKOUT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
+        ("-S", "scripts/bundle.py", "check"),
         ("scripts/certify_data_release.py", "--help"),
         ("scripts/generate_receipt_schemas.py", "--check"),
     ],

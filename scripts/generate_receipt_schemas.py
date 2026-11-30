@@ -23,9 +23,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_DIR = REPO_ROOT / "src" / "policyengine" / "data" / "schemas"
 
 if __name__ == "__main__":
-    # Write the schemas from this checkout's models, whatever is installed,
-    # without importing the country models. Only the entry point sets this up,
-    # so importing this module leaves the import path and environment alone.
+    # Write schemas from the checkout's models and default to skipping country
+    # imports.
     os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     sys.path.insert(0, str(REPO_ROOT / "src"))
 

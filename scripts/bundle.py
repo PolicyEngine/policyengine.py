@@ -372,17 +372,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "strict_tros", False) and not args.include_tros:
         parser.error("--strict-tros requires --include-tros")
+    # Commands use the sibling imports of direct script execution.
+    original_path = sys.path[:]
+    scripts_dir = str(REPO_ROOT / "scripts")
+    if scripts_dir not in original_path:
+        sys.path.insert(0, scripts_dir)
     try:
         return args.func(args)
     except ValueError as exc:
         parser.error(str(exc))
+    finally:
+        sys.path[:] = original_path
 
 
 if __name__ == "__main__":
-    # Every subcommand runs on this checkout's policyengine, whatever is
-    # installed, without importing the country models. Only the entry point
-    # sets this up, so importing this module (as tests do) leaves the import
-    # path and environment alone.
+    # Use the checkout's policyengine when a subcommand needs it, and default
+    # to skipping country imports.
     os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     sys.path[:0] = [str(REPO_ROOT / "src"), str(REPO_ROOT / "scripts")]
     raise SystemExit(main())

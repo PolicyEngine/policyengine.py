@@ -32,14 +32,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 if __name__ == "__main__":
-    # Certify with this checkout's policyengine, whatever is installed, without
-    # importing the country models. Only the entry point sets this up, so
-    # importing this module (as tests do) leaves the import path and
-    # environment alone.
+    # Certify with the checkout's policyengine and default to skipping country
+    # imports.
     os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     sys.path[:0] = [str(REPO_ROOT / "src"), str(REPO_ROOT / "scripts")]
 
-from generate_bundle_artifacts import generate  # noqa: E402
+if __package__:
+    from .generate_bundle_artifacts import generate
+else:
+    from generate_bundle_artifacts import generate
 
 from policyengine.provenance.certification import (  # noqa: E402
     REGIONAL_RELEASE_KINDS,

@@ -47,8 +47,8 @@ _IMPORT_PATH_BEFORE_COLLECTION = list(sys.path)
 def pytest_collection_finish(session):
     """Record how importing the test modules changed ``sys.path``.
 
-    ``tests/test_script_imports.py`` fails on any change; a test module that put
-    ``src`` or ``scripts`` on ``sys.path`` would leave it there for the session.
+    ``tests/test_script_imports.py`` checks for added checkout directories and
+    changes to the existing entries.
     """
 
     session.config.stash[COLLECTION_IMPORT_PATH_CHANGES] = import_path_changes(
