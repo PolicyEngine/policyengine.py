@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from importlib import metadata
 from types import SimpleNamespace
 
+import h5py
 import pytest
 
 import policyengine.provenance.dataset_materialization as materialization
@@ -166,6 +167,7 @@ def test_local_factory_records_actual_runtime_without_certificate(
     assert sim is expected
     assert receipt["compatibility_basis"] == "unverified_explicit_local_unmanaged"
     assert receipt["certified_by"] is None
+    assert receipt["country_id"] == "us"
     assert receipt["runtime_packages"] == {
         name: metadata.version(name)
         for name in (
@@ -180,6 +182,12 @@ def test_local_factory_records_actual_runtime_without_certificate(
         == hashlib.sha256(path.read_bytes()).hexdigest()
     )
     assert not any(key.startswith("certified_data") for key in receipt)
+
+
+def test_local_factory_refuses_directory_before_construction(monkeypatch, tmp_path):
+    local_factory_fixture(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="Explicit local US dataset must be a file"):
+        us_model.managed_microsimulation(dataset=str(tmp_path), allow_unmanaged=True)
 
 
 def test_local_factory_refuses_source_changes_during_construction(
@@ -287,6 +295,35 @@ def test_native_descriptor_reaches_first_constructor_with_declared_clock(
     assert sim.policyengine_bundle["native_input_period"] == "2017"
     assert list(arrays["annual_lookback_fixture"]) == ["2015"]
     assert list(arrays["monthly_fixture"]) == ["2017-01"]
+
+
+def test_native_clock_preserves_periods_in_real_us_constructor(monkeypatch, tmp_path):
+    from policyengine_core.periods import period
+
+    path = tmp_path / "native-input.h5"
+    with h5py.File(path, "w") as file:
+        file.create_dataset("person_id/2017", data=[1])
+        for entity in us_model.US_GROUP_ENTITIES:
+            file.create_dataset(f"{entity}_id/2017", data=[1])
+            file.create_dataset(f"person_{entity}_id/2017", data=[1])
+        file.create_dataset("age/2015", data=[20])
+        file.create_dataset("monthly_age/2017-01", data=[22])
+
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "require_data_certification",
+        refuse_certification,
+    )
+    sim = us_model.managed_microsimulation(
+        dataset=str(path), allow_unmanaged=True, native_input_period="2017"
+    )
+
+    assert sim.dataset.time_period == "2017"
+    assert sim.default_input_period == "2017"
+    assert sim.default_calculation_period == "2017"
+    assert sim.get_holder("age").get_known_periods() == [period("2015")]
+    assert sim.get_holder("monthly_age").get_known_periods() == [period("2017-01")]
+    assert sim.policyengine_bundle["certified_by"] is None
 
 
 @pytest.mark.parametrize(
