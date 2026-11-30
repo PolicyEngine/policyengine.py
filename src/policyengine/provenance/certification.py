@@ -29,6 +29,13 @@ exact pair.
 Pin the cut tag (``@<cut-tag>``), never a branch: a release line's directory
 (``releases/<release-id>/``) is rewritten by each cut.
 
+A build published in its own folder (``releases/<release>/<build>/``, named
+by its manifest's ``release`` and ``build`` strings) has no tag. Certify it
+from that folder at the commit that published it; its own files are pinned
+inside the folder at that revision, and its ``build`` names the certificate.
+The repository's ``releases.json`` at ``main`` must list the build and not
+have withdrawn it, and must be a record the release writer accepts.
+
 ``scripts/bundle.py certify-data`` is the operator-facing wrapper. Network
 access is required (HF manifest fetch + PyPI wheel metadata). Countries whose
 data release predates release manifests need a dedicated data-producer strategy
@@ -57,12 +64,17 @@ from policyengine.data.uk_geography_assets import (
 from policyengine.provenance.bundle_validation import shadowed_dataset_overlays
 from policyengine.provenance.manifest import (
     HF_REQUEST_TIMEOUT_SECONDS,
+    RELEASES_RECORD_NAME,
+    RELEASES_RECORD_REVISION,
     DataReleaseArtifact,
     DataReleaseManifest,
     RegionalInputSurfaceEvidence,
     RegionalReleaseKind,
+    ReleaseBuildFolderError,
     _specifier_matches,
+    check_build_listed,
     fetch_pypi_wheel_metadata,
+    read_build_folder,
     release_build_id,
 )
 from policyengine.provenance.manifest import (
@@ -97,16 +109,25 @@ BASIS_QUALIFIED_PAIR = "qualified_exact_pair"
 QUALIFICATION_LEDGER_URL = (
     "https://github.com/PolicyEngine/policyengine.py/tree/uk-qualification-ledger"
 )
-POPULACE_US_SOURCE_COVERAGE_FILE = "us_source_coverage.json"
-# The Populace US producer publishes under `microcosm-data` since the
-# source-enrichment releases; `populace-data` is its earlier name. Both denote
-# the same producer, so every Populace-specific rule below must accept either.
-POPULACE_DATA_PACKAGES = frozenset({"populace-data", "microcosm-data"})
-# The Hugging Face repos each country's Populace/Microcosm releases publish to.
-POPULACE_RELEASE_REPOS = {
+MICROCOSM_US_SOURCE_COVERAGE_FILE = "us_source_coverage.json"
+# The Microcosm US producer publishes under `microcosm-data` since the
+# source-enrichment releases; both published package names below denote
+# the same producer, so every Microcosm-specific rule below must accept either.
+MICROCOSM_DATA_PACKAGES = frozenset({"populace-data", "microcosm-data"})
+# The Hugging Face repos each country's Microcosm releases publish to.
+MICROCOSM_RELEASE_REPOS = {
     "us": "policyengine/populace-us",
     "uk": "policyengine/populace-uk-private",
 }
+POPULACE_US_SOURCE_COVERAGE_FILE = (  # compat: populace alias, remove after 6.20.2
+    MICROCOSM_US_SOURCE_COVERAGE_FILE
+)
+POPULACE_DATA_PACKAGES = (  # compat: populace alias, remove after 6.20.2
+    MICROCOSM_DATA_PACKAGES
+)
+POPULACE_RELEASE_REPOS = (  # compat: populace alias, remove after 6.20.2
+    MICROCOSM_RELEASE_REPOS
+)
 # Region types a regional release serves. Their regions load the routed dataset
 # and keep row-filtering it on their own geography column.
 LOCAL_AREA_REGION_TYPES: dict[CertifiedCountry, tuple[str, ...]] = {
@@ -246,12 +267,112 @@ def release_manifest_dir(parts: dict) -> str:
     return parts["path"].rsplit("/", 1)[0]
 
 
+def https_releases_record_url(parts: dict) -> str:
+    """The repository's ``releases.json`` at ``main``, its current record."""
+    prefix = "datasets/" if parts["repo_type"] == "dataset" else ""
+    return (
+        f"https://huggingface.co/{prefix}{parts['repo_id']}/resolve/"
+        f"{RELEASES_RECORD_REVISION}/{RELEASES_RECORD_NAME}"
+    )
+
+
+#: Hugging Face's error codes for a 404 that is not about the file: the
+#: repository or the revision is missing (or unreadable with this token).
+_MISSING_REPOSITORY_OR_REVISION = frozenset({"RepoNotFound", "RevisionNotFound"})
+
+
+def _releases_record_at_main(parts: dict, headers: dict) -> Optional[bytes]:
+    """The repository's ``releases.json`` at ``main``, or ``None`` when it has
+    none.
+
+    Only Hugging Face's 404 for the file means "none", unless its error code
+    (``X-Error-Code``) says the repository or the revision is missing. Any
+    other answer is a ``CertificationError``, so certification never takes a
+    failed read for a repository without the record.
+    """
+    url = https_releases_record_url(parts)
+    response = requests.get(url, headers=headers, timeout=HF_REQUEST_TIMEOUT_SECONDS)
+    error_code = (getattr(response, "headers", None) or {}).get("X-Error-Code")
+    if response.status_code == 404 and error_code not in (
+        _MISSING_REPOSITORY_OR_REVISION
+    ):
+        return None
+    if response.status_code != 200:
+        detail = (
+            f"{response.status_code}, {error_code}"
+            if error_code
+            else (f"{response.status_code}")
+        )
+        raise CertificationError(
+            f"Could not fetch {RELEASES_RECORD_NAME} ({detail}) from {url}; "
+            "certification reads it to tell which layout the repository "
+            "publishes."
+        )
+    return response.content
+
+
+def _require_listed_build(
+    manifest: DataReleaseManifest, parts: dict, headers: dict
+) -> None:
+    """Refuse a build in its own folder that ``releases.json`` at ``main``
+    does not list, or has withdrawn.
+
+    The record is read at ``main``, not at the URI's revision: a build is
+    withdrawn after the commit that published it.
+    """
+    release, build = manifest.release, release_build_id(manifest.build)
+    if release is None or build is None:
+        return
+    record = _releases_record_at_main(parts, headers)
+    if record is None:
+        raise CertificationError(
+            f"{parts['repo_id']} has no {RELEASES_RECORD_NAME} at "
+            f"{RELEASES_RECORD_REVISION}; a build in its own release folder is "
+            "certified only while that record lists it."
+        )
+    try:
+        check_build_listed(record, release=release, build=build)
+    except ReleaseBuildFolderError as exc:
+        raise CertificationError(str(exc)) from exc
+
+
+def require_tagged_layout(
+    manifest: DataReleaseManifest, parts: dict, token: Optional[str] = None
+) -> None:
+    """Refuse a manifest in the tagged layout from a repository that has
+    ``releases.json`` at ``main``.
+
+    A repository is read in one layout only. Once it records its builds in
+    ``releases.json``, only builds in their own release folders are
+    certified, so a stray tag or pointer file has no effect; where it has no
+    ``releases.json``, its tagged builds are certified as before. A build in
+    its own folder is checked by ``fetch_release_manifest`` instead.
+    """
+    if manifest.build_folder is not None:
+        return
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if _releases_record_at_main(parts, headers) is not None:
+        raise CertificationError(
+            f"{parts['repo_id']} has {RELEASES_RECORD_NAME} at "
+            f"{RELEASES_RECORD_REVISION}, so only builds in their own release "
+            "folders are certified; certify "
+            "releases/<release>/<build>/release_manifest.json instead of "
+            f"{parts['path']}."
+        )
+
+
 def fetch_release_manifest(
     manifest_uri: str,
     token: Optional[str] = None,
 ) -> tuple[DataReleaseManifest, str, dict]:
     """Fetch and parse the data release manifest; returns
-    (manifest, sha256 of the fetched bytes, parsed URI parts)."""
+    (manifest, sha256 of the fetched bytes, parsed URI parts).
+
+    A build published in its own release folder must be read from that
+    folder, and its own files are pinned inside it at the URI's revision
+    (``read_build_folder``). The repository's ``releases.json`` at ``main``
+    must list the build and not have withdrawn it, and must be a record the
+    release writer accepts (``check_build_listed``)."""
     parts = parse_manifest_uri(manifest_uri)
     url = https_manifest_url(parts)
     headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -264,6 +385,17 @@ def fetch_release_manifest(
     sha256 = hashlib.sha256(response.content).hexdigest()
     payload = json.loads(response.content)
     manifest = DataReleaseManifest.model_validate(payload)
+    try:
+        manifest = read_build_folder(
+            manifest,
+            repo_id=parts["repo_id"],
+            manifest_path=parts["path"],
+            revision=parts["revision"],
+        )
+    except ReleaseBuildFolderError as exc:
+        raise CertificationError(str(exc)) from exc
+    if manifest.build_folder is not None:
+        _require_listed_build(manifest, parts, headers)
     return manifest, sha256, parts
 
 
@@ -606,6 +738,7 @@ def accepted_regional_mismatch(
             audit.input_aliases,
             build_model_variables=audit.build_model_variables,
             build_model_inputs=audit.build_model_inputs,
+            model_package=audit.model_package,
         )
     except ValueError as exc:
         raise CertificationError(
@@ -627,7 +760,8 @@ def accepted_regional_mismatch(
         )
     limitations = list(audit.limitations)
     try:
-        predates_vat_fix = (
+        # The VAT factor fix is policyengine-uk's (#2187).
+        predates_vat_fix = model_package == "policyengine-uk" and (
             Version(built_with) < Version("2.135.7") <= Version(model_version)
         )
     except InvalidVersion as exc:
@@ -825,10 +959,10 @@ def required_supplemental_release_files(
 ) -> tuple[str, ...]:
     if (
         country == "us"
-        and manifest.data_package.name in POPULACE_DATA_PACKAGES
+        and manifest.data_package.name in MICROCOSM_DATA_PACKAGES
         and uri_parts["repo_id"] == "policyengine/populace-us"
     ):
-        return (POPULACE_US_SOURCE_COVERAGE_FILE,)
+        return (MICROCOSM_US_SOURCE_COVERAGE_FILE,)
     return ()
 
 
@@ -837,9 +971,9 @@ def should_validate_vendored_artifacts(
     manifest: DataReleaseManifest,
     uri_parts: dict,
 ) -> bool:
-    return manifest.data_package.name in POPULACE_DATA_PACKAGES and uri_parts[
+    return manifest.data_package.name in MICROCOSM_DATA_PACKAGES and uri_parts[
         "repo_id"
-    ] == POPULACE_RELEASE_REPOS.get(country)
+    ] == MICROCOSM_RELEASE_REPOS.get(country)
 
 
 def _state_code_from_path(path: str, artifact_prefix: str) -> Optional[str]:
@@ -862,7 +996,7 @@ def merge_us_state_release_manifest(
     artifact_prefix: str = "states/",
     path_template: str = "states/{state_code}.h5",
 ) -> DataReleaseManifest:
-    """Add legacy US state artifacts to a primary Populace release manifest."""
+    """Add legacy US state artifacts to a primary Microcosm release manifest."""
 
     primary_payload = primary_manifest.model_dump(mode="json", exclude_none=True)
     merged_artifacts = primary_payload.setdefault("artifacts", {})
@@ -1236,7 +1370,7 @@ def build_country_manifest_payload(
     for name, artifact in manifest.artifacts.items():
         if (
             country == "us"
-            and manifest.data_package.name in POPULACE_DATA_PACKAGES
+            and manifest.data_package.name in MICROCOSM_DATA_PACKAGES
             and artifact.path.endswith(".h5")
             and (
                 artifact.path.startswith("states/")
@@ -1265,7 +1399,7 @@ def build_country_manifest_payload(
             path_template = template.get("path_template")
             if (
                 country == "us"
-                and manifest.data_package.name in POPULACE_DATA_PACKAGES
+                and manifest.data_package.name in MICROCOSM_DATA_PACKAGES
                 and region in {"state", "congressional_district"}
                 and isinstance(path_template, str)
                 and "{" in path_template
@@ -1436,7 +1570,7 @@ class LegacyDataProducerCertificationStrategy(DataProducerCertificationStrategy)
         )
 
 
-class PopulaceDataProducerCertificationStrategy(DataProducerCertificationStrategy):
+class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrategy):
     data_producer = "populace"
 
     def certify(
@@ -1461,6 +1595,7 @@ class PopulaceDataProducerCertificationStrategy(DataProducerCertificationStrateg
         manifest, manifest_sha256, uri_parts = fetch_release_manifest(
             manifest_uri, token=token
         )
+        require_tagged_layout(manifest, uri_parts, token)
         primary_manifest = manifest
         regional_manifest = None
         regional_manifest_sha256 = None
@@ -1475,15 +1610,11 @@ class PopulaceDataProducerCertificationStrategy(DataProducerCertificationStrateg
                 "--accept-regional-model-mismatch applies to a regional release; "
                 "pass --regional-manifest-uri."
             )
-        if regional_model_mismatch_reason is not None and country != "uk":
-            raise CertificationError(
-                "--accept-regional-model-mismatch is only supported for the UK, "
-                "whose area receipts are uncertified."
-            )
         if regional_manifest_uri is not None:
             regional_manifest, regional_manifest_sha256, regional_uri_parts = (
                 fetch_release_manifest(regional_manifest_uri, token=token)
             )
+            require_tagged_layout(regional_manifest, regional_uri_parts, token)
             _regional_build_model_version(regional_manifest, model_package)
             # The regional release runs on the same model and core, so it must
             # cover the pinned versions by its own build or claims. A qualified
@@ -1630,12 +1761,17 @@ class PopulaceDataProducerCertificationStrategy(DataProducerCertificationStrateg
         )
 
 
+PopulaceDataProducerCertificationStrategy = (  # compat: populace alias, remove after 6.20.2
+    MicrocosmDataProducerCertificationStrategy
+)
+
+
 def certification_strategy(
     country: str, data_producer: Optional[str] = None
 ) -> DataProducerCertificationStrategy:
     producer = data_producer or ("populace" if country == "uk" else "legacy")
     if producer == "populace":
-        return PopulaceDataProducerCertificationStrategy()
+        return MicrocosmDataProducerCertificationStrategy()
     if producer == "legacy":
         return LegacyDataProducerCertificationStrategy()
     raise CertificationError(f"Unknown data-producer {producer!r}.")
@@ -1687,7 +1823,7 @@ def certify_data_release(
     release only. While the bundle routes regions, a run without
     ``regional_manifest_uri`` is refused unless ``drop_regional_release``.
 
-    ``regional_model_mismatch_reason`` (UK only) requires
+    ``regional_model_mismatch_reason`` (UK or US) requires
     ``regional_input_surface_evidence`` (``scripts/audit_regional_input_surface.py``)
     bound to the regional manifest and artifact bytes, the regional build
     model and core, and the exact target model. Dropped columns, which the

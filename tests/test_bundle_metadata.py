@@ -57,7 +57,7 @@ def test_generated_us_extras_preserve_legacy_spm_compatibility(monkeypatch):
     assert generated == original
     for extra in ("us", "models", "dev"):
         section = generated.split(f"\n{extra} = [\n", 1)[1].split("\n]", 1)[0]
-        assert '"spm-calculator==1.0.0"' in section
+        assert '"spm-calculator==1.1.0"' in section
     uk_section = generated.split("\nuk = [\n", 1)[1].split("\n]", 1)[0]
     assert "spm-calculator" not in uk_section
 
@@ -69,7 +69,12 @@ def test_bundle_manifest_carries_uk_data_release():
     assert release["data_package"]["name"] == "microcosm-data"
     assert release["data_package"]["repo_type"] == "dataset"
     assert release["default_dataset"] == "microcosm_uk_2024_25"
-    assert release["version"].startswith("microcosm-uk-2024-25-national-")
+    # A build-folder certificate names the build: its manifest sits in the
+    # build's own folder of the national release.
+    assert release["version"] == release["certification"]["data_build_id"]
+    assert release["data_package"]["release_manifest_path"] == (
+        f"releases/microcosm-uk-2024-25-national/{release['version']}/release_manifest.json"
+    )
     assert release["default_dataset_uri"].startswith(
         "hf://policyengine/populace-uk-private/"
     )
@@ -136,7 +141,7 @@ def test_export_release_assets_writes_bundle_assets(monkeypatch, tmp_path):
         in (tmp_path / f"policyengine-bundle-{version}.constraints.txt").read_text()
     )
     assert (
-        "spm-calculator==1.0.0"
+        "spm-calculator==1.1.0"
         in (tmp_path / f"policyengine-bundle-{version}.constraints.txt").read_text()
     )
     assert (

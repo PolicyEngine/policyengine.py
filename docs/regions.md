@@ -24,7 +24,7 @@ ca_snap.run()
 ```
 
 Each state is a region in the US registry. State regions load the ACS-local
-Populace dataset declared by `region.dataset_path`, then scope its rows by
+Microcosm dataset declared by `region.dataset_path`, then scope its rows by
 `state_fips`. They do not require separate state H5 files:
 
 ```python
@@ -90,9 +90,9 @@ national UK dataset.
 
 The package ships the area lists: the 650 parliamentary constituencies (2024
 boundaries, including Northern Ireland) and the 361 local authority districts
-(April 2023, including Ards and North Down, `N09000011`), each with a name and
-a hex-map position (`src/policyengine/data/uk_geography/`, sources in its
-`SOURCES.md`). Building these regions needs no network access.
+(April 2023, including Ards and North Down, `N09000011`), each with a name
+(`src/policyengine/data/uk_geography/`, sources in its `SOURCES.md`). The lists
+have no hex-map positions. Building these regions needs no network access.
 
 Constituency regions (`constituency/<code>`) row-filter `constituency_code_oa`
 and local-authority regions (`local_authority/<code>`) row-filter `la_code_oa`.
@@ -136,9 +136,9 @@ The functions in this section and the next are deprecated: their output is
 not disclosure-controlled.
 
 Constituency-level impacts group household output rows by the longwise
-`constituency_code_oa` column carried by the dataset. Names and map coordinates
-come from the packaged constituency list; codes it does not list use the code
-as the label.
+`constituency_code_oa` column carried by the dataset. Names come from the
+packaged constituency list; codes it does not list use the code as the label.
+Result rows carry no map positions.
 
 ```python
 from policyengine.outputs import compute_uk_constituency_impacts
@@ -218,7 +218,7 @@ df.groupby("geo").apply(lambda g: (g["change"] * g["weight"]).sum() / g["weight"
 
 ## Scoping datasets to a region
 
-For reforms defined only over a sub-national slice, pass a scoping strategy to `Simulation`. `RowFilterStrategy` keeps only matching households. `WeightReplacementStrategy` is legacy matrix infrastructure and is not used by the UK Populace constituency or local-authority registry.
+For reforms defined only over a sub-national slice, pass a scoping strategy to `Simulation`. `RowFilterStrategy` keeps only matching households. `WeightReplacementStrategy` is legacy matrix infrastructure; neither the UK Microcosm constituency registry nor its local-authority registry uses it.
 
 ```python
 from policyengine.core.scoping_strategy import RowFilterStrategy
@@ -233,7 +233,7 @@ baseline = Simulation(
 )
 ```
 
-Regions that filter (US states and congressional districts, UK countries, and any region with `region.requires_filter == True`) carry their own `scoping_strategy`. Pull it off the region object rather than reconstructing it. US place regions are present as hierarchy metadata, but current Populace datasets do not carry `place_fips`, so they do not expose runtime scoping yet:
+Regions that filter (US states and congressional districts, UK countries, and any region with `region.requires_filter == True`) carry their own `scoping_strategy`. Pull it off the region object rather than reconstructing it. US place regions are present as hierarchy metadata, but current Microcosm datasets do not carry `place_fips`, so they do not expose runtime scoping yet:
 
 ```python
 ca = pe.us.model.region_registry.get("state/ca")

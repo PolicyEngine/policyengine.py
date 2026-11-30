@@ -1,3 +1,146 @@
+## [6.20.3] - 2026-11-24
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261122T100732Z-b891aa69` (microcosm_uk_2024_25, policyengine-uk 2.179.2) into the PolicyEngine bundle manifest.
+
+
+## [6.20.2] - 2026-11-16
+
+### Changed
+
+- Give the Belgian dataset class, the data-producer certification strategy and the certification and legacy-SPM constants Microcosm names, keeping the previous names as aliases.
+
+
+## [6.20.1] - 2026-11-16
+
+### Changed
+
+- Certify the Microcosm UK pair built on policyengine-uk 2.177.7 and policyengine-core 3.34.10 into the PolicyEngine bundle manifest. The national build is `uk-frs-calibration-attempt-20261115T104657Z-fcfac709` (`microcosm_uk_2024_25`, hub commit `ad84c060`). Constituency and local-authority regions route to the local-area build `uk-local-candidate-f100-s42-20261116T102715Z-e2745e59` (`microcosm_uk_2024_25_dense`, hub commit `4c594d72`). This is the first UK certificate read from Microcosm's build folders: each file is pinned at `releases/<release>/<build>/` and the commit that published it. The UK pin moves from 2.174.1 to 2.177.7, and the shared core pin from 3.33.3 to 3.34.10, which policyengine-uk 2.177.4 and later require.
+
+
+## [6.20.0] - 2026-11-16
+
+### Added
+
+- `certify-data --accept-regional-model-mismatch` and `scripts/audit_regional_input_surface.py` now cover a US local-area release as well as a UK one. The audit reads the US file's entity tables (or PolicyEngine core's variable/period groups), compares them with the release's build policyengine-us and the installed target, and counts a stored legacy input as supplying its live input where .py renames it. The bundle records the accepted mismatch and its evidence; .py writes no US execution receipts.
+
+### Changed
+
+- Certify the US populace data release `populace-us-2024-spm-20260915` (populace_us_2024) for policyengine-us 2.2.2 with spm-calculator 1.1.0, whose SPM forecast covers 2022–2036 (`335e6755…`), read from its build folder in `policyengine/populace-us`. State and district regions keep the ACS-local release `populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z`, built with 2.2.1, on an audited accepted mismatch: policyengine-us 2.2.1 and 2.2.2 define the same variables and inputs, and no stored column is dropped.
+- Document and test the 2022–2036 SPM forecast horizon: 2036 joins the supported household years and 2037 becomes the out-of-horizon example.
+
+
+## [6.19.0] - 2026-11-13
+
+### Added
+
+- Added ordered UK Scenario plans that preserve modifier order and data-load phases, bind trusted callable sources, and support offline identity verification and worker rebinding.
+- Add optional household row filtering to US managed microsimulations while retaining every native projected year and the source dataset provenance.
+
+### Fixed
+
+- Preserve population-mode Medicaid, county and SPM behavior and live identifier inputs when US simulations are built from entity tables, including their baseline arms.
+
+
+## [6.18.0] - 2026-11-12
+
+### Added
+
+- Bind UK Scenario execution receipts to their actual before- and after-data-load phases, preserving existing single-phase digests and refusing phase flattening through older representations.
+
+
+## [6.17.2] - 2026-11-11
+
+### Changed
+
+- Test that each UK nation filter keeps exactly the households policyengine-uk's `country` formula assigns to that nation, for every value of its `Region` enum, so the registry's region lists and the model's mapping cannot drift apart unnoticed.
+
+
+## [6.17.1] - 2026-11-10
+
+### Fixed
+
+- `Simulation.ensure()` now runs and saves the simulation after leaving the handler for its saved-output lookup, so an exception raised by `run()` or `save()` no longer carries the handled `FileNotFoundError`, `StaleOutputError` or unexpected load error as its implicit context, and its traceback no longer begins with the lookup's. What `ensure()` loads, runs, saves, caches and logs is unchanged.
+
+
+## [6.17.0] - 2026-11-09
+
+### Added
+
+- `pe.us.calculate_household` accepts a list of groups for `marital_unit`, `family`, `spm_unit` and `tax_unit`. Each group is a mapping with `members`, a list of indexes into `people`, plus its own inputs, and each person belongs to exactly one group of the entity. An entity passed as a list comes back as a list of results in the same order, with one axis series per group under axes. A mapping still puts every person in one group, so existing calls return the same results. Callers can now give children and other adults their own marital units. With one marital unit for everyone, Medicaid's optional pathway for seniors and people with disabilities gave a single parent with one child the couple's income limit, and SSI added a child's earnings to the income of aged parents.
+
+### Changed
+
+- `calculate_household` now reads a list passed as `marital_unit`, `family`, `spm_unit` or `tax_unit` as a list of groups, so an empty list or a list of key-value pairs, which it used to turn into a mapping of inputs, now raises.
+
+
+## [6.16.1] - 2026-11-09
+
+### Changed
+
+- Certify Microcosm UK for policyengine-uk 2.174.1: the national `microcosm-uk-2024-25-national-20261107T020434Z-eeb6093e` (`microcosm_uk_2024_25`), built with 2.174.1 from PolicyEngine/microcosm#1535 at `dc00d158f`, and the local-area cut `microcosm-uk-2024-25-dense-20261107T173210Z-38605444` (`microcosm_uk_2024_25_dense`), which constituency and local-authority regions route to. The national adds the FRS full-time education flag, which Universal Credit's education condition reads, and binds ONS's single years of age 16 to 24 by sex. The local-area cut is built from the same spine at `03c31df56`, which adds two commits to `dc00d158f`: one local council tax cell deferred (`edd051ecc`) and its gate-only sign-off (`03c31df56`). It is also on 2.174.1, so both certify on their own build. The UK model pin moves from policyengine-uk 2.151.0 to 2.174.1 (policyengine-core stays 3.33.3), so UK results change with both the model and the data. From policyengine-uk 2.170.0 (PolicyEngine/policyengine-uk#2719), UK current law includes the Autumn Budget 2026 measures: the Household Energy Payment, the Pension Tax Allowance, the Carer's Allowance taper, the higher savings and property income rates, the £3,000 trading allowance, and the fuel duty and domestic electricity VAT extensions.
+
+
+## [6.16.0] - 2026-11-06
+
+### Removed
+
+- Removed `policyengine.provenance.supported_years`, `UnsupportedDatasetYearError` and the `allow_unsupported_years` argument of the UK and US `create_datasets` and `ensure_datasets`, which no longer check requested years; the Public API defines the supported years instead. The US functions again create year files for any requested year, including years before the dataset's data year such as 2022 and 2023 for `populace_us_2024`, which holds almost no data for them, and a UK year outside policyengine-uk's projection again fails with `No dataset found for year ...`.
+
+
+## [6.15.0] - 2026-11-05
+
+### Added
+
+- Certify Microcosm builds published side by side in their own release folders (`releases/<release>/<build>/`, with no Hugging Face tag): a release manifest that names its `release` and `build` as strings is certified from that folder, its own files are pinned inside it at the certified revision, and its `build` names the certificate, so two builds of one release never match. Certification refuses such a build unless the repository's `releases.json` at `main` lists it, has not withdrawn it, and is a record the release writer's parser accepts, and refuses any of its own files that is not a bare file name directly inside its folder. Such a manifest's build details (`built_at`, `built_with_model_package`, `built_with_core_package`) are read from its top level. At import, a remote or local manifest that names another release or build than the bundle's pinned folder is refused. Manifests published before this layout are read as before, and certified only from a repository with no `releases.json` at `main`.
+
+
+## [6.14.0] - 2026-11-05
+
+### Added
+
+- CI now fails a pull request whose head commit holds agent or job notes: a `.job/`, `.job-git/` or `.diag/` folder at any depth, or `HANDOFF.md`, `handoffs.jsonl`, `PR_BODY.md`, `PR-BODY.md`, `REPORT.md` or `PROGRESS.md` at the repository root. The new Agent notes workflow runs the default branch's `.github/check-agent-notes.sh` on every pull request, which the code workflow's path filter would skip, including when one is retargeted. It also checks main on every push and once a day, since a skip instruction in a commit message can skip the pull request and push runs but not the daily one. `.gitignore` now ignores the three folders.
+
+
+## [6.13.0] - 2026-11-03
+
+### Added
+
+- Added `policyengine.provenance.supported_years(country_id, dataset_path)`, which returns the years the installed country model supports a single-year dataset for: the years its `extend_single_year_dataset` projects the file to, built as the model's own `Simulation` builds them and without running any formula, from the data year onwards. The UK runs to policyengine-uk's default projection end (2024–2032 for a 2024–25 dataset on policyengine-uk 2.151.0). The US runs from the data year to the earlier of policyengine-us's default projection end and the last year of spm-calculator's SPM forecast (2024–2035 for `populace_us_2024` on policyengine-us 2.2.1 and spm-calculator 1.0.0), so society-wide runs no longer accept US years before the data year, such as 2022 and 2023. The UK qualification check and execution receipts now use this function rather than their own copies of the rule. Added `UnsupportedDatasetYearError`, a `ValueError` whose message and `country_id`, `dataset`, `years` and `supported_years` attributes name the refused years, the country and the supported years.
+
+### Changed
+
+- `create_datasets` and `ensure_datasets` (UK and US) now raise `UnsupportedDatasetYearError` for a requested year the source dataset is not supported for, after making the source available and before creating any year file; `allow_unsupported_years=True` turns the check off. The US used to create year files for any year, from inputs policyengine-core carried forward or uprated, and the UK failed with `No dataset found for year ...`. Year files that already exist are loaded without the check, so a US year file that an earlier release created for an unsupported year is still reused until it is deleted.
+
+### Removed
+
+- Constituency and local-authority result rows (`compute_uk_constituency_impacts`, `compute_uk_local_authority_impacts`, `ConstituencyImpact` and `LocalAuthorityImpact`) no longer have `x` and `y` keys, the hex-map positions copied from the area lists. A lookup CSV passed as `constituency_csv_path` or `local_authority_csv_path` may still have `x` and `y` columns; they are ignored.
+
+  The packaged UK area lists no longer have `x` and `y` columns: `data/uk_geography/constituencies_2024.csv` now has `code,name,region,country` and `local_authorities_2023.csv` has `code,name`, with every row, code, name and the row order unchanged.
+
+
+## [6.12.1] - 2026-11-03
+
+### Changed
+
+- The pull-request and push-to-main Test jobs may run for 105 minutes instead of 90. On Python 3.11 to 3.13 they now take 65 to 90 minutes, and one of them was often cancelled at the 90-minute limit with no failing test.
+
+
+## [6.12.0] - 2026-11-02
+
+### Added
+
+- `certify-data --accept-regional-model-mismatch REASON --regional-input-surface-evidence AUDIT.json` (UK only) keeps a local-area release routed when it was built on another policyengine-uk version, and records the reviewed mismatch as `regional_certification` in the bundle instead of refusing; area receipts are uncertified. `scripts/audit_regional_input_surface.py` writes the audit, reading the release's build model in a throwaway `uv run` environment, and `verify_regional_certification` checks an area receipt's record of the exception.
+- Model versions publish the metadata the Public API could only read through the private `_load_system()` method: each model version's `entities` (key, plural and person flag) and `basic_inputs`; each variable's `is_input_variable`, `hidden_input`, `module_name`, `enum_values` (each value with its label, as declared) and, where its `adds` or `subtracts` names a parameter, `adds_parameter_path` or `subtracts_parameter_path`; each parameter's `economy` and `household` flags; and each bracket schedule as a parameter node with its stored label. Existing fields are unchanged: `adds` and `subtracts` still hold the list as of 2025-01-01.
+
+### Fixed
+
+- Require a byte-bound input-surface audit when accepting a UK regional model mismatch. The audit compares the regional H5's stored columns with the regional release's build model as well as the target model: it refuses columns the build model defines and the target does not, records columns neither model defines as never modelled, and reports as defaulted only target inputs the file does not store that were not build-model inputs. Certification reads both models again rather than trusting the evidence's lists, records that the stored columns are the auditor's (`stored_columns: auditor_attested`), and adds a limitation naming the defaulted inputs. The bundle and TRACE record the result and limitations and preserve the regional manifest digest and area build model; an area run's execution receipt carries a summary bound to the record's digest and stays uncertified. Dropping the regional release removes its exception record.
+
+  Refuse regional releases that explicitly name a different model package, and forward empty CLI reasons so certification rejects them, as it rejects reasons with no visible character. Document that the UK loader silently skips unknown columns.
+
+
 ## [6.11.1] - 2026-10-27
 
 ### Changed

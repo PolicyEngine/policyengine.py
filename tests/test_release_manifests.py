@@ -44,24 +44,30 @@ POLICYENGINE_VERSION = re.search(
     PYPROJECT.read_text(),
     re.MULTILINE,
 ).group(1)
-US_MODEL_VERSION = "2.2.1"
+US_MODEL_VERSION = "2.2.2"
 US_BUILT_WITH_MODEL_VERSION = "2.2.1"
 US_DATA_RELEASE_VERSION = "0.1.0"
 US_DATA_RELEASE_ID = "populace-us-2024-spm-20260915"
-US_DATA_RELEASE_REVISION = US_DATA_RELEASE_ID
-US_DATA_RELEASE_PATH = f"releases/{US_DATA_RELEASE_ID}/release_manifest.json"
-US_DATA_ARTIFACT_REVISION = US_DATA_RELEASE_ID
+# populace-us publishes builds in their own release folders, read at the
+# commit that published them.
+US_DATA_RELEASE_REVISION = "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3"
+US_DATA_RELEASE_FOLDER = f"releases/microcosm-us-2024-national/{US_DATA_RELEASE_ID}"
+US_DATA_RELEASE_PATH = f"{US_DATA_RELEASE_FOLDER}/release_manifest.json"
+US_DATA_ARTIFACT_REVISION = US_DATA_RELEASE_REVISION
 US_CERTIFICATION_SOURCE = "policyengine.py bundle certification"
 US_MANAGED_DATASET_URI = (
-    f"hf://policyengine/populace-us/populace_us_2024.h5@{US_DATA_ARTIFACT_REVISION}"
+    "hf://policyengine/populace-us/"
+    f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5@{US_DATA_ARTIFACT_REVISION}"
 )
 US_CERTIFIED_DATASET_URI = (
-    f"hf://policyengine/populace-us/populace_us_2024.h5@{US_DATA_RELEASE_REVISION}"
+    "hf://policyengine/populace-us/"
+    f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5@{US_DATA_RELEASE_REVISION}"
 )
 US_RELEASE_MANIFEST_DATASET_URI = (
-    f"hf://policyengine/populace-us/populace_us_2024.h5@{US_DATA_RELEASE_REVISION}"
+    "hf://policyengine/populace-us/"
+    f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5@{US_DATA_RELEASE_REVISION}"
 )
-# Certified local-area dataset: a Populace US artifact published in its own
+# Certified local-area dataset: a Microcosm US artifact published in its own
 # immutable release. It remains non-default nationally and is selected for
 # states and congressional districts.
 US_LOCAL_AREA_DATASET = "populace_us_2024_acs_local"
@@ -69,17 +75,24 @@ US_LOCAL_AREA_RELEASE_ID = "populace-us-2024-buildo-acs-local-766b7c7-20261017T0
 US_LOCAL_AREA_SHA256 = (
     "3ce781c440a7f933b1d952ff4e9d9f65f4698c64b94d2fad165af0c662838d6c"
 )
-US_LOCAL_AREA_DATASET_URI = (
-    "hf://policyengine/populace-us/populace_us_2024_acs_local.h5"
-    f"@{US_LOCAL_AREA_RELEASE_ID}"
+US_LOCAL_AREA_REVISION = "28f355b8931d14fd9705ebe818554f578f1719d6"
+US_LOCAL_AREA_PATH = (
+    f"releases/microcosm-us-2024-local/{US_LOCAL_AREA_RELEASE_ID}/"
+    "populace_us_2024_acs_local.h5"
 )
-UK_MODEL_VERSION = "2.151.0"
-UK_BUILT_WITH_MODEL_VERSION = "2.151.0"
+US_LOCAL_AREA_DATASET_URI = (
+    f"hf://policyengine/populace-us/{US_LOCAL_AREA_PATH}@{US_LOCAL_AREA_REVISION}"
+)
+UK_MODEL_VERSION = "2.179.2"
+UK_BUILT_WITH_MODEL_VERSION = "2.179.2"
 UK_DATA_RELEASE_VERSION = "0.1.0"
-UK_DATA_RELEASE_ID = "microcosm-uk-2024-25-national-20261025T091414Z-a6299504"
-UK_DATA_RELEASE_REVISION = "microcosm-uk-2024-25-national-20261025T091414Z-a6299504"
-UK_DATA_RELEASE_PATH = "releases/microcosm-uk-2024-25-national/release_manifest.json"
-UK_LOCAL_AREA_RELEASE_ID = "microcosm-uk-2024-25-dense-20261026T105309Z-c9df4b86"
+UK_DATA_RELEASE_ID = "uk-frs-calibration-attempt-20261122T100732Z-b891aa69"
+UK_DATA_RELEASE_REVISION = "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401"
+UK_DATA_RELEASE_PATH = (
+    f"releases/microcosm-uk-2024-25-national/{UK_DATA_RELEASE_ID}/release_manifest.json"
+)
+UK_LOCAL_AREA_RELEASE_ID = "uk-local-candidate-f100-s42-20261123T075147Z-7081d968"
+UK_LOCAL_AREA_RELEASE_REVISION = "9da099465da06f020d9125f60e49c88180a9e607"
 # The prior certified default (policyengine-uk-data 1.58.1), kept resolvable
 # via dataset_overlays.
 UK_EFRS_DATASET_URI = (
@@ -89,19 +102,20 @@ UK_EFRS_FRS_DATASET_URI = (
     "hf://policyengine/policyengine-uk-data-private/frs_2024_25.h5@1.58.1"
 )
 # The prior certified default, kept resolvable via dataset_overlays.
-UK_POPULACE_RELEASE_ID = "populace-uk-2023-dd68c73-4aa4b14-20260619T023711Z"
-UK_POPULACE_DATASET_URI = (
+UK_MICROCOSM_2023_RELEASE_ID = "populace-uk-2023-dd68c73-4aa4b14-20260619T023711Z"
+UK_MICROCOSM_2023_DATASET_URI = (
     f"hf://policyengine/populace-uk-private/populace_uk_2023.h5"
-    f"@{UK_POPULACE_RELEASE_ID}"
+    f"@{UK_MICROCOSM_2023_RELEASE_ID}"
 )
 UK_CERTIFICATION_SOURCE = "policyengine.py bundle certification"
 UK_CERTIFIED_DATASET_URI = (
-    "hf://policyengine/populace-uk-private/microcosm_uk_2024_25.h5"
-    f"@{UK_DATA_RELEASE_ID}"
+    "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/"
+    f"{UK_DATA_RELEASE_ID}/microcosm_uk_2024_25.h5@{UK_DATA_RELEASE_REVISION}"
 )
 UK_LOCAL_AREA_DATASET_URI = (
-    "hf://policyengine/populace-uk-private/microcosm_uk_2024_25_dense.h5"
-    f"@{UK_LOCAL_AREA_RELEASE_ID}"
+    "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-dense/"
+    f"{UK_LOCAL_AREA_RELEASE_ID}/microcosm_uk_2024_25_dense.h5"
+    f"@{UK_LOCAL_AREA_RELEASE_REVISION}"
 )
 
 
@@ -157,7 +171,7 @@ def _response_with_json(payload: dict) -> MagicMock:
 def _legacy_us_country_manifest(
     version: str = "1.73.0", package_name: str = "policyengine-us-data"
 ) -> CountryReleaseManifest:
-    """Pin the legacy fixture independently of the installed Populace bundle."""
+    """Pin the legacy fixture independently of the installed Microcosm bundle."""
     return CountryReleaseManifest.model_validate(
         {
             "country_id": "us",
@@ -269,7 +283,10 @@ class TestReleaseManifests:
         assert manifest.certified_data_artifact.uri == US_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == US_DATA_RELEASE_ID
-        assert manifest.certification.compatibility_basis == "built_with_model_package"
+        # Built with 2.2.1; certified for 2.2.2 on the release's claim.
+        assert manifest.certification.compatibility_basis == (
+            "legacy_compatible_model_package"
+        )
         assert manifest.certification.certified_by == US_CERTIFICATION_SOURCE
         assert (
             manifest.certification.built_with_model_version
@@ -344,9 +361,18 @@ class TestReleaseManifests:
             region_type: template.path_template
             for region_type, template in manifest.region_datasets.items()
         } == {
-            "national": "microcosm_uk_2024_25.h5",
-            "constituency": "microcosm_uk_2024_25_dense.h5",
-            "local_authority": "microcosm_uk_2024_25_dense.h5",
+            "national": (
+                "releases/microcosm-uk-2024-25-national/"
+                f"{UK_DATA_RELEASE_ID}/microcosm_uk_2024_25.h5"
+            ),
+            "constituency": (
+                "releases/microcosm-uk-2024-25-dense/"
+                f"{UK_LOCAL_AREA_RELEASE_ID}/microcosm_uk_2024_25_dense.h5"
+            ),
+            "local_authority": (
+                "releases/microcosm-uk-2024-25-dense/"
+                f"{UK_LOCAL_AREA_RELEASE_ID}/microcosm_uk_2024_25_dense.h5"
+            ),
         }
         assert (
             resolve_dataset_reference("uk", "microcosm_uk_2024_25_dense")
@@ -363,7 +389,7 @@ class TestReleaseManifests:
         )
         assert (
             resolve_dataset_reference("uk", "populace_uk_2023")
-            == UK_POPULACE_DATASET_URI
+            == UK_MICROCOSM_2023_DATASET_URI
         )
         assert (
             resolve_dataset_reference("uk", "enhanced_frs_2024_25")
@@ -377,7 +403,7 @@ class TestReleaseManifests:
         assert resolve_dataset_reference("us", url) == url
 
     def test__given_existing_local_path__then_resolution_is_noop(self, tmp_path):
-        dataset = tmp_path / "smoke_test_populace_us_2024.h5"
+        dataset = tmp_path / "smoke_test_microcosm_us_2024.h5"
         dataset.write_bytes(b"")
 
         assert resolve_dataset_reference("us", str(dataset)) == str(dataset)
@@ -403,18 +429,16 @@ class TestReleaseManifests:
         assert resolve_managed_dataset_reference("us") == US_CERTIFIED_DATASET_URI
         assert resolve_managed_dataset_reference("us") != US_LOCAL_AREA_DATASET_URI
         assert manifest.region_datasets["national"].path_template == (
-            "populace_us_2024.h5"
+            f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5"
         )
-        assert manifest.region_datasets["state"].path_template == (
-            "populace_us_2024_acs_local.h5"
-        )
+        assert manifest.region_datasets["state"].path_template == (US_LOCAL_AREA_PATH)
         assert (
             manifest.region_datasets["congressional_district"].path_template
-            == "populace_us_2024_acs_local.h5"
+            == US_LOCAL_AREA_PATH
         )
 
-    def test__given_local_area_name__then_resolves_to_its_immutable_tag(self):
-        """The local-area dataset resolves to its own immutable release tag."""
+    def test__given_local_area_name__then_resolves_to_its_build_folder(self):
+        """The local-area dataset resolves to its build folder at the publishing commit."""
         assert (
             resolve_dataset_reference("us", US_LOCAL_AREA_DATASET)
             == US_LOCAL_AREA_DATASET_URI
@@ -430,9 +454,9 @@ class TestReleaseManifests:
         manifest = get_release_manifest("us")
 
         reference = manifest.datasets[US_LOCAL_AREA_DATASET]
-        assert reference.path == "populace_us_2024_acs_local.h5"
+        assert reference.path == US_LOCAL_AREA_PATH
         assert reference.repo_id == "policyengine/populace-us"
-        assert reference.revision == US_LOCAL_AREA_RELEASE_ID
+        assert reference.revision == US_LOCAL_AREA_REVISION
         assert reference.sha256 == US_LOCAL_AREA_SHA256
         assert US_LOCAL_AREA_DATASET in resolve_default_datasets("us")
         assert US_LOCAL_AREA_DATASET != manifest.default_dataset
@@ -500,7 +524,7 @@ class TestReleaseManifests:
         )
 
     def test__given_local_path__then_managed_resolution_requires_opt_in(self, tmp_path):
-        dataset = tmp_path / "smoke_test_populace_us_2024.h5"
+        dataset = tmp_path / "smoke_test_microcosm_us_2024.h5"
         dataset.write_bytes(b"")
 
         try:
@@ -638,7 +662,7 @@ class TestReleaseManifests:
             "artifacts": {
                 "populace_us_2024": {
                     "kind": "microdata",
-                    "path": "populace_us_2024.h5",
+                    "path": f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5",
                     "repo_id": "policyengine/populace-us",
                     "revision": US_DATA_RELEASE_VERSION,
                     "sha256": (
