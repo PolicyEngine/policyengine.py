@@ -42,7 +42,10 @@ class _Session:
 
 
 def _download(uri, tmp_path, session):
-    with patch.object(dataset_source.requests, "get", side_effect=session.get):
+    with (
+        patch.object(dataset_source, "_require_us_data_certification", autospec=True),
+        patch.object(dataset_source.requests, "get", side_effect=session.get),
+    ):
         return materialize_dataset(
             "us",
             uri,
