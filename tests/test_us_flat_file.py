@@ -16,6 +16,7 @@ from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
     DERIVED_FROM_STATE,
     LOCAL_GEOGRAPHY,
     STATE_LABELS,
+    _county_text,
     prepare_flat_file,
 )
 
@@ -69,6 +70,11 @@ class TestPreparedColumns:
         prepared = prepare_flat_file(people, year=YEAR)
         assert "is_household_head__ETERNITY" in prepared.columns
 
+    def test_annual_period_aliases_are_canonicalized(self):
+        people = in_state(survey()).rename(columns={"age": f"age__year:{YEAR}"})
+        prepared = prepare_flat_file(people, year=YEAR)
+        assert f"age__{YEAR}" in prepared.columns
+
     def test_group_ids_stay_the_files_own(self):
         prepared = prepare_flat_file(in_state(survey()), year=YEAR)
         for column in GROUP_COLUMNS:
@@ -95,9 +101,10 @@ class TestPreparedColumns:
             survey()["household_id"].tolist()
         )
 
-    def test_an_id_too_large_to_store_takes_its_place_in_the_file(self, caplog):
+    @pytest.mark.parametrize("offset", [2**40, -(2**63), float(2**64)])
+    def test_an_id_too_large_to_store_takes_its_place_in_the_file(self, caplog, offset):
         people = in_state(survey()).assign(
-            household_id=survey()["household_id"] + 2**40
+            household_id=survey()["household_id"] * 4096 + offset
         )
         with caplog.at_level(logging.WARNING):
             prepared = prepare_flat_file(people, year=YEAR)
@@ -112,6 +119,15 @@ class TestPreparedColumns:
         prepared = prepare_flat_file(people, year=YEAR)
         ids = {column for column in prepared if "household_id" in column}
         assert ids == {f"household_id__{YEAR}", f"person_household_id__{YEAR}"}
+
+    def test_group_ids_use_the_requested_year_regardless_of_column_order(self):
+        people = in_state(survey()).assign(
+            **{f"household_id__{YEAR + 1}": survey().household_id + 10}
+        )
+        prepared = prepare_flat_file(people.iloc[:, ::-1], year=YEAR)
+        assert (
+            prepared[f"household_id__{YEAR}"].tolist() == people.household_id.tolist()
+        )
 
     def test_text_ids_become_integers_that_keep_the_groups(self):
         people = in_state(survey())
@@ -145,6 +161,7 @@ class TestPreparedColumns:
             (LOS_ANGELES_COUNTY, LOS_ANGELES_COUNTY),
             (np.nan, ""),
             ("", ""),
+            ("  ", ""),
         ],
     )
     def test_a_county_becomes_five_digit_text(self, value, text):
@@ -170,6 +187,11 @@ class TestRefusals:
         with pytest.raises(ValueError, match="blanks"):
             prepare_flat_file(people, year=YEAR)
 
+    def test_a_blank_text_id(self):
+        people = in_state(survey()).assign(household_id=" ")
+        with pytest.raises(ValueError, match="household_id.*blanks"):
+            prepare_flat_file(people, year=YEAR)
+
     def test_a_person_on_two_rows(self):
         people = in_state(survey()).assign(person_id=1)
         with pytest.raises(ValueError, match="one row per person"):
@@ -189,9 +211,25 @@ class TestRefusals:
         with pytest.raises(ValueError, match="more than once"):
             prepare_flat_file(people, year=YEAR)
 
+    def test_a_variable_given_twice_using_period_aliases(self):
+        people = in_state(survey()).assign(**{f"age__year:{YEAR}": 40})
+        with pytest.raises(ValueError, match="more than once"):
+            prepare_flat_file(people, year=YEAR)
+
+    def test_a_blank_age_is_refused_before_loading(self):
+        people = in_state(survey()).astype({"age": "Int64"})
+        people.loc[0, "age"] = pd.NA
+        with pytest.raises(ValueError, match="finite age"):
+            prepare_flat_file(people, year=YEAR)
+
     def test_no_state(self):
         with pytest.raises(ValueError, match="California"):
             prepare_flat_file(survey(), year=YEAR)
+
+    def test_historical_age_also_needs_a_state(self):
+        people = in_state(survey()).rename(columns={"age": f"age__{YEAR - 1}"})
+        with pytest.raises(ValueError, match=f"state_fips for {YEAR - 1}"):
+            prepare_flat_file(people, year=YEAR)
 
     def test_a_state_that_does_not_exist(self):
         with pytest.raises(ValueError, match="99"):
@@ -213,10 +251,21 @@ class TestRefusals:
         with pytest.raises(ValueError, match="tax_unit_id values span"):
             prepare_flat_file(people, year=YEAR)
 
+    def test_conflicting_memberships_are_refused(self):
+        people = in_state(survey()).assign(person_household_id=survey().person_id)
+        with pytest.raises(ValueError, match="disagree on group membership"):
+            prepare_flat_file(people, year=YEAR)
+
     def test_a_household_value_that_varies_within_the_household(self):
         people = in_state(survey())
         people.loc[0, "household_weight"] = 7
         with pytest.raises(ValueError, match="household_weight"):
+            prepare_flat_file(people, year=YEAR)
+
+    def test_a_blank_group_value_cannot_hide_another_members_value(self):
+        people = in_state(survey()).astype({"household_weight": float})
+        people.loc[0, "household_weight"] = np.nan
+        with pytest.raises(ValueError, match="disagree on household_weight"):
             prepare_flat_file(people, year=YEAR)
 
     @pytest.mark.parametrize(
@@ -226,6 +275,7 @@ class TestRefusals:
             ("county_fips", 6037),
             ("county", "LOS_ANGELES_COUNTY_CA"),
             ("county_str", "LOS_ANGELES_COUNTY_CA"),
+            ("county_str", "Los Angeles County, CA"),
             ("tract_geoid", "06037101110"),
             ("tract_geoid", 6037101110),
             ("block_geoid", "060371011101000"),
@@ -251,6 +301,15 @@ class TestRefusals:
         )
         with pytest.raises(ValueError, match="county outside"):
             prepare_flat_file(people, year=YEAR)
+
+    def test_a_future_county_string_does_not_override_the_current_year(self):
+        people = in_state(survey()).assign(
+            **{
+                f"state_fips__{YEAR + 1}": MISSISSIPPI,
+                f"county_str__{YEAR + 1}": "ADAMS_COUNTY_MS",
+            }
+        )
+        prepare_flat_file(people, year=YEAR)
 
     def test_a_state_that_moves_away_from_its_county(self):
         people = survey().assign(
@@ -308,6 +367,12 @@ class TestMovingToAState:
             prepare_flat_file(survey(), year=YEAR, state=MISSISSIPPI),
         )
 
+    def test_text_fips_agrees_with_numeric_fips(self):
+        pd.testing.assert_frame_equal(
+            prepare_flat_file(in_state(survey(), "06"), year=YEAR),
+            prepare_flat_file(survey(), year=YEAR, state="06"),
+        )
+
     def test_every_year_moves(self):
         people = in_state(survey()).assign(
             **{f"state_fips__{year}": 6 for year in (YEAR, YEAR + 1, YEAR + 2)}
@@ -322,6 +387,12 @@ class TestMovingToAState:
         people = survey().assign(county_fips=[f"{index:05d}" for index in range(7)])
         prepared = prepare_flat_file(people, year=YEAR, state="MS")
         assert not any(column.startswith("county_fips") for column in prepared)
+
+    def test_a_moved_file_discards_malformed_counties(self):
+        prepared = prepare_flat_file(
+            survey().assign(county_fips="stale"), year=YEAR, state="MS"
+        )
+        assert f"county_fips__{YEAR}" not in prepared
 
     def test_stale_geography_leaves(self):
         stale = {f"{name}__{YEAR}": "x" for name in (*STATE_LABELS, *LOCAL_GEOGRAPHY)}
@@ -348,13 +419,9 @@ class TestMovingToAState:
 @given(st.integers(min_value=1, max_value=99_999))
 def test_any_county_code_reads_the_same_as_text_or_number(code):
     """County codes survive whichever form read_csv left them in."""
-    from_number = prepare_flat_file(
-        in_state(survey(), 6).assign(county_fips=code), year=YEAR, state="CA"
-    )
-    from_text = prepare_flat_file(
-        in_state(survey(), 6).assign(county_fips=f"{code:05d}"), year=YEAR, state="CA"
-    )
-    pd.testing.assert_frame_equal(from_number, from_text)
+    padded = f"{code:05d}"
+    assert _county_text(code) == _county_text(float(code)) == _county_text(padded)
+    assert _county_text(padded) == padded
 
 
 @settings(max_examples=40, suppress_health_check=[HealthCheck.too_slow])
@@ -508,8 +575,18 @@ def test_a_year_before_the_file_falls_back_to_defaults():
     assert sim.calculate("employment_income", YEAR - 1).sum() == 0
 
 
+def test_state_override_applies_to_historical_inputs():
+    people = survey().rename(columns={"age": f"age__{YEAR - 1}"})
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="MS", spm=NATIONAL_SPM
+    )
+    assert set(sim.calculate("state_code", YEAR - 1).values) == {"MS"}
+
+
 def test_a_county_keyed_rule_runs_after_a_move():
-    people = survey().assign(county_fips=LOS_ANGELES_COUNTY)
+    people = survey().assign(
+        county_fips=LOS_ANGELES_COUNTY, first_county_in_state="LOS_ANGELES_COUNTY_CA"
+    )
     sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MN")
     assert set(sim.calculate("county", YEAR).values) == {"AITKIN_COUNTY_MN"}
     sim.calculate("mn_ccap_provider_rate", f"{YEAR}-01")
