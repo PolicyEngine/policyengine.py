@@ -1,5 +1,7 @@
 """Shared weighted grouping for decile-based outputs."""
 
+from fractions import Fraction
+from math import nextafter
 from typing import Any, Optional
 
 import numpy as np
@@ -70,6 +72,33 @@ def _get_decile_weights(
     return analysis_weight, analysis_weight * people_count
 
 
+def _groups_from_ranks(
+    ranks: np.ndarray, total_weight: float, quantiles: int
+) -> np.ndarray:
+    scaled = (ranks / total_weight) * quantiles
+    groups = np.ceil(scaled)
+    nearest = np.rint(scaled)
+    near_boundary = (
+        (nearest > 0)
+        & (nearest < quantiles)
+        & (np.abs(scaled - nearest) <= 2 * np.spacing(nearest))
+    )
+    if near_boundary.any():
+        # Division and multiplication can round across an integer boundary.
+        # Compare the original ranks against cutoffs rounded down to a float.
+        boundaries, inverse = np.unique(nearest[near_boundary], return_inverse=True)
+        total = Fraction(float(total_weight))
+        cutoffs = []
+        for group in boundaries:
+            exact = total * int(group) / quantiles
+            cutoff = float(exact)
+            cutoffs.append(nextafter(cutoff, -np.inf) if cutoff > exact else cutoff)
+        groups[near_boundary] = boundaries[inverse] + (
+            ranks[near_boundary] > np.asarray(cutoffs)[inverse]
+        )
+    return np.asarray(np.clip(groups, 1, quantiles), dtype=int)
+
+
 def calculate_decile_groups(
     baseline_data: Any,
     ranking_values: Any,
@@ -92,7 +121,8 @@ def calculate_decile_groups(
     ``1..quantiles`` (including the conventional ``-1`` sentinel) can therefore
     intentionally exclude rows from reported groups. Shared analysis code can
     pass ``validated_effective_weight`` to reuse weights already prepared by
-    ``_get_decile_weights``.
+    ``_get_decile_weights``. If all finite rankings carry zero weight,
+    the nonnegative ones are assigned group 1.
     """
 
     if quantiles < 1:
@@ -117,7 +147,7 @@ def calculate_decile_groups(
             raise ValueError(
                 "Effective grouping weights must align with baseline output data"
             )
-    if np.sum(effective_weight) == 0:
+    if not np.any(effective_weight > 0):
         raise ValueError("Effective grouping weights must have a positive total")
 
     ranking_array = np.asarray(ranking_values, dtype=float)
@@ -133,21 +163,21 @@ def calculate_decile_groups(
         return groups
 
     finite_weights = effective_weight[finite]
-    if np.sum(finite_weights) == 0:
-        raise ValueError(
-            "Finite ranking values must have a positive effective weight total"
+    max_weight = finite_weights.max()
+    if max_weight == 0:
+        finite_groups = np.ones(len(finite_weights), dtype=int)
+    else:
+        if max_weight >= np.finfo(float).max / len(finite_weights):
+            # Rescale by a power of two so the rank and total sums stay finite.
+            _, exponent = np.frexp(max_weight)
+            finite_weights = np.ldexp(finite_weights, -exponent)
+        weighted_values = MicroSeries(
+            ranking_array[finite],
+            index=baseline_data.index[finite],
+            weights=finite_weights,
         )
-    weighted_values = MicroSeries(
-        ranking_array[finite],
-        index=baseline_data.index[finite],
-        weights=finite_weights,
-    )
-    percentile_ranks = np.asarray(weighted_values.rank(pct=True))
-    finite_groups = np.clip(
-        np.ceil(percentile_ranks * quantiles),
-        1,
-        quantiles,
-    ).astype(int)
+        ranks = np.asarray(weighted_values.rank(pct=False))
+        finite_groups = _groups_from_ranks(ranks, finite_weights.sum(), quantiles)
     finite_groups[ranking_array[finite] < 0] = -1
     groups.loc[finite] = finite_groups
     return groups
