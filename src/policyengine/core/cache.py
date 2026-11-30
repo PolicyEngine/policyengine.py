@@ -42,6 +42,10 @@ class LRUCache(Generic[T]):
         self._cache.clear()
         _warned_thresholds.clear()
 
+    def discard(self, key: str) -> None:
+        """Remove a cached item if it exists."""
+        self._cache.pop(key, None)
+
     def __len__(self) -> int:
         return len(self._cache)
 

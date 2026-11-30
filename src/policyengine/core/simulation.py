@@ -178,16 +178,30 @@ class Simulation(BaseModel):
     def ensure(self):
         cache_key = self.storage_id
         cached_result = _cache.get(cache_key)
-        if cached_result:
-            self.output_dataset = cached_result.output_dataset
-            self.spm = cached_result.spm
-            self.spm_receipt = (
-                cached_result.spm_receipt.model_copy(deep=True)
-                if cached_result.spm_receipt is not None
-                else None
-            )
-            return
         try:
+            if (
+                cached_result
+                and getattr(self.tax_benefit_model_version, "country_code", None)
+                == "uk"
+            ):
+                from policyengine.tax_benefit_models.uk.datasets import (
+                    cached_output_matches,
+                )
+
+                if not cached_output_matches(
+                    self.dataset, cached_result.output_dataset
+                ):
+                    _cache.discard(cache_key)
+                    cached_result = None
+            if cached_result:
+                self.output_dataset = cached_result.output_dataset
+                self.spm = cached_result.spm
+                self.spm_receipt = (
+                    cached_result.spm_receipt.model_copy(deep=True)
+                    if cached_result.spm_receipt is not None
+                    else None
+                )
+                return
             self.tax_benefit_model_version.load(self)
         except FileNotFoundError:
             self.run()

@@ -351,11 +351,127 @@ are moved into place whole. Three more apply:
 - a multi-year source is read as stored, without the projection.
 
 A year file opened directly, as `PolicyEngineUKDataset(filepath=...)`, is not
-checked, and saving it again with `save()` drops its stamp. A saved UK
-simulation output records the data year its run anchored on;
-`Simulation.load()` refuses an output saved without one, and
-`Simulation.ensure()` runs it again. A saved UK output does not record the
-stamp of the year file it was calculated from.
+checked, and saving it again with `save()` drops its stamp. A dataset read
+from a year file, or returned by `create_datasets`, keeps the file's stamp as
+`metadata["year_file_stamp"]`, so an output calculated from it records the
+stamp (see below).
+
+Loading reads the stamp and the tables through separate opens of the file,
+and another process can move another cut onto the path in between. So
+loading holds the file open while it reads, and afterwards checks that the
+path still names that file, with the same size, modification time and status
+change time. If those attributes changed, it reads again and raises
+`RuntimeError` after three attempts. This catches replacement by a new file
+and in-place edits that change the file's attributes.
+
+### Saved UK outputs
+
+A UK `Simulation.run()` records a stamp in its output's
+`metadata["output_stamp"]`:
+
+```json
+{
+  "packages": {"policyengine-core": "3.33.0", "policyengine-uk": "2.126.12"},
+  "revision": 1,
+  "year_file": {
+    "packages": {"policyengine-core": "3.33.0", "policyengine-uk": "2.126.12"},
+    "revision": 1,
+    "source": {
+      "sha256": "5ba399ea5ab9a6c7d4e9aaf6c623080beb34d9ad5f330f6244dbad72b8d960b6",
+      "uri": "hf://policyengine/policyengine-uk-data-private/enhanced_frs_2024_25.h5@1.58.0"
+    },
+    "year": 2026
+  }
+}
+```
+
+- `packages`: the policyengine-core and policyengine-uk versions installed
+  when the run started, which calculated it;
+- `revision`: the UK output format revision;
+- `year_file`: the stamp the input dataset keeps of the year file it was cut
+  into, or `null` when it keeps none (a dataset built in memory, for
+  example). It records the source, year and versions used to cut the tables.
+  Cuts with identical provenance share a stamp. A year file opened directly
+  after a package upgrade is run with the new versions.
+
+`Simulation.save()` writes the tables, the data year and then the stamp to a
+temporary file beside the output's path (`.{id}.…partial`), then moves it
+onto the path in one step, as `create_datasets` writes a year file. The
+tables and the stamp at the path come from one save, even when two
+processes save an output to the same path, and a save that fails leaves the
+output already there as it was. The stamp is stored as UTF-8 JSON in
+`uk.datasets.OUTPUT_STAMP_H5_DATASET` (`policyengine_uk_output_stamp`), and
+`Simulation.load()` restores it. Reloading an output dataset directly
+refreshes its stamp from the file. Atomic replacement respects the
+destination's existing permission bits and the file creation mask. UK year
+files and the US output stamp proposed in #594 use separate stamp names.
+
+`Simulation.load()` refuses a saved UK output unless its stamp is the one a
+run of the simulation's dataset would record now,
+`uk.datasets.output_stamp(uk.datasets.input_year_file_stamp(simulation.dataset))`.
+`Simulation.ensure()` also checks the stamp of any in-memory result before
+reusing it. If neither the in-memory result nor the saved output qualifies,
+it runs the simulation again and saves the new output.
+`uk.datasets.output_stamp_problem(path, year_file)` returns the
+reason, or `None` for a current output. It reads only the output's stamp and
+whether the output has a data year, never its tables or the year file. A
+saved UK output is out of date when:
+
+- it has no stamp: it was saved before the stamp existed, and is calculated
+  again once;
+- it has no data year. It was saved before runs anchored on the observed
+  data year, or not saved completely, and may have taken a projected year as
+  observed data and uprated the State Pension by CPI;
+- it was calculated with other policyengine-core or policyengine-uk versions
+  than are installed, whatever its input was;
+- it was calculated from another year file than the simulation's dataset was
+  read from, or from another cut of it: the two year-file stamps differ.
+  `ensure_datasets` cuts a year file again, with another stamp, when the
+  bundle re-pins its dataset, a local source is edited or a package is
+  upgraded, so an output calculated from the old cut is not reused for a
+  simulation over the new one. Nor is an output reused for another year's
+  file in the same folder, or between a dataset that keeps a stamp and one
+  that keeps none;
+- the stamp its dataset kept of the year file is unreadable or malformed.
+  Such a stamp names no cut, so the output is calculated again every time;
+- it has another output format revision, or its stamp cannot be read.
+
+The reason names the years, sources and package versions that differ. A
+missing output file raises `FileNotFoundError`, as before, so `ensure()` runs
+the simulation. An output file that cannot be opened for reasons unrelated
+to its contents (no permission, a directory, a lock held by another process)
+raises that error rather than counting as out of date.
+
+Loading checks the stamp and reads the tables through separate opens of the
+output, so it holds the file open and checks afterwards that the path still
+names it unchanged, as loading a year file does. If another process moved
+another output onto the path meanwhile, the check is made again on that
+output, even if the first check rejected the original file.
+
+The check has these limits:
+
+- it compares the output with the simulation's dataset, not with the source
+  requested now. A year file that is out of date but not yet cut again, and
+  opened directly, is run and its outputs are reused: they are what a run of
+  that file gives. `load_datasets` refuses such a year file, and
+  `ensure_datasets` cuts it again;
+- the stamp records policyengine-core and policyengine-uk, not
+  policyengine.py's own version. A change to how policyengine.py runs a UK
+  simulation is marked by raising the output format revision;
+- the versions are those installed when the run starts, read from the
+  installed distributions' metadata. As for year files, restart the process
+  after upgrading a package;
+- a dataset built in memory, and a year file cut before the stamp existed
+  and opened directly, keep no stamp. Outputs calculated from them record
+  `null`, so two such datasets saved under one simulation id in one folder
+  are not told apart;
+- editing a dataset's tables in memory does not change the stamp it keeps;
+- in-place edits or renames that leave the checked file attributes
+  unchanged can escape detection on filesystems with coarse timestamps;
+- as for year files, moving an output into place replaces the file at its
+  path rather than rewriting it, so the save needs write access to the
+  folder, and a process killed mid-save can leave a temporary file behind,
+  which is never read and can be deleted.
 
 ## Simulations
 

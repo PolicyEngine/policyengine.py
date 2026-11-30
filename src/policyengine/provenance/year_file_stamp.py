@@ -27,7 +27,12 @@ This module holds what the countries share:
 - each requested dataset's year-file stem and source identity, refusing two
   sources that would share year files (:func:`year_file_sources`);
 - writing a year file beside its path and moving it into place only once it
-  is stamped (:func:`temporary_year_file`, :func:`publish_year_file`).
+  is stamped (:func:`temporary_year_file`, :func:`publish_year_file`);
+- reading a file's stamp and its tables from one file, though each is read
+  through its own open of the path (:func:`read_one_file`).
+
+A saved UK simulation output is written, stamped and read the same way (see
+``tax_benefit_models.uk.datasets.OUTPUT_STAMP_H5_DATASET``).
 """
 
 from __future__ import annotations
@@ -35,10 +40,10 @@ from __future__ import annotations
 import json
 import os
 import secrets
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from importlib import metadata as importlib_metadata
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
 
 from .dataset_materialization import (
     describe_dataset_source_identity,
@@ -137,7 +142,7 @@ def read_stored_json(path: str | Path, name: str) -> Any | None:
     return None if value is ABSENT or value is UNREADABLE else value
 
 
-def temporary_year_file(path: str | Path) -> Path:
+def temporary_year_file(path: str | Path, *, mode: int = 0o666) -> Path:
     """Create an empty file beside ``path`` to write a year file to.
 
     ``create_datasets`` writes a year file's tables there, stamps it once the
@@ -148,10 +153,8 @@ def temporary_year_file(path: str | Path) -> Path:
     file's name starts with ``.{stem}.`` and ends with ``.partial``; the
     caller removes it if the cut fails.
 
-    The file is created with the mode a new file gets (``0o666`` less the
-    umask), as pandas would create the year file itself, so a year file moved
-    into place is as readable by others as one written at its path. (A file
-    from ``tempfile.mkstemp`` would be readable by its owner alone.)
+    The file is created with ``mode`` filtered by the file creation mask.
+    The default gives a year file the same permissions as pandas would.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,7 +162,7 @@ def temporary_year_file(path: str | Path) -> Path:
     for _ in range(100):
         temporary = path.parent / f".{path.stem}.{secrets.token_hex(8)}.partial"
         try:
-            descriptor = os.open(temporary, flags, 0o666)
+            descriptor = os.open(temporary, flags, mode)
         except FileExistsError:
             continue
         os.close(descriptor)
@@ -178,6 +181,65 @@ def publish_year_file(
     """
     write_json_dataset(temporary, name, dict(stamp))
     os.replace(temporary, path)
+
+
+_Read = TypeVar("_Read")
+
+
+def read_one_file(
+    path: str | Path, read: Callable[[str], _Read], attempts: int = 3
+) -> _Read:
+    """Return ``read(path)``, having checked that it read one unchanged file.
+
+    ``read`` may open ``path`` several times, for example once for a stamp
+    and once for the tables. Another process can move another file onto the
+    path in between (:func:`publish_year_file` does), so what one open reads
+    need not belong with what the next reads.
+
+    The file at ``path`` is therefore held open while ``read`` runs. After it
+    returns, ``path`` must still name that file (the same device and inode,
+    which the file system does not give to another file while this one is
+    held open), and the file must have the same size, modification time and
+    status change time. If any of these changed, ``read`` runs again, up to
+    ``attempts`` times in all, then raises ``RuntimeError``. A new file has
+    its own inode even when it has the same contents as the old one.
+
+    A filesystem may miss edits or renames that leave these attributes
+    unchanged, for example when its timestamps have coarse resolution.
+    ``create_datasets`` and ``save_output`` each publish a new inode.
+
+    An error reading an unchanged file is raised, as is whatever opening
+    ``path`` raises (``FileNotFoundError`` for a missing file).
+    """
+    path = str(path)
+
+    def unchanged(before: os.stat_result) -> bool:
+        try:
+            named = os.stat(path)
+        except FileNotFoundError:
+            return False
+        return (
+            os.path.samestat(named, before)
+            and named.st_size == before.st_size
+            and named.st_mtime_ns == before.st_mtime_ns
+            and named.st_ctime_ns == before.st_ctime_ns
+        )
+
+    for _ in range(attempts):
+        with open(path, "rb") as held:
+            before = os.fstat(held.fileno())
+            try:
+                result = read(path)
+            except Exception:
+                if unchanged(before):
+                    raise
+            else:
+                if unchanged(before):
+                    return result
+    raise RuntimeError(
+        f"{path} was replaced or modified while it was read, {attempts} times; "
+        "read it again once it is no longer being written"
+    )
 
 
 def is_version_map(value: Any) -> bool:
@@ -213,19 +275,40 @@ def source_and_package_differences(
             "requested source is "
             f"{describe_dataset_source_identity(current['source'])}"
         )
-    stamped_packages, packages = stamp["packages"], current["packages"]
-    for name in sorted(stamped_packages.keys() | packages.keys()):
+    reasons.extend(package_differences(stamp["packages"], current["packages"]))
+    return reasons
+
+
+def package_differences(
+    stamped: Mapping[str, Optional[str]],
+    packages: Mapping[str, Optional[str]],
+    done: str = "cut",
+) -> list[str]:
+    """Return the clauses naming the package versions a stamp differs in.
+
+    ``stamped`` is the version map a stamp records and ``packages`` the one a
+    stamp made now would (each as :func:`is_version_map` accepts). ``done``
+    says what the stamped file had done to it with those versions: a year
+    file was "cut" with them, an output "calculated". One clause, starting
+    "it", names each package whose version differs, in name order. A package
+    ``stamped`` records that ``packages`` does not is named too, and a
+    package recorded in both with one version is not.
+
+    Returns no clause exactly when the two maps are equal.
+    """
+    reasons = []
+    for name in sorted(stamped.keys() | packages.keys()):
         if name not in packages:
             reasons.append(
-                f"it records the {name} version it was cut with, which this "
+                f"it records the {name} version it was {done} with, which this "
                 "version of policyengine.py does not check"
             )
             continue
-        if name in stamped_packages and stamped_packages[name] == packages[name]:
+        if name in stamped and stamped[name] == packages[name]:
             continue
-        cut_with = (
-            f"{name} {stamped_packages[name]}"
-            if stamped_packages.get(name) is not None
+        done_with = (
+            f"{name} {stamped[name]}"
+            if stamped.get(name) is not None
             else f"no recorded {name} version"
         )
         installed = (
@@ -233,7 +316,7 @@ def source_and_package_differences(
             if packages[name] is not None
             else f"{name} is not installed"
         )
-        reasons.append(f"it was cut with {cut_with}, and {installed}")
+        reasons.append(f"it was {done} with {done_with}, and {installed}")
     return reasons
 
 
