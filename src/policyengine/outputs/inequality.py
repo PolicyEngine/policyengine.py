@@ -36,24 +36,18 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     sorted_values = values[sorted_indices]
     sorted_weights = weights[sorted_indices]
 
-    # Cumulative weights and weighted values
     cumulative_weights = np.cumsum(sorted_weights)
     total_weight = cumulative_weights[-1]
-    cumulative_weighted_values = np.cumsum(sorted_values * sorted_weights)
-    total_weighted_value = cumulative_weighted_values[-1]
+    total_weighted_value = np.sum(sorted_values * sorted_weights)
 
     if total_weighted_value == 0:
         return 0.0
 
-    # Calculate Gini using the area formula
-    # Gini = 1 - 2 * (area under Lorenz curve)
-    lorenz_curve = cumulative_weighted_values / total_weighted_value
-    weight_fractions = sorted_weights / total_weight
-
-    # Area under Lorenz curve using trapezoidal rule
-    area = np.sum(weight_fractions * (lorenz_curve - weight_fractions / 2))
-
-    return float(1 - 2 * area)
+    # Each income gap contributes to pairs with one row on either side.
+    lower_weight_fractions = cumulative_weights[:-1] / total_weight
+    upper_weights = np.cumsum(sorted_weights[:0:-1])[::-1]
+    weighted_gaps = np.diff(sorted_values) * lower_weight_fractions * upper_weights
+    return float(np.sum(weighted_gaps) / total_weighted_value)
 
 
 def _series_for_entity(
