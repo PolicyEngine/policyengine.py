@@ -543,22 +543,29 @@ def test_divide_passes_a_whole_value_through_unchanged():
 
 
 def test_divide_splits_a_long_timedelta_to_the_nanosecond():
-    """A 2**62 ns timedelta split 2:1 keeps each share to the nanosecond.
-
-    Each share divides by the three members and then multiplies by the
-    members its household holds, so it never passes through a float.
-    """
+    """A large timedelta split 2:1 keeps each share to the nanosecond."""
+    ticks = 2**62 + 1
     mapped = _mapped(
-        _one_tax_unit([1, 1, 2], {"value": pd.Timedelta(2**62, "ns")}),
+        _one_tax_unit([1, 1, 2], {"value": pd.Timedelta(ticks, "ns")}),
         "tax_unit",
         "household",
         "divide",
         ["value"],
     )
-    third = 1_537_228_672_809_129_301  # 2**62 // 3
     assert mapped["value"].tolist() == [
-        pd.Timedelta(2 * third, "ns"),
-        pd.Timedelta(third, "ns"),
+        pd.Timedelta(2 * ticks // 3, "ns"),
+        pd.Timedelta(ticks // 3, "ns"),
+    ]
+
+
+def test_divide_rounds_a_timedelta_share_once_and_fills_empty_targets():
+    data = _one_tax_unit([1, 1, 2], {"value": pd.Timedelta(-2, "ns")})
+    data["household"].loc[2] = {"household_id": 3, "household_weight": 1.0}
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [
+        pd.Timedelta(-1, "ns"),
+        pd.Timedelta(0),
+        pd.Timedelta(0),
     ]
 
 
@@ -580,6 +587,30 @@ def test_divide_rounds_a_split_decimal_once():
         Decimal("100.00") / 3,
     ]
     assert sum(mapped["value"]) == Decimal("100.00")
+
+
+@pytest.mark.parametrize(
+    "amount, shares", [("9.99", ["6.66", "3.33"]), ("900", ["600", "300"])]
+)
+def test_divide_rounds_only_the_final_decimal_share(amount, shares):
+    data = _one_tax_unit([1, 1, 2], {"value": Decimal(amount)})
+    with decimal.localcontext(prec=3, Emax=2) as context:
+        context.traps[decimal.Inexact] = True
+        mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [Decimal(share) for share in shares]
+
+
+def test_divide_ignores_missing_object_values_in_split_groups():
+    data = _one_tax_unit([1, 1, 2], {"value": None}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [0, 0]
+
+
+def test_divide_keeps_numpy_integers_in_object_columns_from_wrapping():
+    amount = 2**62
+    data = _one_tax_unit([1, 1, 2], {"value": np.int64(amount)}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [2 * amount / 3, amount / 3]
 
 
 # pandas 2 warns when map_to_entity's closing fillna downcasts an object

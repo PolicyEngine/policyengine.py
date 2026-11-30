@@ -1,3 +1,4 @@
+from decimal import MAX_EMAX, MIN_EMIN, Decimal, localcontext
 from typing import Optional
 from uuid import uuid4
 
@@ -95,16 +96,25 @@ class Dataset(BaseModel):
     data: Optional[BaseModel] = None
 
 
-def _split_object_share(value, pair_count: int, source_count: int):
-    """Return pair_count / source_count of one value in an object column.
-
-    Decimal, Fraction and integer values multiply by the pair count before
-    dividing, so they round at most once. A float divides by
-    source_count / pair_count, which is at least 1, so its share cannot
-    overflow.
-    """
+def _split_scalar_share(value, pair_count: int, source_count: int):
+    """Scale an object or timedelta value by the target's member fraction."""
     if isinstance(value, (float, np.floating)):
         return value / (source_count / pair_count)
+    if isinstance(value, Decimal):
+        # Keep the intermediate product exact under a wider context. Apply
+        # the caller's precision, exponent limits and traps to the quotient.
+        precision = len(value.as_tuple().digits) + len(str(pair_count))
+        with localcontext(prec=precision, Emax=MAX_EMAX, Emin=MIN_EMIN, clamp=0):
+            numerator = value * pair_count
+        return numerator / source_count
+    if isinstance(value, pd.Timedelta):
+        # Use Python integers to preserve the timedelta's resolution and
+        # truncate toward zero once, even when the product exceeds int64.
+        ticks = int(value.asm8.astype("int64"))
+        share = abs(ticks) * pair_count // source_count
+        return pd.Timedelta(-share if ticks < 0 else share, unit=value.unit)
+    if isinstance(value, np.integer) and value.dtype.kind in "iu":
+        value = int(value)
     return value * pair_count / source_count
 
 
@@ -140,19 +150,15 @@ def map_to_entity(
               equally among the source's members, each share going to the
               target group that member is in)
 
-            Group → group 'divide' gives a target holding every member of a
-            source that source's value unchanged. A target holding some of
-            the members gets value / (source members / members it holds) in
-            numeric and float object columns; that divisor is at least 1, so
-            no share overflows. Timedelta columns divide by the source member
-            count and then multiply by the members the target holds. Other
-            object columns, such as Decimal, take value * members it holds /
-            source members, which rounds once. Integer and boolean columns
-            come out as float. A share smaller than its dtype can hold, such
-            as half of 1 ns, rounds, and a target's total can still overflow
-            when several sources add up past the dtype's range. Members with
-            no target link keep their shares out of every target, and a
-            source or member with a null id belongs to no group.
+            Group → group 'divide' passes through a whole source value when a
+            target holds all its members, subject to output dtype conversion.
+            Integer and boolean columns return floats. A target holding some
+            members gets their fraction of the source value. Decimal shares
+            round under the caller's context. Timedelta shares truncate toward
+            zero at the column's resolution. Rounding can affect the sum of
+            shares, and a target's total can overflow when adding several
+            sources. Members with no target link keep their shares out of
+            every target. Null source ids and links contribute nothing.
 
     Returns:
         MicroDataFrame: The mapped data at the target entity level
@@ -381,9 +387,7 @@ def map_to_entity(
             elif how == "divide":
                 # Split each source value equally among the source's members,
                 # then give each target group the shares of the members it
-                # holds, as in group -> person divide followed by
-                # person -> group sum. Each (source, target) row of
-                # source_with_target holds pair_count of the source's
+                # holds. Each (source, target) row holds pair_count of the source's
                 # source_count members. A member with no target link keeps
                 # its share out of every target, and a source with no members
                 # adds nothing. Rows with a null source or target id belong
@@ -428,27 +432,23 @@ def map_to_entity(
                 shares = linked[[target_link_key]].copy()
                 for col in agg_cols:
                     values = linked[col]
-                    if pd.api.types.is_object_dtype(values.dtype):
+                    if pd.api.types.is_object_dtype(
+                        values.dtype
+                    ) or pd.api.types.is_timedelta64_dtype(values.dtype):
                         share = values.copy()
+                        present = split & values.notna()
                         part = pd.Series(
                             [
-                                _split_object_share(value, pair, source)
+                                _split_scalar_share(value, pair, source)
                                 for value, pair, source in zip(
-                                    values[split].tolist(),
-                                    pair_n[split].tolist(),
-                                    source_n[split].tolist(),
+                                    values[present].tolist(),
+                                    pair_n[present].tolist(),
+                                    source_n[present].tolist(),
                                 )
                             ],
-                            index=values.index[split],
-                            dtype=object,
+                            index=values.index[present],
+                            dtype=values.dtype,
                         )
-                    elif pd.api.types.is_timedelta64_dtype(values.dtype):
-                        # Timedeltas count whole nanoseconds. Dividing by the
-                        # integer source count rounds each share to the
-                        # nanosecond once, and multiplying by the smaller
-                        # pair count keeps it within range.
-                        share = values.copy()
-                        part = values[split] / source_n[split] * pair_n[split]
                     else:
                         # The divisor is at least 1, so no share overflows,
                         # and it is exact when the pair count divides the
@@ -483,8 +483,13 @@ def map_to_entity(
                 result.sort_values("index").drop("index", axis=1).reset_index(drop=True)
             )
 
-            # Fill NaN with 0
-            result[agg_cols] = result[agg_cols].fillna(0)
+            fill_values = {
+                col: pd.Timedelta(0)
+                if how == "divide" and pd.api.types.is_timedelta64_dtype(result[col])
+                else 0
+                for col in agg_cols
+            }
+            result[agg_cols] = result[agg_cols].fillna(fill_values)
 
             result_df = MicroDataFrame(result, weights=target_weight)
             if return_series:
