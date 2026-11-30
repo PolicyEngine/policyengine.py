@@ -655,6 +655,8 @@ def test_preparation_generates_new_sidecars_and_verifies_the_exact_pair(
             certification.parse_manifest_uri(uri),
         ),
     )
+    # The tagged fixture's repository has no release index at main.
+    monkeypatch.setattr(certification, "_releases_record_at_main", lambda *args: None)
     monkeypatch.setattr(
         certification,
         "fetch_pypi_wheel_metadata",
