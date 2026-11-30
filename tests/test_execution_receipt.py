@@ -19,12 +19,17 @@ Invariants tested here:
   module source and defaults plus a revision, independent of where the code
   is checked out; code edited after import, closures, lambdas, partials,
   methods and non-Scenario objects are refused;
+- a composition's digest covers its members' representation, digest and
+  binding in application order and nothing else: reordering distinct members
+  changes it, current-law members and labels do not, and it is code-bound
+  exactly when a member is;
 - the Pydantic model and the published JSON Schema accept the same valid
   receipts and reject the same malformed ones (differential test).
 """
 
 from __future__ import annotations
 
+import ast
 import copy
 import datetime
 import decimal
@@ -39,9 +44,11 @@ import os
 import re
 import subprocess
 import sys
+import typing
+from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
-from types import CodeType, SimpleNamespace
+from types import CodeType, ModuleType, SimpleNamespace
 from typing import Union, get_args
 from urllib.parse import urlparse
 
@@ -53,7 +60,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from policyengine.provenance import receipt as receipt_module
-from policyengine.provenance.canonical import canonical_sha256
+from policyengine.provenance.canonical import CanonicalJSONError, canonical_sha256
 from policyengine.provenance.receipt import (
     ExecutionReceipt,
     FiscalYearConvention,
@@ -62,6 +69,7 @@ from policyengine.provenance.receipt import (
     build_execution_receipt,
     build_execution_receipt_for_microsimulation,
     certificate_sha256,
+    composed_reform_identity,
     content_sha256,
     fiscal_year_label,
     installed_package_identity,
@@ -124,6 +132,8 @@ def _bundle_for(
     record["certified_data_artifact"]["sha256"] = digest
     record["datasets"][record["default_dataset"]]["sha256"] = digest
     record["certification"]["certified_for_model_version"] = model_version
+    if "certified_for_core_version" in record["certification"]:
+        record["certification"]["certified_for_core_version"] = core_version
     bundle["packages"]["policyengine-core"]["version"] = core_version
     bundle["policyengine_version"] = INSTALLED_WRAPPER
     record["policyengine_version"] = INSTALLED_WRAPPER
@@ -295,14 +305,48 @@ def test_any_uncovered_component_makes_the_receipt_uncertified(
     elif change == "dataset name":
         # Same bytes registered under another certified dataset name.
         record = bundle["data_releases"]["uk"]
-        record["datasets"]["frs_2024_25"]["sha256"] = record["certified_data_artifact"][
-            "sha256"
-        ]
-        kwargs["dataset"] = "frs_2024_25"
+        record["datasets"]["same_bytes_other_name"] = dict(
+            record["datasets"][record["default_dataset"]]
+        )
+        kwargs["dataset"] = "same_bytes_other_name"
     receipt = _build(path, bundle, **kwargs)
     assert receipt.certification_status == "uncertified"
     assert receipt.certificate is None
     assert receipt.model.version == INSTALLED_UK  # installed, never the manifest's
+
+
+def test_a_core_the_certificate_names_decides_over_the_pin(dataset_file):
+    # bundle.py check refuses a pin that differs from a named core
+    # (scripts/generate_trace_tros.py), because receipts follow the certificate.
+    bundle = _bundle_for(dataset_file.read_bytes())
+    bundle["data_releases"]["uk"]["certification"]["certified_for_core_version"] = (
+        INSTALLED_CORE
+    )
+    bundle["packages"]["policyengine-core"]["version"] = "0.0.1"
+
+    receipt = _build(dataset_file, bundle)
+
+    assert receipt.certification_status == "certified"
+    assert receipt.certificate.certified_for_core_version == INSTALLED_CORE
+
+
+@pytest.mark.parametrize("pin", [INSTALLED_CORE, "0.0.1"])
+def test_a_certificate_without_a_core_certifies_the_pinned_core(dataset_file, pin):
+    # Certificates from before --core-version, and those certified without
+    # it, name no core: the pin is the certified core.
+    bundle = _bundle_for(dataset_file.read_bytes())
+    bundle["data_releases"]["uk"]["certification"].pop(
+        "certified_for_core_version", None
+    )
+    bundle["packages"]["policyengine-core"]["version"] = pin
+
+    receipt = _build(dataset_file, bundle)
+
+    if pin == INSTALLED_CORE:
+        assert receipt.certification_status == "certified"
+        assert receipt.certificate.certified_for_core_version == INSTALLED_CORE
+    else:
+        assert receipt.certification_status == "uncertified"
 
 
 @pytest.mark.parametrize(
@@ -366,6 +410,286 @@ def test_overlay_datasets_receive_uncertified_receipts(dataset_file):
     assert receipt.certification_status == "uncertified"
     assert receipt.data.dataset == overlay_name
     assert receipt.data.build_id is None
+
+
+def test_a_regional_release_dataset_keeps_its_own_identity(dataset_file):
+    """A local-area file is certified beside the national release, not in it."""
+
+    bundle = _bundle_for(dataset_file.read_bytes())
+    record = bundle["data_releases"]["uk"]
+    record["datasets"]["area_file"] = {
+        "path": "area_file.h5",
+        "repo_id": record["data_package"]["repo_id"],
+        "revision": "regional-release-cut",
+        "sha256": hashlib.sha256(dataset_file.read_bytes()).hexdigest(),
+    }
+
+    receipt = _build(dataset_file, bundle, dataset="area_file")
+
+    assert receipt.certification_status == "uncertified"
+    assert receipt.data.dataset_revision == "regional-release-cut"
+    assert receipt.data.release_version == "regional-release-cut"
+    assert receipt.data.build_id is None
+    assert receipt.data.release_manifest_revision is None
+
+
+def _bundle_with_regional_acceptance(dataset_file):
+    """A synthetic, audited area exception beside a national certificate."""
+
+    bundle = _bundle_for(dataset_file.read_bytes())
+    record = bundle["data_releases"]["uk"]
+    artifact = {
+        "path": "area_file.h5",
+        "repo_id": record["data_package"]["repo_id"],
+        "revision": "regional-release-cut",
+        "sha256": hashlib.sha256(dataset_file.read_bytes()).hexdigest(),
+    }
+    record["datasets"]["area_file"] = artifact
+    manifest_uri = (
+        "hf://dataset/policyengine/populace-uk-private@regional-release-cut/"
+        "releases/dense/release_manifest.json"
+    )
+    defaulted = [
+        "local_bus_uncapped_single_fare",
+        "salary_sacrifice_returned_to_income",
+    ]
+    built = ["employment_income", "household_weight"]
+    stored = ["constituency_code_oa", *built]
+    limitations = [
+        "The dense cut's VAT predates the policyengine-uk VAT factor fix "
+        "(#2187, 2.135.7); the dashboard holds a VAT limit."
+    ]
+    record["regional_certification"] = {
+        "compatibility_basis": "accepted_model_mismatch",
+        "certified_for_model_version": INSTALLED_UK,
+        "built_with_model_version": "2.132.6",
+        "accepted_reason": "UK hub accepted this measured input surface.",
+        "area_receipts": "uncertified",
+        "regional_manifest_uri": manifest_uri,
+        "regional_manifest_sha256": "b" * 64,
+        "defaulted_inputs": defaulted,
+        "dropped_columns": [],
+        "never_modelled_columns": ["constituency_code_oa"],
+        "stored_columns": "auditor_attested",
+        "limitations": limitations,
+        "evidence": {
+            "schema_version": 2,
+            "model_package": "policyengine-uk",
+            "model_version": INSTALLED_UK,
+            "build_model_version": "2.132.6",
+            "build_core_version": "3.33.3",
+            "regional_manifest_uri": manifest_uri,
+            "regional_manifest_sha256": "b" * 64,
+            "artifacts": {
+                "area_file": {
+                    **artifact,
+                    "columns": stored,
+                    "columns_by_period": {"2025": stored},
+                }
+            },
+            "model_variables": sorted([*built, *defaulted]),
+            "model_inputs": sorted([*built, *defaulted]),
+            "build_model_variables": built,
+            "build_model_inputs": built,
+            "dropped_columns": [],
+            "never_modelled_columns": ["constituency_code_oa"],
+            "defaulted_inputs": defaulted,
+            "audited_by": "UK hub review",
+            "limitations": limitations,
+        },
+    }
+    return bundle
+
+
+def test_an_area_receipt_carries_a_digest_bound_summary_of_the_exception(
+    dataset_file, schema_validator
+):
+    from policyengine.provenance.receipt import regional_certification_identity
+
+    bundle = _bundle_with_regional_acceptance(dataset_file)
+    record = bundle["data_releases"]["uk"]["regional_certification"]
+
+    receipt = _build(dataset_file, bundle, dataset="area_file")
+
+    payload = json.loads(receipt.model_dump_json(exclude_none=True))
+    summary = payload["regional_certification"]
+    assert summary == regional_certification_identity(record).canonical_payload()
+    assert summary["record_sha256"] == content_sha256(record)
+    assert summary["never_modelled_columns"] == ["constituency_code_oa"]
+    assert summary["stored_columns"] == "auditor_attested"
+    assert summary["limitations"] == record["limitations"]
+    # The evidence's model surfaces stay in the bundle and TRACE.
+    assert "evidence" not in summary
+    assert "model_variables" not in json.dumps(payload)
+    assert receipt.certification_status == "uncertified"
+    assert receipt.certificate is None
+    assert receipt.data.build_model_version == "2.132.6"
+    schema_validator.validate(payload)
+    restored = ExecutionReceipt.model_validate_json(receipt.model_dump_json())
+    assert restored.regional_certification == receipt.regional_certification
+    assert restored.receipt_sha256 == receipt.receipt_sha256
+
+
+def test_a_national_receipt_leaves_the_exception_to_its_certificate(dataset_file):
+    """Review of #699: certificate_sha256 already digests the regional record."""
+    bundle = _bundle_with_regional_acceptance(dataset_file)
+    record = bundle["data_releases"]["uk"]
+
+    receipt = _build(dataset_file, bundle)
+
+    assert receipt.certification_status == "certified"
+    assert "regional_certification" not in receipt.canonical_payload()
+    assert receipt.certificate.certificate_sha256 == certificate_sha256(record)
+    assert verify_certificate(receipt, bundle) == []
+    changed = copy.deepcopy(bundle)
+    changed["data_releases"]["uk"]["regional_certification"]["limitations"].append(
+        "Additional accepted area limitation."
+    )
+    assert any(
+        "certificate_sha256" in problem
+        for problem in verify_certificate(receipt, changed)
+    )
+
+
+def test_a_certified_receipt_cannot_carry_the_regional_exception(dataset_file):
+    bundle = _bundle_with_regional_acceptance(dataset_file)
+    area = _build(dataset_file, bundle, dataset="area_file")
+    payload = _build(dataset_file, bundle).model_dump(mode="json")
+    payload["regional_certification"] = area.regional_certification.model_dump(
+        mode="json"
+    )
+    with pytest.raises(ValidationError, match="regional_certification"):
+        ExecutionReceipt.model_validate(payload)
+
+
+@pytest.mark.parametrize("change", ["limitations", "evidence"])
+def test_the_regional_record_is_bound_to_area_receipt_identity(dataset_file, change):
+    bundle = _bundle_with_regional_acceptance(dataset_file)
+    receipt = _build(dataset_file, bundle, dataset="area_file")
+    changed_bundle = copy.deepcopy(bundle)
+    record = changed_bundle["data_releases"]["uk"]["regional_certification"]
+    if change == "limitations":
+        record["limitations"].append("Additional accepted area limitation.")
+        record["evidence"]["limitations"].append("Additional accepted area limitation.")
+    else:
+        # Not in the summary, but in the record its digest covers.
+        record["evidence"]["audited_by"] = "Another reviewer"
+
+    changed = _build(dataset_file, changed_bundle, dataset="area_file")
+
+    assert changed.execution_identity_sha256 != receipt.execution_identity_sha256
+    assert changed.receipt_sha256 != receipt.receipt_sha256
+
+
+def test_regional_verification_checks_an_area_receipt_against_the_bundle(
+    dataset_file,
+):
+    from policyengine.provenance.receipt import verify_regional_certification
+
+    bundle = _bundle_with_regional_acceptance(dataset_file)
+    receipt = _build(dataset_file, bundle, dataset="area_file")
+    assert verify_regional_certification(receipt, bundle) == []
+
+    payload = receipt.model_dump(mode="json")
+    payload["regional_certification"]["accepted_reason"] = "A different acceptance."
+    claimed = ExecutionReceipt.model_validate(payload)
+    assert verify_regional_certification(claimed, bundle) == [
+        "regional_certification.accepted_reason differs from the bundle's record"
+    ]
+
+    edited = copy.deepcopy(bundle)
+    edited["data_releases"]["uk"]["regional_certification"]["evidence"][
+        "audited_by"
+    ] = "Another reviewer"
+    assert verify_regional_certification(receipt, edited) == [
+        "regional_certification.record_sha256 differs from the bundle's record"
+    ]
+    assert verify_regional_certification(_build(dataset_file, bundle), bundle) == [
+        "the receipt carries no regional_certification"
+    ]
+
+
+def test_trace_exposes_regional_acceptance_separately_from_national(dataset_file):
+    from policyengine.provenance.manifest import (
+        CountryReleaseManifest,
+        RegionalCertification,
+    )
+    from policyengine.provenance.trace import build_trace_tro_from_release_bundle
+
+    record = _bundle_with_regional_acceptance(dataset_file)["data_releases"]["uk"]
+    tro = build_trace_tro_from_release_bundle(
+        CountryReleaseManifest.model_validate(record),
+        None,
+        fetch_pypi=lambda name, version: {},
+    )
+    performance = tro["@graph"][0]["trov:hasPerformance"]
+
+    assert performance["pe:regionalCertification"]["@type"] == "@json"
+    assert performance["pe:regionalCertification"][
+        "@value"
+    ] == RegionalCertification.model_validate(
+        record["regional_certification"]
+    ).model_dump(mode="json", exclude_none=True)
+    assert (
+        performance["pe:compatibilityBasis"]
+        == record["certification"]["compatibility_basis"]
+    )
+    assert (
+        performance["pe:regionalCertification"]["@value"]["area_receipts"]
+        == "uncertified"
+    )
+
+
+def test_trace_regional_acceptance_survives_jsonld_expansion(dataset_file):
+    rdflib = pytest.importorskip("rdflib")
+    from policyengine.provenance.manifest import CountryReleaseManifest
+    from policyengine.provenance.trace import (
+        POLICYENGINE_TRACE_NAMESPACE,
+        build_trace_tro_from_release_bundle,
+    )
+
+    record = _bundle_with_regional_acceptance(dataset_file)["data_releases"]["uk"]
+    manifest = CountryReleaseManifest.model_validate(record)
+    tro = build_trace_tro_from_release_bundle(
+        manifest,
+        None,
+        fetch_pypi=lambda name, version: {},
+    )
+
+    graph = rdflib.Graph().parse(data=json.dumps(tro), format="json-ld")
+    values = list(
+        graph.objects(
+            None, rdflib.URIRef(POLICYENGINE_TRACE_NAMESPACE + "regionalCertification")
+        )
+    )
+
+    assert len(values) == 1
+    assert isinstance(values[0], rdflib.Literal)
+    assert values[0].datatype == rdflib.RDF.JSON
+    assert json.loads(str(values[0])) == manifest.regional_certification.model_dump(
+        mode="json", exclude_none=True
+    )
+
+
+def test_removing_regional_acceptance_removes_downstream_record(dataset_file):
+    from policyengine.provenance.manifest import CountryReleaseManifest
+    from policyengine.provenance.trace import build_trace_tro_from_release_bundle
+
+    bundle = _bundle_with_regional_acceptance(dataset_file)
+    record = bundle["data_releases"]["uk"]
+    del record["regional_certification"]
+    del record["datasets"]["area_file"]
+
+    receipt = _build(dataset_file, bundle)
+    tro = build_trace_tro_from_release_bundle(
+        CountryReleaseManifest.model_validate(record),
+        None,
+        fetch_pypi=lambda name, version: {},
+    )
+
+    assert "regional_certification" not in receipt.canonical_payload()
+    assert "pe:regionalCertification" not in tro["@graph"][0]["trov:hasPerformance"]
+    assert receipt.certification_status == "certified"
 
 
 def test_an_omitted_artifact_revision_is_the_release_manifest_revision(dataset_file):
@@ -540,6 +864,16 @@ def test_a_forged_receipt_with_the_genuine_record_digest_does_not_verify(
     assert any("data.dataset_sha256" in p for p in problems)
 
 
+#: A valid compatibility basis other than the committed certificate's.
+_OTHER_BASIS = next(
+    basis
+    for basis in ("built_with_model_package", "legacy_compatible_model_package")
+    if basis
+    != json.loads(BUNDLE_PATH.read_text())["data_releases"]["uk"]["certification"][
+        "compatibility_basis"
+    ]
+)
+
 #: Consistent edits a forger could make, each of which the model accepts.
 FORGERIES = {
     "bundle version": {
@@ -559,7 +893,7 @@ FORGERIES = {
         "certificate__certified_dataset_sha256": "e" * 64,
     },
     "record digest": {"certificate__certificate_sha256": "e" * 64},
-    "basis": {"certificate__compatibility_basis": "built_with_model_package"},
+    "basis": {"certificate__compatibility_basis": _OTHER_BASIS},
     "certifier": {"certificate__certified_by": "someone else"},
     "dataset name": {"data__dataset": "frs_2024_25"},
     "data release": {"data__release_version": "9.9.9"},
@@ -613,6 +947,14 @@ def test_every_consistent_forgery_is_reported(tmp_path_factory, names):
     assert verify_certificate(_forge(genuine, **changes), bundle)
 
 
+def _certify_core(bundle: dict, version: str) -> None:
+    """Change the core version a bundle certifies, wherever it states it."""
+    certification = bundle["data_releases"]["uk"]["certification"]
+    if "certified_for_core_version" in certification:
+        certification["certified_for_core_version"] = version
+    bundle["packages"]["policyengine-core"].update(version=version)
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -625,7 +967,7 @@ def test_every_consistent_forgery_is_reported(tmp_path_factory, names):
         ),
         lambda b: b["data_releases"]["uk"].update(policyengine_version="0.0.0"),
         lambda b: b.update(policyengine_version="0.0.0"),
-        lambda b: b["packages"]["policyengine-core"].update(version="0.0.1"),
+        lambda b: _certify_core(b, "0.0.1"),
     ],
     ids=[
         "certifier",
@@ -1511,6 +1853,264 @@ def test_reform_identity_accepts_only_json_payloads():
         ReformIdentity(kind="current_law", binding="code_revision")
 
 
+# --- Compositions ------------------------------------------------------------------
+
+
+def _member(index: int, *, code: bool = False, name=None) -> ReformIdentity:
+    return ReformIdentity(
+        kind="reform",
+        representation="policyengine-uk.scenario/v1",
+        reform_sha256=f"{index:064x}",
+        binding="code_revision" if code else "content",
+        name=name,
+    )
+
+
+def _compose(members, *, early: bool = False, name=None) -> ReformIdentity:
+    return composed_reform_identity(members, applied_before_data_load=early, name=name)
+
+
+def _composition_digest(early: bool, *members: ReformIdentity) -> str:
+    """The published preimage, restated: phase plus ordered member identities."""
+
+    return canonical_sha256(
+        {
+            "representation": "policyengine-uk.scenario_composition/v1",
+            "payload": {
+                "applied_before_data_load": early,
+                "application": "parameter_changes_then_modifiers",
+                "members": [
+                    {
+                        "representation": member.representation,
+                        "reform_sha256": member.reform_sha256,
+                        "binding": member.binding,
+                    }
+                    for member in members
+                ],
+            },
+        }
+    )
+
+
+def test_composition_digest_is_its_phase_and_ordered_member_identities():
+    basic = reform_identity(
+        {"gov.hmrc.income_tax.rates.uk[0].rate": {"2027-04-06": 0.21}},
+        "policyengine-uk.reform_dict/v1",
+        name="basic rate",
+    )
+    structural = scenario_reform_identity(
+        _scenario(simulation_modifier=receipt_modifiers.raise_higher_rate),
+        code_revision=REVISION,
+        name="higher rate",
+    )
+    package = _compose([basic, structural], name="Budget package")
+    assert package.representation == "policyengine-uk.scenario_composition/v1"
+    assert package.binding == "code_revision"
+    assert package.name == "Budget package"
+    assert package.reform_sha256 == _composition_digest(False, basic, structural)
+    assert _compose([basic]).binding == "content"
+    assert _compose([basic]).reform_sha256 == _composition_digest(False, basic)
+    assert _compose([basic]).reform_sha256 != basic.reform_sha256
+    nested = _compose([package, basic], early=True)
+    assert nested.binding == "code_revision"
+    assert nested.reform_sha256 == _composition_digest(True, package, basic)
+
+
+def test_the_phase_the_combined_scenario_runs_in_is_bound():
+    """#579 review: Scenario.__add__ resets the phase, so it must be stated."""
+
+    members = [_member(1), _member(2)]
+    early = _compose(members, early=True)
+    late = _compose(members, early=False)
+    assert early.reform_sha256 != late.reform_sha256
+    assert early.reform_sha256 == _composition_digest(True, *members)
+    with pytest.raises(TypeError):
+        composed_reform_identity(members)  # the phase has no default
+    for phase in (0, 1, None, "False"):
+        with pytest.raises(ReceiptError, match="applied_before_data_load"):
+            composed_reform_identity(members, applied_before_data_load=phase)
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    indices=st.lists(st.integers(1, 50), min_size=2, max_size=6, unique=True),
+    code=st.lists(st.booleans(), min_size=6, max_size=6),
+    random=st.randoms(),
+    gaps=st.lists(st.integers(0, 6), max_size=4),
+    labels=st.lists(st.text(max_size=5), min_size=6, max_size=6),
+    early=st.booleans(),
+)
+def test_composition_order_matters_and_current_law_and_labels_do_not(
+    indices, code, random, gaps, labels, early
+):
+    members = [_member(i, code=code[n]) for n, i in enumerate(indices)]
+    composed = _compose(members, early=early)
+    assert composed.reform_sha256 == _composition_digest(early, *members)
+    assert composed.binding == (
+        "code_revision" if any(code[: len(members)]) else "content"
+    )
+    shuffled = list(members)
+    random.shuffle(shuffled)
+    same_order = shuffled == members
+    assert (
+        _compose(shuffled, early=early).reform_sha256 == composed.reform_sha256
+    ) == same_order
+    padded = list(members)
+    for gap in gaps:
+        padded.insert(
+            min(gap, len(padded)),
+            ReformIdentity(kind="current_law", name=labels[gap % 6] or None),
+        )
+    assert _compose(padded, early=early).reform_sha256 == composed.reform_sha256
+    relabelled = [
+        member.model_copy(update={"name": labels[n] or None})
+        for n, member in enumerate(members)
+    ]
+    assert (
+        _compose(relabelled, early=early, name="x").reform_sha256
+        == composed.reform_sha256
+    )
+    # Dropping or duplicating a member changes what ran, so it changes the digest.
+    assert _compose(members[1:], early=early).reform_sha256 != composed.reform_sha256
+    assert (
+        _compose([*members, members[0]], early=early).reform_sha256
+        != composed.reform_sha256
+    )
+
+
+@settings(max_examples=50, deadline=None)
+@given(
+    indices=st.lists(st.integers(1, 50), min_size=1, max_size=5, unique=True),
+    position=st.integers(0, 4),
+    change=st.sampled_from(["digest", "representation", "binding"]),
+)
+def test_changing_any_one_member_changes_the_composition(indices, position, change):
+    """A nested identity's every bound member reaches the composition digest."""
+
+    members = [_member(i) for i in indices]
+    inner = _compose(members)
+    target = position % len(members)
+    edited = list(members)
+    if change == "digest":
+        edited[target] = _member(indices[target] + 100)
+    elif change == "representation":
+        edited[target] = edited[target].model_copy(
+            update={"representation": "policyengine-uk.reform_dict/v1"}
+        )
+    else:
+        edited[target] = _member(indices[target], code=True)
+    assert _compose(edited).reform_sha256 != inner.reform_sha256
+    # The same holds one level down, through a nested composition.
+    assert (
+        _compose([_compose(edited), _member(99)]).reform_sha256
+        != _compose([inner, _member(99)]).reform_sha256
+    )
+
+
+def test_a_composition_of_nothing_is_current_law_with_its_own_name():
+    named = ReformIdentity(kind="current_law", name="no change")
+    assert _compose([]).kind == "current_law"
+    assert _compose([CURRENT_LAW, named]) == ReformIdentity(kind="current_law")
+    assert _compose([named], name="package") == ReformIdentity(
+        kind="current_law", name="package"
+    )
+    assert (
+        _compose([named, _member(1)]).reform_sha256
+        == _compose([_member(1)]).reform_sha256
+    )
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"kind": "current_law"},  # a reform's digest kept under current law
+        {"reform_sha256": "XYZ"},
+        {"reform_sha256": None},
+        {"representation": "not-a-representation"},
+        {"binding": "anything"},
+    ],
+    ids=["kind", "digest", "no-digest", "representation", "binding"],
+)
+def test_members_edited_past_their_rules_are_refused(update):
+    """#579 review: an invalid member is refused, never dropped or hashed."""
+
+    real = reform_identity(
+        {"gov.hmrc.income_tax.rates.uk[0].rate": {"2027-04-06": 0.21}},
+        "policyengine-uk.reform_dict/v1",
+    )
+    forged = real.model_copy(update=update)
+    with pytest.raises(ReceiptError, match="Member 1 is not a valid identity"):
+        _compose([_member(1), forged])
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        {"gov.x": {"2027": 1}},
+        "abc",
+        [{"gov.x": {"2027": 1}}],
+        [_member(1), "member"],
+        [_member(1), None],
+        _member(1),
+        {},
+        "",
+        b"",
+        (member for member in [_member(1)]),
+        frozenset(),
+    ],
+    ids=[
+        "dict",
+        "string",
+        "raw payload",
+        "string member",
+        "none member",
+        "bare",
+        "empty dict",
+        "empty string",
+        "empty bytes",
+        "generator",
+        "set",
+    ],
+)
+def test_compositions_take_only_bound_identities(members):
+    with pytest.raises(ReceiptError):
+        _compose(members)
+
+
+def test_any_sequence_of_members_is_the_same_composition():
+    """Round-4 review: a tuple, a list and a UserList are one composition."""
+
+    from collections import UserList
+
+    members = [_member(1), _member(2, code=True)]
+    assert _compose(tuple(members)) == _compose(list(members))
+    assert _compose(UserList(members)) == _compose(list(members))
+
+
+@pytest.mark.parametrize("members", [[], [CURRENT_LAW], [CURRENT_LAW, CURRENT_LAW]])
+@pytest.mark.parametrize("phase", [0, 1, None, "True"])
+def test_the_phase_is_checked_even_when_nothing_changes(members, phase):
+    """Round-3 review: an invalid phase is refused before members are read."""
+
+    with pytest.raises(ReceiptError, match="applied_before_data_load"):
+        composed_reform_identity(members, applied_before_data_load=phase)
+
+
+def test_reform_identity_refuses_the_composition_representation():
+    with pytest.raises(ReceiptError, match="composed_reform_identity"):
+        reform_identity({"members": []}, "policyengine-uk.scenario_composition/v1")
+
+
+def test_a_composed_reform_makes_a_valid_receipt(dataset_file, schema_validator):
+    package = _compose([_member(1), _member(2, code=True)])
+    receipt = _build(dataset_file, reform=package)
+    schema_validator.validate(json.loads(receipt.model_dump_json()))
+    assert ExecutionReceipt.model_validate_json(receipt.to_canonical_json()) == receipt
+    other = _build(dataset_file, reform=_compose([_member(2, code=True), _member(1)]))
+    assert other.receipt_sha256 != receipt.receipt_sha256
+    assert other.execution_identity_sha256 == receipt.execution_identity_sha256
+
+
 # --- Scenario binding -------------------------------------------------------------
 
 
@@ -1742,6 +2342,120 @@ def test_builder_rechecks_modifier_after_the_run(
         assert ("CACHE" if change == "memo" else "RATE") in str(refused.value)
     finally:
         sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("managed", [False, True])
+def test_builder_rechecks_each_composition_member_after_the_run(
+    dataset_file, tmp_path, nested, managed
+):
+    """A composition keeps its members' re-check handles: a member whose
+    module changed after composing is refused when the receipt is built."""
+
+    name = "w4_receipt_compose_recheck"
+    try:
+        module, _ = _import_source(tmp_path, name, MEASURE_SOURCE.format(rate=0.21))
+        member = _measure_identity(module)
+        other = _member(7)
+        identity = composed_reform_identity(
+            [other, member], applied_before_data_load=False
+        )
+        if nested:
+            identity = composed_reform_identity(
+                [identity], applied_before_data_load=False
+            )
+        module.RATE = 0.30
+        with pytest.raises(
+            ReceiptError, match="modifier changed after its identity was computed"
+        ) as refused:
+            if managed:
+                bundle = _bundle_for(dataset_file.read_bytes())
+                build_execution_receipt_for_microsimulation(
+                    _managed_simulation(dataset_file, bundle),
+                    years=[2026],
+                    bundle=bundle,
+                    reform=identity,
+                    baseline=CURRENT_LAW,
+                )
+            else:
+                _build(dataset_file, reform=identity, baseline=CURRENT_LAW)
+        assert "RATE" in str(refused.value)
+    finally:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize("stale_first", [True, False])
+def test_every_composition_member_is_rechecked_wherever_it_sits(
+    dataset_file, tmp_path, stale_first
+):
+    """#579 round-5 review: a stale member is caught in any position."""
+
+    name = "w4_receipt_compose_position"
+    try:
+        module, _ = _import_source(tmp_path, name, MEASURE_SOURCE.format(rate=0.21))
+        live = _measure_identity(module)
+        members = [live, _member(7)] if stale_first else [_member(7), live]
+        identity = composed_reform_identity(members, applied_before_data_load=False)
+        module.RATE = 0.30
+        with pytest.raises(ReceiptError, match="modifier changed after its identity"):
+            _build(dataset_file, reform=identity, baseline=CURRENT_LAW)
+    finally:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize("shape", ["alone", "mixed", "nested"])
+def test_a_current_law_member_that_gains_changes_is_caught(dataset_file, shape):
+    """#579 round-5 review: a member dropped as current law is still rechecked."""
+
+    scenario = _scenario()
+    member = scenario_reform_identity(scenario, code_revision=REVISION)
+    assert member.kind == "current_law"
+    members = [member] if shape == "alone" else [member, _member(7)]
+    identity = composed_reform_identity(members, applied_before_data_load=False)
+    if shape == "nested":
+        identity = composed_reform_identity([identity], applied_before_data_load=False)
+    scenario.parameter_changes = {"gov.hmrc.income_tax.rates.uk[0].rate": 0.21}
+    with pytest.raises(ReceiptError, match="changed after its identity was computed"):
+        _build(dataset_file, reform=identity, baseline=CURRENT_LAW)
+
+
+def test_composing_refuses_a_member_that_changed_since_it_was_bound(tmp_path):
+    name = "w4_receipt_compose_stale_member"
+    try:
+        module, _ = _import_source(tmp_path, name, MEASURE_SOURCE.format(rate=0.21))
+        member = _measure_identity(module)
+        module.RATE = 0.30
+        with pytest.raises(ReceiptError, match="Member 0: The modifier changed"):
+            composed_reform_identity([member], applied_before_data_load=False)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def test_an_unchanged_composition_still_builds_and_ignores_later_list_edits(
+    dataset_file,
+):
+    scenario = _scenario(simulation_modifier=receipt_modifiers.raise_basic_rate_to)
+    member = scenario_reform_identity(scenario, code_revision=REVISION)
+    members = [member]
+    identity = composed_reform_identity(members, applied_before_data_load=False)
+    members.append(_member(7))
+    receipt = _build(dataset_file, reform=identity, baseline=CURRENT_LAW)
+    assert receipt.reform == identity
+    # The handle is process-local: it is not part of equality or the dump.
+    loaded = type(identity).model_validate(identity.model_dump())
+    assert loaded == identity and loaded._recompute_identity is None
+
+
+def test_a_certificate_for_other_bytes_gives_an_uncertified_receipt(dataset_file):
+    """Round-16 review: a certificate whose dataset hash differs from the bytes
+    run is not an error, just not a certificate for this run."""
+
+    bundle = _bundle_for(dataset_file.read_bytes())
+    bundle["data_releases"]["uk"]["certified_data_artifact"]["sha256"] = "0" * 64
+    receipt = _build(dataset_file, bundle=bundle)
+    assert receipt.certification_status == "uncertified"
+    assert receipt.certificate is None
+    assert receipt.data.dataset_sha256 != "0" * 64
 
 
 def test_unchanged_scenario_still_builds_after_a_run(dataset_file):
@@ -3424,6 +4138,62 @@ def test_aliases_of_refused_names_are_refused(tmp_path, header, body, match):
         sys.modules.pop(name, None)
 
 
+@pytest.mark.parametrize(
+    ("body", "refused"),
+    [
+        pytest.param(
+            "    def helper(id):\n        return id\n\n"
+            "    simulation.rate = helper(0.21)\n",
+            True,
+            id="read-parameter",
+        ),
+        pytest.param(
+            "    for id in [0.21]:\n        simulation.rate = 0.21\n",
+            True,
+            id="assignment-target",
+        ),
+        pytest.param(
+            "    def helper(id):\n        return 0.21\n\n"
+            "    simulation.rate = helper(1)\n",
+            False,
+            id="unread-parameter",
+        ),
+        pytest.param(
+            "    def id():\n        return 0.21\n\n    simulation.rate = 0.21\n",
+            False,
+            id="unread-function-name",
+        ),
+        pytest.param(
+            "    simulation.id = 3\n    simulation.rate = 0.21\n",
+            False,
+            id="attribute",
+        ),
+        pytest.param(
+            "    def helper(**amounts):\n        return 0.21\n\n"
+            "    simulation.rate = helper(id=3)\n",
+            False,
+            id="keyword-argument",
+        ),
+    ],
+)
+def test_refused_names_are_refused_where_code_uses_them_as_variables(
+    tmp_path, body, refused
+):
+    """Round-17 review P3: the guard reads names, as docs/receipts.md says."""
+
+    source = "def raise_rate(simulation):\n" + body
+    name = "w4_receipt_r17_names"
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        if refused:
+            with pytest.raises(ReceiptError, match="uses id"):
+                _identity(module.raise_rate)
+        else:
+            assert _identity(module.raise_rate)
+    finally:
+        sys.modules.pop(name, None)
+
+
 def test_an_import_rebound_at_run_time_is_refused(tmp_path):
     """Round-7 review M4: the name must still be what its import binds."""
 
@@ -4083,7 +4853,7 @@ def test_every_install_metadata_timestamp_counts(monkeypatch, filename, clock):
         def stat(self):
             values = {"st_mtime": 1.0, "st_ctime": 1.0}
             if self.name == filename:
-                values[clock] = 3.0
+                values[clock] = 4.5
             return SimpleNamespace(**values)
 
     monkeypatch.setattr(
@@ -4096,6 +4866,65 @@ def test_every_install_metadata_timestamp_counts(monkeypatch, filename, clock):
     )
     with pytest.raises(ReceiptError, match="installed or changed after this process"):
         receipt_module._refuse_package_changed_after_process_start("policyengine")
+
+
+def _metadata_written_at(monkeypatch, written_at, reported_start):
+    class MetadataPath:
+        def __truediv__(self, name):
+            return self
+
+        def exists(self):
+            return True
+
+        def stat(self):
+            return SimpleNamespace(st_mtime=written_at, st_ctime=written_at)
+
+    monkeypatch.setattr(
+        receipt_module, "_distribution_metadata_directory", lambda name: MetadataPath()
+    )
+    monkeypatch.setattr(
+        receipt_module.psutil,
+        "Process",
+        lambda: SimpleNamespace(create_time=lambda: reported_start),
+    )
+
+
+@pytest.mark.parametrize(
+    ("written_at", "refused"),
+    [
+        (1000.0, False),
+        (1001.5, False),
+        (1002.0, False),
+        (1002.01, True),
+        (1100.0, True),
+    ],
+)
+def test_metadata_is_refused_only_beyond_the_start_time_resolution(
+    monkeypatch, written_at, refused
+):
+    """psutil's Linux start time is boot time in whole seconds plus clock
+    ticks, so it can read up to a second early."""
+
+    _metadata_written_at(monkeypatch, written_at, reported_start=1000.0)
+    check = receipt_module._refuse_package_changed_after_process_start
+    if refused:
+        with pytest.raises(ReceiptError, match="installed or changed after"):
+            check("policyengine")
+    else:
+        check("policyengine")
+
+
+def test_an_install_finished_just_before_the_process_started_is_accepted(
+    monkeypatch,
+):
+    """CI ran pytest 50 ms after uv finished installing, and psutil reported
+    the start 0.9 s early (boot time truncated to whole seconds)."""
+
+    true_start = 1_760_522_248.86
+    _metadata_written_at(
+        monkeypatch, written_at=true_start - 0.05, reported_start=true_start - 0.9
+    )
+    receipt_module._refuse_package_changed_after_process_start("policyengine")
 
 
 def test_unlocatable_install_metadata_is_refused(monkeypatch, tmp_path):
@@ -4628,6 +5457,59 @@ def test_a_quoted_special_form_with_a_flipped_flag_is_refused(tmp_path, quoted):
         sys.modules.pop(name, None)
 
 
+def test_a_flag_poisoned_before_anything_binds_is_refused(tmp_path):
+    """Round-19 review: in a fresh process, poison typing's cached
+    ``Final['_receipt_forward_probe']`` before any binding, then bind a module
+    whose annotation reuses it. The interpreter's own flag still decides."""
+
+    name = "w4_receipt_r19_fresh_poison"
+    path = tmp_path / f"{name}.py"
+    path.write_text(
+        "from typing import Final\n\n\n"
+        "def _helper(value: Final['_receipt_forward_probe']):\n    return value\n\n\n"
+        "def raise_rate(simulation):\n    simulation.rate = 0.21\n"
+    )
+    script = (
+        "import importlib.util, sys\n"
+        "from typing import Final, get_args\n"
+        # Import first: importing policyengine builds enough typing aliases to
+        # evict a poisoned entry from typing's cache before the module reuses it.
+        "from policyengine.provenance.receipt import ReceiptError, _modifier_identity\n"
+        "alias = Final['_receipt_forward_probe']\n"
+        "(ref,) = get_args(alias)\n"
+        "ref.__forward_is_class__ = not ref.__forward_is_class__\n"
+        f"spec = importlib.util.spec_from_file_location({name!r}, {str(path)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        f"sys.modules[{name!r}] = module\n"
+        "spec.loader.exec_module(module)\n"
+        "assert module._helper.__annotations__['value'] is alias, 'not poisoned'\n"
+        "try:\n"
+        "    _modifier_identity(module.raise_rate, REVISION)\n"
+        "except ReceiptError as error:\n"
+        "    print('refused:', error)\n"
+        "else:\n"
+        "    print('bound')\n"
+    ).replace("REVISION", repr(dict(REVISION)))
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={
+            **os.environ,
+            "POLICYENGINE_SKIP_COUNTRY_IMPORTS": "1",
+            # This process's import path, absolute, so the child imports the
+            # same policyengine whatever its working directory.
+            "PYTHONPATH": os.pathsep.join(
+                str(Path(entry).resolve()) for entry in sys.path if entry
+            ),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tmp_path,
+    )
+    assert result.stdout.startswith("refused:"), result.stdout + result.stderr
+    assert "annotation for value" in result.stdout
+
+
 def test_subscripted_annotations_without_typing_origins_are_refused(
     tmp_path, monkeypatch
 ):
@@ -5124,6 +6006,17 @@ def test_generic_type_parameters_must_be_those_the_def_made(tmp_path, change, ma
         sys.modules.pop(name, None)
 
 
+def _deeply_quoted(leaf: str, depth: int = 80, layers: int = 4) -> str:
+    """``leaf`` under ``layers`` quoted forward references, each nesting it in
+    ``depth`` builtin tuples: within the parser's limit per string, and deeper
+    than a recursive walk of the whole expression can go."""
+
+    expression = leaf
+    for _ in range(layers):
+        expression = repr("tuple[int, " * depth + expression + "]" * depth)
+    return expression
+
+
 RUNTIME_ALIAS_HEAD = (
     "import collections.abc\nimport typing\nfrom decimal import Decimal\n"
     "from typing import Annotated, Dict, List, Literal, Optional, Union\n\n\n"
@@ -5193,6 +6086,13 @@ RUNTIME_ALIAS_HEAD = (
             "    simulation.rate = 0.21 if Amounts else 0.0\n",
             "List",
             id="quoted-class-body-annotation",
+        ),
+        pytest.param(
+            # Round-16 review: Optional is a union too.
+            "    shape = List[Optional[Decimal]]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="list-of-an-optional",
         ),
         pytest.param(
             "    shape = Union[Union[Decimal, float], None]\n"
@@ -5273,6 +6173,380 @@ RUNTIME_ALIAS_HEAD = (
             "RootModel",
             id="pydantic-generic-model",
         ),
+        pytest.param(
+            # Round-17 review P2: a helper rebinds Annotated to Tuple, so the
+            # quoted "metadata" may be a type argument.
+            "    from typing import Tuple as Annotated\n\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="annotated-rebound-to-tuple",
+        ),
+        pytest.param(
+            "    from typing import Tuple as Annotated\n\n"
+            "    shape = List[Annotated[float, 'List[Union[Decimal, float]]']]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="unquoted-annotated-rebound-to-tuple",
+        ),
+        pytest.param(
+            # Round-18 review P2: an assignment rebinds the name too.
+            "    Annotated = typing.Tuple\n\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="annotated-assigned-a-tuple",
+        ),
+        pytest.param(
+            "    def helper(Annotated):\n"
+            "        return List[Annotated[float, 'List[Union[Decimal, float]]']]\n\n"
+            "    simulation.rate = 0.21 if helper(typing.Tuple) else 0.0\n",
+            "List",
+            id="nested-parameter-named-annotated",
+        ),
+        pytest.param(
+            "    Literal = typing.Tuple\n\n"
+            "    shape = Literal['List[Union[Decimal, float]]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "Literal",
+            id="literal-assigned-a-tuple",
+        ),
+        pytest.param(
+            # A forward reference evaluated without locals binds := targets
+            # in the module, so a later reference reads the new object.
+            "    first = List['(Annotated := typing.Tuple)']\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="walrus-in-a-forward-reference",
+        ),
+        pytest.param(
+            "    shape = List['(lambda Annotated: "
+            'Annotated[float, "List[Union[Decimal, float]]"])(typing.Tuple)\']\n'
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="lambda-parameter-in-a-forward-reference",
+        ),
+        pytest.param(
+            # Round-19 review: an import not loaded when the receipt is built
+            # binds an unknown object, here in place of typing.
+            "    import w4_receipt_r19_not_loaded as typing\n\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="annotated-through-an-unloaded-import",
+        ),
+        pytest.param(
+            "    import w4_receipt_r19_not_loaded as aliases\n\n"
+            "    shape = aliases.Sequence[Union[Decimal, float]]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "aliases.Sequence",
+            id="subscript-of-an-unloaded-import",
+        ),
+        pytest.param(
+            "    from w4_receipt_r19_not_loaded import MONEY\n\n"
+            "    shape = List[MONEY]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="list-of-a-name-from-an-unloaded-module",
+        ),
+        pytest.param(
+            "    import w4_receipt_r19_not_loaded as MONEY\n\n"
+            "    shape = List[MONEY]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="list-of-an-unloaded-module",
+        ),
+        pytest.param(
+            "    from .w4_receipt_r19_not_loaded import MONEY\n\n"
+            "    shape = List[MONEY]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="list-of-a-name-from-an-unresolvable-relative-import",
+        ),
+        # Round 20 (#632 round 4): code that changes what a name resolves to
+        # without binding it earns no exemption.
+        pytest.param(
+            "    import sys\n\n"
+            "    sys.modules[__name__].Annotated = typing.Tuple\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="module-global-rebound-through-sys-modules",
+        ),
+        pytest.param(
+            "    setattr(typing, 'Annotated', typing.Tuple)\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="attribute-rebound-by-setattr",
+        ),
+        pytest.param(
+            "    typing.Annotated = typing.Tuple\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="typing-attribute-stored",
+        ),
+        pytest.param(
+            "    import sys\n    import typing_extensions as te\n\n"
+            "    sys.modules['typing_extensions'] = typing\n"
+            "    shape = List['te.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="module-swapped-in-sys-modules",
+        ),
+        pytest.param(
+            # The root of an attribute chain rebound locally.
+            "    from types import SimpleNamespace\n\n"
+            "    typing = SimpleNamespace(Annotated=Union)\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="attribute-chain-root-rebound",
+        ),
+        pytest.param(
+            "    import w4_receipt_r19_not_loaded as typing\n\n"
+            "    shape = typing.Annotated[float, 'List[Union[Decimal, float]]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "typing.Annotated",
+            id="annotated-whose-only-binding-is-unresolved",
+        ),
+        pytest.param(
+            "    class Annotated:\n        pass\n\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="nested-class-named-annotated",
+        ),
+        pytest.param(
+            "    match typing.Tuple:\n"
+            "        case Annotated:\n"
+            "            shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="match-capture-named-annotated",
+        ),
+        pytest.param(
+            "    try:\n        shape = None\n"
+            "    except Exception as Annotated:\n"
+            "        shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="except-capture-named-annotated",
+        ),
+        pytest.param(
+            # A := inside a string inside a string.
+            "    first = List['\"(Annotated := typing.Tuple)\"']\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="walrus-in-a-nested-forward-reference",
+        ),
+        pytest.param(
+            "    from w4_receipt_r15_aliases import Box\n\n"
+            "    shape = Box.Sequence[Union[Decimal, float]]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "Box.Sequence",
+            id="attribute-of-an-imported-class",
+        ),
+        pytest.param(
+            "    from typing import Tuple as Literal\n\n"
+            "    shape = Literal['List[Union[Decimal, float]]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "Literal",
+            id="literal-rebound-to-tuple",
+        ),
+        pytest.param(
+            # Round-17 review P3: quoted layers nest deeper than the
+            # interpreter's recursion limit allows a recursive walk.
+            "    def helper(value: List["
+            + _deeply_quoted("Union[Decimal, float]")
+            + "]):\n        return value\n\n"
+            "    simulation.rate = 0.21\n",
+            "List",
+            id="union-under-deeply-quoted-layers",
+        ),
+        # Round 21 (#632 round 5): routes that rebind a name the receipt can
+        # see without binding it in the function.
+        pytest.param(
+            "    typing.Annotated = typing.Tuple\n"
+            "    from typing import Annotated as A\n\n"
+            "    shape = List['A[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="import-renaming-a-stored-name",
+        ),
+        pytest.param(
+            "    from sys import modules\n\n"
+            "    modules['typing_extensions'] = typing\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="modules-imported-by-name",
+        ),
+        pytest.param(
+            "    import sys\n\n"
+            "    found = getattr(sys, 'modules')\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape and found else 0.0\n",
+            "List",
+            id="modules-read-by-getattr",
+        ),
+        pytest.param(
+            "    put = setattr\n"
+            "    put(typing, 'Annotated', typing.Tuple)\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="setattr-through-an-alias",
+        ),
+        pytest.param(
+            "    list(map(setattr, [typing], ['Annotated'], [typing.Tuple]))\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="setattr-through-map",
+        ),
+        pytest.param(
+            '    first = \'setattr(typing, "Annot" + "ated", typing.Tuple) or int\'\n'
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-calling-setattr",
+        ),
+        pytest.param(
+            "    first = 'globals().update(Annotated=typing.Tuple) or int'\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-calling-globals",
+        ),
+        pytest.param(
+            "    first = 'sys.modules.update(typing_extensions=typing) or int'\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-using-modules",
+        ),
+        pytest.param(
+            "    del typing.Annotated\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="attribute-deleted",
+        ),
+        pytest.param(
+            "    delattr(typing, 'Annotated')\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="attribute-deleted-by-delattr",
+        ),
+        pytest.param(
+            # A string that holds only a nested string is inspected.
+            "    shape = \"'List[Union[Decimal, float]]'\"\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="union-in-a-string-inside-a-string",
+        ),
+        pytest.param(
+            # Past the limit in the scan for bindings, no exemption is
+            # granted: 25,001 walrus forward references of 4 nodes each.
+            "    names = [" + ", ".join("'(x := 1)'" for _ in range(25_001)) + "]\n"
+            "    shape = Literal['List[Union[Decimal, float]]']\n"
+            "    simulation.rate = 0.21 if names and shape else 0.0\n",
+            "Literal",
+            id="exemptions-withheld-past-the-scan-limit",
+        ),
+        # Round 22 (#632 round 6): mutants of round 21's rules that moved
+        # money on inputs it refuses.
+        pytest.param(
+            "    import importlib\n\n"
+            "    kit = importlib.import_module('builtins')\n"
+            "    kit.setattr(typing, 'Annotated', typing.Tuple)\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="setattr-reached-as-an-attribute",
+        ),
+        pytest.param(
+            "    from sys import modules as found\n\n"
+            "    found['typing_extensions'] = typing\n"
+            "    shape = List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="modules-imported-under-another-name",
+        ),
+        pytest.param(
+            '    first = \'__builtins__.get("set" + "attr")(typing, "Annotated", typing.Tuple) or int\'\n'
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-calling-through-builtins",
+        ),
+        pytest.param(
+            "    first = 'typing.__setattr__(\"Annotated\", typing.Tuple) or int'\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-calling-a-dunder",
+        ),
+        pytest.param(
+            # A store with no call inside a forward reference still counts.
+            "    first = '[0 for typing.Annotated in [typing.Tuple]] and int'\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-storing-in-a-comprehension",
+        ),
+        # Round 7 of #632: a store to a subscript or attribute runs code
+        # (__setitem__, __setattr__) with no call, so it counts as one.
+        pytest.param(
+            "    first = '[0 for typing.__dict__[\"Annotated\"] in [typing.Tuple]] and int'\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-storing-through-a-subscript",
+        ),
+        pytest.param(
+            "    import sys\n\n"
+            "    first = '[0 for sys.modules[\"typing_extensions\"] in [typing]] and int'\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-storing-into-modules",
+        ),
+        pytest.param(
+            "    first = '[0 for typing.__class__ in [typing.__class__]] and int'\n"
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+            "    simulation.rate = 0.21 if first and shape else 0.0\n",
+            "List",
+            id="forward-reference-storing-a-dunder-attribute",
+        ),
+        # The changelog's examples of an attribute of something other than a
+        # module, inside a typing generic or subscripted with a union.
+        pytest.param(
+            "    import pandas as pd\n\n"
+            "    shape = List[pd.DataFrame.dtypes]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "List",
+            id="typing-generic-over-a-class-attribute",
+        ),
+        pytest.param(
+            "    from http import HTTPStatus\n\n"
+            "    shape = HTTPStatus.OK.phrase[0 | 0]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "HTTPStatus.OK.phrase",
+            id="enum-member-attribute-subscripted-with-a-union",
+        ),
+        pytest.param(
+            "    import w4_receipt_r19_not_loaded as aliases\n\n"
+            "    shape = 'aliases.Sequence[Decimal | float]'\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            "aliases.Sequence",
+            id="forward-reference-to-an-unloaded-module",
+        ),
     ],
 )
 def test_typing_aliases_built_with_a_union_inside_functions_are_refused(
@@ -5292,12 +6566,16 @@ def test_typing_aliases_built_with_a_union_inside_functions_are_refused(
         _import_source(
             tmp_path,
             "w4_receipt_r15_aliases",
-            "from decimal import Decimal\n\nMONEY = Decimal | float\n",
+            "import typing\nfrom decimal import Decimal\n\nMONEY = Decimal | float\n\n\n"
+            "class Box:\n    Sequence = typing.Sequence\n",
         )
         module, _ = _import_source(tmp_path, name, source)
         with pytest.raises(
             ReceiptError,
-            match=rf"function raise_rate subscripts {re.escape(base)} with a union",
+            match=(
+                rf"function raise_rate subscripts {re.escape(base)} with "
+                r"(a union|a name the receipt cannot resolve)"
+            ),
         ) as refused:
             _identity(module.raise_rate)
         assert "cannot be bound" in str(refused.value)
@@ -5367,9 +6645,108 @@ def test_typing_aliases_built_with_a_union_inside_functions_are_refused(
             id="literal-values-and-annotated-metadata",
         ),
         pytest.param(
+            # Round-16 review: metadata inside a quoted Annotated is a value.
+            "    def period(kind: List['Annotated[float, \"weekly | monthly\"]']):\n"
+            "        return kind\n\n"
+            "    def plain(kind: List[Annotated[float, 'weekly | monthly']]):\n"
+            "        return kind\n\n"
+            "    simulation.rate = 0.21 if period([1.0]) and plain([1.0]) else 0.0\n",
+            id="quoted-annotated-metadata",
+        ),
+        pytest.param(
             "    label = 'income_tax'\n    path = 'gov.hmrc.rates[0]'\n"
             "    simulation.rate = 0.21 if label and path else 0.0\n",
             id="ordinary-strings",
+        ),
+        pytest.param(
+            "    def helper(value: List["
+            + _deeply_quoted("float")
+            + "]):\n        return value\n\n"
+            "    simulation.rate = 0.21\n",
+            id="deeply-quoted-layers-without-a-union",
+        ),
+        pytest.param(
+            "    import w4_receipt_r19_not_loaded as aliases\n\n"
+            "    shape = aliases.Sequence[float]\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            id="unloaded-import-without-a-union",
+        ),
+        pytest.param(
+            "    def pick(table, mask):\n        return table.rows[mask | 1]\n\n"
+            "    simulation.rate = 0.21 if pick else 0.0\n",
+            id="parameter-attribute-subscript-with-bitwise-or",
+        ),
+        pytest.param(
+            # Round 20: Literal values and Annotated metadata that are enum
+            # members (attributes of a class) are values.
+            "    from http import HTTPStatus\n\n"
+            "    def accepted(code: Literal[HTTPStatus.OK, HTTPStatus.CREATED]):\n"
+            "        return code\n\n"
+            "    def weight(value: Annotated[float, HTTPStatus.OK]):\n"
+            "        return value\n\n"
+            "    simulation.rate = 0.21 if accepted and weight else 0.0\n",
+            id="enum-members-as-literal-values-and-metadata",
+        ),
+        pytest.param(
+            "    shape = typing.Literal['List[Union[Decimal, float]]']\n"
+            "    simulation.rate = 0.21 if shape else 0.0\n",
+            id="attribute-form-literal-value",
+        ),
+        pytest.param(
+            # A store on the simulation is not a rebinding of a typing name.
+            "    def period(kind: List['Annotated[float, \"weekly | monthly\"]']):\n"
+            "        return kind\n\n"
+            "    simulation.rate = 0.21 if period([1.0]) else 0.0\n"
+            "    simulation.label = 'weekly'\n",
+            id="quoted-metadata-beside-a-simulation-store",
+        ),
+        pytest.param(
+            # Round 21 (#632 round 5): bracketed parameter paths subscript no
+            # name the receipt can resolve, so they are not counted; 7,000 of
+            # them were refused as too many to inspect.
+            "".join(
+                f"    simulation.set_parameter("
+                f"'gov.hmrc.income_tax.rates.uk[0].threshold_{index}', {index})\n"
+                for index in range(7_000)
+            )
+            + "    simulation.rate = 0.21\n",
+            id="many-bracketed-parameter-paths",
+        ),
+        pytest.param(
+            # Labels do not count toward the binding scan's limit either, so
+            # the changelog's quoted metadata keeps its exemption beside them.
+            "    codes = ["
+            + ", ".join(f"'E{index:08d}'" for index in range(34_000))
+            + "]\n"
+            "    def period(kind: List['Annotated[float, \"weekly | monthly\"]']):\n"
+            "        return kind\n\n"
+            "    simulation.rate = 0.21 if codes and period([1.0]) else 0.0\n",
+            id="quoted-metadata-beside-many-labels",
+        ),
+        pytest.param(
+            "    rate = getattr(simulation, 'rate', 0.0)\n"
+            "    def period(kind: List['Annotated[float, \"weekly | monthly\"]']):\n"
+            "        return kind\n\n"
+            "    simulation.rate = rate if period([1.0]) else 0.0\n",
+            id="quoted-metadata-beside-a-literal-getattr",
+        ),
+        pytest.param(
+            # Round 22 (#632 round 6): a label calls nothing, so it cannot
+            # run code, whatever it names.
+            "    import pandas as pd\n\n"
+            "    frame = pd.DataFrame({'id': [1.0], 'person.id': [2.0]})\n"
+            "    guard = ['eval', '__main__']\n"
+            "    def period(amount: Annotated[float, 'weekly | monthly']):\n"
+            "        return amount\n\n"
+            "    simulation.rate = 0.21 if period(frame) is not None and guard else 0.0\n",
+            id="quoted-metadata-beside-labels-naming-builtins",
+        ),
+        pytest.param(
+            "    modules = ['income_tax', 'vat']\n"
+            "    def period(kind: List['Annotated[float, \"weekly | monthly\"]']):\n"
+            "        return kind\n\n"
+            "    simulation.rate = 0.21 if modules and period([1.0]) else 0.0\n",
+            id="quoted-metadata-beside-a-local-named-modules",
         ),
     ],
 )
@@ -5385,6 +6762,374 @@ def test_ordinary_types_and_subscripts_inside_functions_bind(tmp_path, body):
         assert _identity(module.raise_rate)
     finally:
         sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize(
+    "poison",
+    [
+        pytest.param("    typing.Annotated = typing.Tuple\n", id="stores-the-name"),
+        pytest.param(
+            "    import sys\n\n    sys.modules['typing_extensions'] = typing\n",
+            id="uses-modules",
+        ),
+        pytest.param(
+            "    put = setattr\n    put(typing, 'Annotated', typing.Tuple)\n",
+            id="aliases-setattr",
+        ),
+        pytest.param(
+            # Round 22 (#632 round 6, mutant m11).
+            "    import sys\n    from operator import attrgetter\n\n"
+            "    attrgetter('modules')(sys)['typing_extensions'] = typing\n",
+            id="reads-modules-by-name",
+        ),
+    ],
+)
+def test_a_sibling_function_can_withhold_the_exemption(tmp_path, poison):
+    """Round 21 (#632 round 5): a function can call a sibling that rebinds a
+    typing name for it, so stores and unsound routes count module-wide."""
+
+    source = (
+        RUNTIME_ALIAS_HEAD + "def poison():\n" + poison + "\n\n"
+        "def raise_rate(simulation):\n"
+        "    poison()\n"
+        "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+        "    simulation.rate = 0.21 if shape else 0.0\n"
+    )
+    name = "w4_receipt_r21_sibling"
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        with pytest.raises(ReceiptError, match="function raise_rate subscripts List"):
+            _identity(module.raise_rate)
+    finally:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize(
+    ("sibling", "use"),
+    [
+        pytest.param(
+            "async def poison():\n    typing.Annotated = typing.Tuple\n",
+            "    shape = List['typing.Annotated[float, \"List[Union[Decimal, float]]\"]']\n",
+            id="async-sibling-store",
+        ),
+        pytest.param(
+            "def poison():\n    typing.Annotated = typing.Tuple\n",
+            "    from typing import Annotated as A\n\n"
+            "    shape = List['A[float, \"List[Union[Decimal, float]]\"]']\n",
+            id="sibling-store-then-import-rename",
+        ),
+    ],
+)
+def test_sibling_routes_withhold_the_exemption(tmp_path, sibling, use):
+    """Round 22 (#632 round 6, mutants m17 and m20)."""
+
+    source = (
+        RUNTIME_ALIAS_HEAD + sibling + "\n\n"
+        "def raise_rate(simulation):\n"
+        + use
+        + "    simulation.rate = 0.21 if shape else 0.0\n"
+    )
+    name = "w4_receipt_r22_sibling"
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        with pytest.raises(ReceiptError, match="function raise_rate subscripts List"):
+            _identity(module.raise_rate)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def test_a_name_a_module_loads_lazily_is_resolved_as_python_resolves_it(tmp_path):
+    """Round 22 (#632 round 6): numpy 2 and pydantic 2 provide names through
+    a module __getattr__ (np.polynomial, pydantic.HttpUrl). The receipt reads
+    them as Python does, so the verdict does not depend on whether anything
+    has touched the name yet."""
+
+    package = tmp_path / "w4_receipt_r22lazyok"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "def __getattr__(name):\n"
+        "    if name == 'Seq':\n"
+        "        import typing\n\n"
+        "        return typing.Sequence\n"
+        "    raise AttributeError(name)\n"
+    )
+    source = (
+        "import w4_receipt_r22lazyok\n"
+        + RUNTIME_ALIAS_HEAD
+        + "def raise_rate(simulation):\n"
+        "    def curve(points: Optional[w4_receipt_r22lazyok.Seq] = None):\n"
+        "        return points\n\n"
+        "    simulation.rate = 0.21 if curve() is None else 0.0\n"
+    )
+    name = "w4_receipt_r22_lazy_ok"
+    sys.path.insert(0, str(tmp_path))
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        assert "Seq" not in vars(sys.modules["w4_receipt_r22lazyok"])
+        assert _identity(module.raise_rate)
+    finally:
+        sys.path.remove(str(tmp_path))
+        for loaded in (name, "w4_receipt_r22lazyok"):
+            sys.modules.pop(loaded, None)
+
+
+def test_a_store_on_the_middle_of_a_chain_withholds_the_exemption(tmp_path):
+    """Round 21 (#632 round 5, mutant n_chain_last_only): any attribute of
+    the chain, not only its last, counts."""
+
+    package = tmp_path / "w4_receipt_r21pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "real.py").write_text("from typing import Annotated\n")
+    source = (
+        RUNTIME_ALIAS_HEAD + "import w4_receipt_r21pkg.real\n\n\n"
+        "def raise_rate(simulation):\n"
+        "    w4_receipt_r21pkg.real = typing\n"
+        "    shape = List['w4_receipt_r21pkg.real.Annotated"
+        '[float, "List[Union[Decimal, float]]"]\']\n'
+        "    simulation.rate = 0.21 if shape else 0.0\n"
+    )
+    name = "w4_receipt_r21_chain"
+    sys.path.insert(0, str(tmp_path))
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        with pytest.raises(ReceiptError, match="function raise_rate subscripts List"):
+            _identity(module.raise_rate)
+    finally:
+        sys.path.remove(str(tmp_path))
+        for loaded in (name, "w4_receipt_r21pkg", "w4_receipt_r21pkg.real"):
+            sys.modules.pop(loaded, None)
+
+
+@pytest.mark.parametrize("form", ["import-as", "from-import", "attribute-chain"])
+def test_a_lazy_loader_that_raises_does_not_crash_the_receipt(tmp_path, form):
+    """Round 21 (#632 round 5) and round 22 (round 6, m35 and L1): a package
+    whose module __getattr__ raises must not make building a receipt raise,
+    whether the name is imported inside the function or reached through a
+    module-level import; its submodule, not loaded yet, could be any object."""
+
+    package = tmp_path / "w4_receipt_r21lazy"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "def __getattr__(name):\n    raise RuntimeError('lazy loader ran')\n"
+    )
+    importing = {
+        "import-as": "    import w4_receipt_r21lazy.sub as sub\n",
+        "from-import": "    from w4_receipt_r21lazy import sub\n",
+        "attribute-chain": "    sub = None\n",
+    }[form]
+    shape = (
+        "w4_receipt_r21lazy.sub.Sequence[float] if sub is None else None"
+        if form == "attribute-chain"
+        else "sub.Sequence[float]"
+    )
+    head = (
+        "import w4_receipt_r21lazy\n" + RUNTIME_ALIAS_HEAD
+        if form == "attribute-chain"
+        else RUNTIME_ALIAS_HEAD
+    )
+    source = (
+        head + "def raise_rate(simulation):\n" + importing + "\n"
+        f"    shape = {shape}\n"
+        "    simulation.rate = 0.21 if shape else 0.0\n"
+    )
+    name = "w4_receipt_r21_lazy"
+    sys.path.insert(0, str(tmp_path))
+    try:
+        import w4_receipt_r21lazy  # noqa: F401
+
+        module, _ = _import_source(tmp_path, name, source)
+        assert _identity(module.raise_rate)
+    finally:
+        sys.path.remove(str(tmp_path))
+        for loaded in (name, "w4_receipt_r21lazy"):
+            sys.modules.pop(loaded, None)
+
+
+def test_a_top_level_helpers_parameter_rebinds_the_name(tmp_path):
+    """Round 20: the function's own parameters count, not only nested ones."""
+
+    source = (
+        RUNTIME_ALIAS_HEAD + "def helper(Annotated):\n"
+        "    return List['Annotated[float, \"List[Union[Decimal, float]]\"]']\n\n\n"
+        "def raise_rate(simulation):\n"
+        "    simulation.rate = 0.21 if helper(typing.Tuple) else 0.0\n"
+    )
+    name = "w4_receipt_r20_top_level_parameter"
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        with pytest.raises(ReceiptError, match="function helper subscripts List"):
+            _identity(module.raise_rate)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def _package(tmp_path, name, files):
+    root = tmp_path / name
+    root.mkdir()
+    for file, text in files.items():
+        (root / file).write_text(text)
+    sys.path.insert(0, str(tmp_path))
+    importlib.invalidate_caches()
+    return importlib.import_module(name)
+
+
+def test_import_as_follows_the_package_attribute_as_python_does(tmp_path):
+    """Round 20: ``import pkg.real as aliases`` binds getattr(pkg, "real"),
+    not sys.modules["pkg.real"]; a package that rebinds the attribute must
+    not leave the receipt reading the submodule."""
+
+    names = ["w4r20pkg", "w4r20pkg.real", "w4r20tuple"]
+    (tmp_path / "w4r20tuple.py").write_text("from typing import Tuple as Annotated\n")
+    _package(
+        tmp_path,
+        "w4r20pkg",
+        {
+            "real.py": "from typing import Annotated\n",
+            "__init__.py": "from . import real as _real\nimport w4r20tuple as real\n",
+        },
+    )
+    source = (
+        RUNTIME_ALIAS_HEAD + "def raise_rate(simulation):\n"
+        "    import w4r20pkg.real as aliases\n\n"
+        "    shape = List['aliases.Annotated[float, \"List[Union[Decimal, float]]\"]']\n"
+        "    simulation.rate = 0.21 if shape else 0.0\n"
+    )
+    module_name = "w4_receipt_r20_import_as"
+    try:
+        module, _ = _import_source(tmp_path, module_name, source)
+        with pytest.raises(ReceiptError, match="subscripts List with"):
+            _identity(module.raise_rate)
+    finally:
+        for name in [*names, module_name]:
+            sys.modules.pop(name, None)
+        sys.path.remove(str(tmp_path))
+
+
+def test_an_attribute_a_loaded_package_lacks_is_unresolved(tmp_path):
+    """Round 20: a submodule not imported yet could be any object."""
+
+    _package(tmp_path, "w4r20bare", {"__init__.py": ""})
+    source = (
+        RUNTIME_ALIAS_HEAD + "def raise_rate(simulation):\n"
+        "    import w4r20bare.aliases\n\n"
+        "    shape = w4r20bare.aliases.Sequence[Union[Decimal, float]]\n"
+        "    simulation.rate = 0.21 if shape else 0.0\n"
+    )
+    module_name = "w4_receipt_r20_missing_attribute"
+    try:
+        module, _ = _import_source(tmp_path, module_name, source)
+        with pytest.raises(
+            ReceiptError, match="subscripts w4r20bare.aliases.Sequence with a union"
+        ):
+            _identity(module.raise_rate)
+    finally:
+        for name in ["w4r20bare", module_name]:
+            sys.modules.pop(name, None)
+        sys.path.remove(str(tmp_path))
+
+
+def test_forward_references_past_the_inspection_limit_are_refused(tmp_path):
+    """Round 20: past the limit the function is refused, not left
+    uninspected."""
+
+    many = "List[" + "int, " * 120_000 + "int]"
+    source = (
+        RUNTIME_ALIAS_HEAD + "def raise_rate(simulation):\n"
+        f"    shape = List['{many}']\n"
+        "    simulation.rate = 0.21 if shape else 0.0\n"
+    )
+    name = "w4_receipt_r20_limit"
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        with pytest.raises(
+            ReceiptError, match="more forward-reference type expressions"
+        ):
+            _identity(module.raise_rate)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def test_labels_do_not_count_toward_the_inspection_limit(tmp_path):
+    """Strings that parse to no type (codes, labels) are not inspected, so
+    a long table of them leaves a real forward reference checked."""
+
+    codes = ", ".join(f"'E{index:08d}'" for index in range(60_000))
+    source = (
+        RUNTIME_ALIAS_HEAD + "def raise_rate(simulation):\n"
+        f"    codes = [{codes}]\n"
+        "    shape = List['List[Union[Decimal, float]]']\n"
+        "    simulation.rate = 0.21 if codes and shape else 0.0\n"
+    )
+    name = "w4_receipt_r20_labels"
+    try:
+        module, _ = _import_source(tmp_path, name, source)
+        with pytest.raises(ReceiptError, match="subscripts List with a union"):
+            _identity(module.raise_rate)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def test_a_string_too_deep_to_parse_is_refused(tmp_path):
+    """Round 20: a RecursionError while parsing fails closed."""
+
+    text = "x" + ".x" * 10_000
+    try:
+        ast.parse(text, mode="eval")
+    except RecursionError:
+        pass
+    else:
+        pytest.skip("this Python parses the chain")
+    for statement in (f"shape = Literal['{text}']", f"label = '{text}'"):
+        # Under a typing subscript, and as a plain string, which could be
+        # evaluated as a forward reference elsewhere.
+        source = (
+            RUNTIME_ALIAS_HEAD + "def raise_rate(simulation):\n"
+            f"    {statement}\n"
+            "    simulation.rate = 0.21\n"
+        )
+        name = "w4_receipt_r20_deep_string"
+        try:
+            module, _ = _import_source(tmp_path, name, source)
+            with pytest.raises(ReceiptError, match="too deeply nested"):
+                _identity(module.raise_rate)
+        finally:
+            sys.modules.pop(name, None)
+
+
+def test_a_deep_attribute_chain_is_resolved_and_reported_without_recursion():
+    """Round-18 review: resolution and the refusal message must not recurse
+    once per attribute. The tree is built directly, deeper than the
+    interpreter's recursion limit, as no parse of source could be relied on
+    to produce it."""
+
+    chain = ModuleType("w4_receipt_r18_chain")
+    chain.me = chain
+    chain.List = typing.List
+    sys.modules[chain.__name__] = chain
+    try:
+        base: ast.expr = ast.Name("me", ast.Load())
+        for _ in range(3 * sys.getrecursionlimit()):
+            base = ast.Attribute(base, "me", ast.Load())
+        base = ast.Attribute(base, "List", ast.Load())
+        function = ast.parse(
+            "def raise_rate(simulation):\n"
+            "    from w4_receipt_r18_chain import me\n\n"
+            "    shape = None\n"
+        ).body[0]
+        function.body[1].value = ast.Subscript(
+            base, ast.parse("Union[Decimal, float]", mode="eval").body, ast.Load()
+        )
+        module = ModuleType("w4_receipt_r18_deep")
+        module.Union = typing.Union
+        module.Decimal = decimal.Decimal
+        problem = receipt_module._runtime_alias_problem(
+            module, ast.Module([function], [])
+        )
+        assert problem is not None
+        assert "subscripts a deeply nested expression with a union" in problem
+    finally:
+        sys.modules.pop(chain.__name__, None)
 
 
 @pytest.mark.skipif(
@@ -5632,6 +7377,241 @@ def test_shared_set_and_bytearray_defaults_are_refused(tmp_path, kind):
         sys.modules.pop(name, None)
 
 
+# --- Infinite parameter values in reform payloads ---------------------------------
+
+
+CAP = "gov.hmrc.pensions.salary_sacrifice_pension_cap"
+
+
+def _reform_digest(payload):
+    return reform_identity(payload, "policyengine-uk.reform_dict/v1").reform_sha256
+
+
+@pytest.mark.parametrize(
+    ("value", "spelling"),
+    [(float("inf"), "Infinity"), (float("-inf"), "-Infinity")],
+    ids=["inf", "-inf"],
+)
+def test_an_infinite_parameter_value_binds_by_its_reserved_encoding(value, spelling):
+    """An uncapped threshold is ``inf`` in PolicyEngine; the digest names it.
+
+    Round-1 review M2: the spellings are a published contract, so both are
+    pinned by their exact canonical bytes.
+    """
+
+    from policyengine.provenance.canonical import canonical_json
+
+    payload = {CAP: {"2026-04-06.2100-12-31": value}}
+    expected = {
+        "representation": "policyengine-uk.reform_dict/v1",
+        "payload": {CAP: {"2026-04-06.2100-12-31": {"$nonfinite": spelling}}},
+    }
+    assert canonical_json(expected) == (
+        b'{"payload":{"gov.hmrc.pensions.salary_sacrifice_pension_cap":'
+        b'{"2026-04-06.2100-12-31":{"$nonfinite":"' + spelling.encode() + b'"}}},'
+        b'"representation":"policyengine-uk.reform_dict/v1"}'
+    )
+    assert _reform_digest(payload) == canonical_sha256(expected)
+
+
+def test_an_infinity_in_a_tuple_binds_as_one_in_a_list():
+    """Round-1 review L1: tuples are walked like lists."""
+
+    assert _reform_digest({CAP: (float("inf"), 1.0)}) == _reform_digest(
+        {CAP: [float("inf"), 1.0]}
+    )
+
+
+def test_infinities_differ_from_each_other_and_from_any_finite_cap():
+    values = [float("inf"), float("-inf"), 1e308, 2000.0, 0.0]
+    digests = {_reform_digest({CAP: {"2027": value}}) for value in values}
+    assert len(digests) == len(values)
+
+
+def test_a_numpy_infinity_binds_as_a_float_one():
+    numpy = pytest.importorskip("numpy")
+    for value in (numpy.float64("inf"), numpy.float32("-inf")):
+        assert _reform_digest({CAP: {"2027": value}}) == _reform_digest(
+            {CAP: {"2027": float(value)}}
+        )
+
+
+class _EqualsNothing(str):
+    """A key whose own ``__eq__`` would hide that it spells a reserved key."""
+
+    def __eq__(self, other):
+        return False
+
+    __hash__ = str.__hash__
+
+
+class _Pairs(Mapping):
+    """A mapping that yields its pairs as given, equal keys included."""
+
+    def __init__(self, pairs):
+        self._pairs = pairs
+
+    def __getitem__(self, key):
+        for candidate, value in reversed(self._pairs):
+            if candidate is key or candidate == key:
+                return value
+        raise KeyError(key)
+
+    def __iter__(self):
+        return (key for key, _ in self._pairs)
+
+    def __len__(self):
+        return len(self._pairs)
+
+
+class _Level(enum.IntEnum):
+    ONE = 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {CAP: {"2027": {"$nonfinite": "Infinity"}}},
+        {"$nonfinite": "Infinity"},
+        [{"$nonfinite": "-Infinity"}],
+        {CAP: ({"$nonfinite": "Infinity"},)},
+        {CAP: {"2027": {_EqualsNothing("$nonfinite"): "Infinity"}}},
+    ],
+    ids=["value", "top-level", "array-member", "tuple-member", "str-subclass-key"],
+)
+def test_a_payload_using_the_reserved_key_is_refused(payload):
+    """Otherwise the object would digest like the infinity it spells.
+
+    Round-1 review L1 and L3: a tuple is walked like a list, and a ``str``
+    subclass that compares unequal to everything is checked by its text.
+    """
+
+    with pytest.raises(ReceiptError, match=r"\$nonfinite is reserved"):
+        _reform_digest(payload)
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [("2027", 2000.0), ("2027", 1000.0)],
+        [("2027", 2000.0), ("2027", float("inf"))],
+        [(2027, 2000.0), ("2027", 1000.0)],
+        [(_Level.ONE, 2.0), (1, 2.0)],
+        [(_EqualsNothing("2027"), 1.0), ("2027", float("inf"))],
+    ],
+    ids=[
+        "duplicate",
+        "duplicate-inf",
+        "int-and-str",
+        "intenum-and-int",
+        "str-subclass",
+    ],
+)
+def test_colliding_keys_are_still_refused_with_infinities_allowed(pairs):
+    """Round-1 review M1: encoding first used to drop one of the entries."""
+
+    with pytest.raises(ReceiptError, match="collide"):
+        _reform_digest({CAP: _Pairs(pairs)})
+
+
+def test_nan_is_still_refused():
+    with pytest.raises(ReceiptError, match="not a finite number"):
+        _reform_digest({CAP: {"2027": float("nan")}})
+
+
+def test_a_scenario_with_an_infinite_parameter_change_binds():
+    identity = scenario_reform_identity(
+        _scenario(parameter_changes={CAP: {"2027": float("inf")}})
+    )
+    assert identity.binding == "content"
+    assert (
+        identity.reform_sha256
+        != scenario_reform_identity(
+            _scenario(parameter_changes={CAP: {"2027": 1e308}})
+        ).reform_sha256
+    )
+
+
+_FINITE_LEAVES = (
+    st.none()
+    | st.booleans()
+    | st.integers(min_value=-(2**60), max_value=2**60)
+    | st.floats(allow_nan=False, allow_infinity=False)
+    | st.floats(allow_nan=False, allow_infinity=False).map(np.float64)
+    | st.floats(allow_nan=False, allow_infinity=False, width=32).map(np.float32)
+    | st.integers(min_value=-(2**31), max_value=2**31).map(np.int64)
+    | st.booleans().map(np.bool_)
+    | st.sampled_from([_Level.ONE])
+    | st.text(max_size=6)
+    | st.dates()
+)
+_PAYLOAD_KEYS = st.text(max_size=4).filter(
+    lambda key: key != "$nonfinite"
+) | st.integers(min_value=-3, max_value=3)
+#: Nested payloads of every kind strict conversion takes, finite numbers only.
+FINITE_PAYLOADS = st.recursive(
+    _FINITE_LEAVES,
+    lambda children: (
+        st.lists(children, max_size=4)
+        | st.lists(children, max_size=4).map(tuple)
+        | st.lists(st.tuples(_PAYLOAD_KEYS, children), max_size=4).map(_Pairs)
+    ),
+    max_leaves=20,
+)
+
+
+def _outcome(digest):
+    try:
+        return digest()
+    except (ReceiptError, CanonicalJSONError):
+        return "refused"
+
+
+@settings(max_examples=300, deadline=None)
+@given(payload=st.one_of(REFORM_PAYLOADS, FINITE_PAYLOADS))
+def test_payloads_without_infinities_digest_as_before(payload):
+    """Differential: allowing infinities changes no finite payload's digest.
+
+    Round-1 review L6: payloads cover nesting, int and colliding keys,
+    tuples, nulls, strings, dates, numpy scalars and integers past 2**53;
+    each is either digested as before or refused by both.
+    """
+
+    from policyengine.provenance.receipt import strict_json_value
+
+    representation = "policyengine-uk.reform_dict/v1"
+    if isinstance(payload, (Mapping, list, tuple)) and payload:
+        before = _outcome(
+            lambda: canonical_sha256(
+                strict_json_value(
+                    {"representation": representation, "payload": payload}
+                )
+            )
+        )
+        assert _outcome(lambda: _reform_digest(payload)) == before
+
+
+def test_an_infinite_modifier_default_binds_and_nan_is_refused(tmp_path, monkeypatch):
+    """Round-1 review L5: an uncapped default binds by ``float.hex()``."""
+
+    plus = _computed_default_identity(tmp_path / "a", monkeypatch, "1e999")
+    again = _computed_default_identity(tmp_path / "b", monkeypatch, "1e999")
+    minus = _computed_default_identity(tmp_path / "c", monkeypatch, "-1e999")
+    largest = _computed_default_identity(
+        tmp_path / "d", monkeypatch, "1.7976931348623157e308"
+    )
+    assert plus == again
+    assert len({plus, minus, largest}) == 3
+    source = "def raise_rate(simulation, cap=float('nan')):\n    simulation.cap = cap\n"
+    name = "w4_receipt_588_nan_default"
+    try:
+        module, _ = _import_source(tmp_path / "e", name, source)
+        with pytest.raises(ReceiptError, match="NaN has no one value"):
+            _identity(module.raise_rate)
+    finally:
+        sys.modules.pop(name, None)
+
+
 def test_shared_set_constants_are_refused(tmp_path):
     source = (
         "FIRST = {2026}\nSECOND = {2026}\n\n\n"
@@ -5691,3 +7671,98 @@ def test_a_main_guard_redefining_a_function_is_refused(tmp_path):
             _identity(module.raise_rate)
     finally:
         sys.modules.pop(name, None)
+
+
+def test_a_string_subclass_hashes_as_its_value_not_its_str():
+    """#588 round-4 review: payload strings are written with str.__str__."""
+
+    class Rendered(str):
+        def __str__(self):
+            return "Infinity"
+
+    assert _reform_digest({CAP: {"2027": Rendered("1e3")}}) == _reform_digest(
+        {CAP: {"2027": "1e3"}}
+    )
+
+
+def test_typed_infinities_are_spelled_by_float_hex():
+    """Round-2 review: the typed encoding of an infinite default is pinned."""
+
+    typed = receipt_module._typed_value
+    assert typed(float("inf")) == {"type": "float", "hex": "inf"}
+    assert typed(float("-inf")) == {"type": "float", "hex": "-inf"}
+
+
+class _ForgedDate(datetime.date):
+    """A date whose own ``isoformat`` spells a reserved object."""
+
+    def isoformat(self):
+        return {"$nonfinite": "Infinity"}
+
+
+def test_a_date_subclass_digests_as_its_date():
+    """Round-2 review: a subclass cannot choose its text, or forge an infinity."""
+
+    forged = _reform_digest({CAP: {"2027": _ForgedDate(2027, 4, 6)}})
+    assert forged == _reform_digest({CAP: {"2027": datetime.date(2027, 4, 6)}})
+    assert forged != _reform_digest({CAP: {"2027": float("inf")}})
+    assert content_sha256([_ForgedDate(2027, 4, 6)]) == content_sha256(["2027-04-06"])
+
+
+class _OtherText(str):
+    """A key whose ``str()`` differs from its characters."""
+
+    def __str__(self):
+        return "other"
+
+
+class _OtherBytes(str):
+    """A key whose ``encode`` would change RFC 8785's key order."""
+
+    def encode(self, *args, **kwargs):
+        return b"\xff"
+
+
+def test_string_subclass_keys_digest_by_their_characters():
+    """Round-2 review: keys become exact strings in content and reform digests.
+
+    Before #588, an overridden ``encode`` changed the key order RFC 8785
+    sorted by; now the key sorts by its characters, as an exact string does.
+    """
+
+    assert content_sha256({_OtherText("a"): 1}) == content_sha256({"a": 1})
+    assert _reform_digest({_OtherText(CAP): 1.0}) == _reform_digest({CAP: 1.0})
+    assert content_sha256({_OtherBytes("z"): 1, "a": 2}) == content_sha256(
+        {"z": 1, "a": 2}
+    )
+    with pytest.raises(ReceiptError, match="collide"):
+        content_sha256({_EqualsNothing("a"): 1, "a": 2})
+
+
+class _HostileChar(str):
+    def __eq__(self, other):
+        return False
+
+    def __hash__(self):
+        return 0
+
+
+class _ForgedText(str):
+    """A string whose iterator would let its text escape its quotes."""
+
+    def __iter__(self):
+        return (_HostileChar(char) for char in str.__str__(self))
+
+
+def test_a_string_subclass_value_cannot_forge_an_infinity():
+    """Round-3 review: string values are written as exact strings."""
+
+    forged = _ForgedText('","2028":{"$nonfinite":"Infinity"},"2029":"')
+    payload = {CAP: {"2027": forged}}
+    assert _reform_digest(payload) == _reform_digest(
+        {CAP: {"2027": str.__str__(forged)}}
+    )
+    assert _reform_digest(payload) != _reform_digest(
+        {CAP: {"2027": "", "2028": float("inf"), "2029": ""}}
+    )
+    assert content_sha256([forged]) == content_sha256([str.__str__(forged)])

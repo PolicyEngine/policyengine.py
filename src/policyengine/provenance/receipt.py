@@ -51,9 +51,15 @@ Rules every valid v1 receipt satisfies:
   caller's code revision,
   and says so (``binding="code_revision"``). The digest is the same wherever
   the code is checked out and whichever Python runs it.
+- Several reforms applied in one run are bound as an ordered composition of
+  their identities (:func:`composed_reform_identity`).
 - A certificate is trusted only after :func:`verify_certificate` has checked
   it, and the receipt's data identity, against the published bundle manifest
   it names. ``certificate_source`` is the producer's statement, not evidence.
+- An area run on a regional release the bundle routes on an accepted model
+  mismatch is uncertified and carries a summary of that exception with the
+  digest of its full record; :func:`verify_regional_certification` checks it
+  against the manifest the run used.
 
 Adding an optional field is a compatible v1 change. Removing or redefining a
 field, or changing what a digest covers, requires schema v2.
@@ -74,12 +80,13 @@ import io
 import json
 import math
 import operator
+import os
 import platform
 import re
 import struct
 import sys
 import zipfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from importlib import metadata
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -111,7 +118,14 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 import psutil
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from policyengine.provenance.bytecode import code_shape as _code_shape
 from policyengine.provenance.bytecode import compile_source
@@ -123,6 +137,7 @@ from policyengine.provenance.canonical import (
     drop_null_members,
 )
 from policyengine.provenance.loaded import loaded_versions
+from policyengine.provenance.manifest import RegionalCertification
 from policyengine.utils.hashing import sha256_file
 
 __all__ = [
@@ -136,19 +151,24 @@ __all__ = [
     "PackageIdentity",
     "ReceiptError",
     "ReformIdentity",
+    "RegionalCertificationIdentity",
     "RuntimeContext",
     "WrapperIdentity",
     "build_execution_receipt",
     "build_execution_receipt_for_microsimulation",
     "certificate_sha256",
+    "composed_reform_identity",
     "content_sha256",
     "fiscal_year_label",
     "installed_package_identity",
+    "phased_scenario_reform_identity",
     "reform_identity",
+    "regional_certification_identity",
     "scenario_reform_identity",
     "strict_json_value",
     "uk_fiscal_year_convention",
     "verify_certificate",
+    "verify_regional_certification",
 ]
 
 RECEIPT_SCHEMA_VERSION: Literal[1] = 1
@@ -183,7 +203,23 @@ ReformRepresentation = Literal[
     # A policyengine-uk ``Scenario`` built from parameter changes and, at
     # most, a module-level modifier: see scenario_reform_identity().
     "policyengine-uk.scenario/v1",
+    # Several reforms applied in one policyengine-uk ``Scenario``, in a stated
+    # order: see composed_reform_identity().
+    "policyengine-uk.scenario_composition/v1",
+    # A native Scenario whose before/after-data-load parts keep their phases.
+    "policyengine-uk.phased_scenario/v1",
+    "policyengine-uk.phased_scenario_composition/v1",
 ]
+
+#: Representation of a composition of member reforms.
+COMPOSITION_REPRESENTATION: Literal["policyengine-uk.scenario_composition/v1"] = (
+    "policyengine-uk.scenario_composition/v1"
+)
+
+PHASED_SCENARIO_REPRESENTATION: Literal["policyengine-uk.phased_scenario/v1"] = (
+    "policyengine-uk.phased_scenario/v1"
+)
+PHASED_SCENARIO_APPLICATION = "before_data_load_then_after_data_load"
 
 #: v1 rules that JSON Schema cannot express. Published in the schema file.
 CROSS_FIELD_RULES: tuple[str, ...] = (
@@ -199,16 +235,21 @@ CROSS_FIELD_RULES: tuple[str, ...] = (
     "wheel_sha256 and wheel_sha256_evidence are present together or not at all.",
     "certification_status certified requires each of wrapper, model and core to have install_origin absent or archive, or install_origin directory or vcs with wheel_sha256_evidence installed_record_verified; an editable install is never certified.",
     "A consumer trusts a certificate only after checking it against the data_releases.<country_id> record of the published policyengine manifest for certificate.bundle_version (verify_certificate()): certificate_sha256 is that record's digest, every other member of certificate except certificate_source, qualification_receipt_sha256 and tro_composition_fingerprint equals what the record states, and data equals the data identity the record determines. certificate_source is the producer's statement and proves nothing.",
+    "regional_certification is present only when data is the artifact that the bundle's accepted regional model mismatch (data_releases.<country_id>.regional_certification) covers: an area run, which is uncertified. A certified receipt carries none.",
+    "A consumer checks regional_certification against the data_releases.<country_id>.regional_certification record of the manifest the run used (verify_regional_certification()): record_sha256 is that record's digest, every other member equals what the record states, and data is the regional artifact the record covers.",
 )
 
 #: How each digest is computed.
 DIGEST_RULES: dict[str, str] = {
     "canonicalization": "RFC 8785 (JSON Canonicalization Scheme) over the stated value after removing object members whose value is null (array elements are kept). Numbers are IEEE 754 doubles; integers must lie within +/-(2**53 - 1).",
-    "execution_identity_sha256": "{schema_version, country_id, wrapper, model, core, data, certification_status, certificate?} where certificate keeps only bundle_version, country_id, certificate_sha256, compatibility_basis, certified_for_model_version, certified_for_core_version, certified_dataset_sha256 and certified_by",
+    "execution_identity_sha256": "{schema_version, country_id, wrapper, model, core, data, certification_status, certificate?, regional_certification?} where certificate keeps only bundle_version, country_id, certificate_sha256, compatibility_basis, certified_for_model_version, certified_for_core_version, certified_dataset_sha256 and certified_by",
     "receipt_sha256": "the whole receipt without runtime and without reform.name and baseline.name",
     "certificate.certificate_sha256": "the bundle manifest's data_releases.<country_id> record",
-    "reform.reform_sha256": "RFC 8785 over {representation, payload} where payload is the reform exactly as given in that representation, nulls kept (a null in a reform can mean something, unlike an absent receipt field)",
+    "regional_certification.record_sha256": "the bundle manifest's data_releases.<country_id>.regional_certification record, its evidence included",
+    "reform.reform_sha256": 'RFC 8785 over {representation, payload} where payload is the reform exactly as given in that representation, nulls kept (a null in a reform can mean something, unlike an absent receipt field); for policyengine-uk.scenario_composition/v1 the payload is {applied_before_data_load, application: parameter_changes_then_modifiers, members: [{representation, reform_sha256, binding}, ...]} with members in application order; an infinite number in a payload is the object {"$nonfinite": "Infinity"} or {"$nonfinite": "-Infinity"}, and a payload may not use the key $nonfinite itself',
     "outputs_sha256": "the canonical output payload the receipt binds",
+    "reform.phased_scenario_sha256": "For policyengine-uk.phased_scenario/v1, RFC 8785 over {representation, payload}, with payload {application: before_data_load_then_after_data_load, before: {representation, reform_sha256, binding}, after: {representation, reform_sha256, binding}}; each phase binds the native Scenario.parts_by_data_load() result through scenario/v1. Common parameter changes occur once, in the before phase. A scenario_composition/v1 cannot contain this representation.",
+    "reform.ordered_scenario_sha256": "For policyengine-uk.phased_scenario_composition/v1, RFC 8785 over {representation, payload: OrderedScenarioPlan}; retain nulls and every ordered modifier occurrence, including repetitions. Parameters occur only before data load; leaf proofs carry actual source/module/default/revision identities and the plan binds the adapter source. Binding is code_revision. Use ordered_scenario_reform_identity for data-only recomposition. Parameter-only ordered plans retain the existing before-load scenario/v1 identity.",
 }
 
 HashEvidence = Literal["installed_record_verified", "installer_archive_hash"]
@@ -379,6 +420,53 @@ class CertificateIdentity(_Contract):
     )
 
 
+class RegionalCertificationIdentity(_Contract):
+    """The accepted regional model mismatch an area run used, bound by digest.
+
+    It summarises the bundle's ``regional_certification`` record. The record's
+    evidence (both models' variable and input lists and the measured columns)
+    stays in the bundle and its TRACE TRO; ``record_sha256`` binds it.
+    """
+
+    compatibility_basis: Literal["accepted_model_mismatch"]
+    certified_for_model_version: str = Field(
+        description="The model the national certificate covers and area runs use."
+    )
+    built_with_model_version: Optional[str] = Field(
+        default=None, description="The model the regional release was built with."
+    )
+    accepted_reason: str
+    area_receipts: Literal["uncertified"]
+    regional_manifest_uri: str
+    regional_manifest_sha256: str = Field(pattern=SHA256_PATTERN)
+    defaulted_inputs: list[str] = Field(
+        description=(
+            "Inputs area runs default that the regional file does not store "
+            "and its build model did not take as inputs."
+        )
+    )
+    dropped_columns: list[str]
+    never_modelled_columns: list[str] = Field(
+        description="Stored columns neither model defines."
+    )
+    stored_columns: Literal["auditor_attested"] = Field(
+        description=(
+            "How the stored-column lists are known: auditor_attested means "
+            "certification re-read both models but not the H5s, so the lists "
+            "are the auditor's, bound to each H5's SHA-256."
+        )
+    )
+    limitations: list[str]
+    record_sha256: str = Field(
+        pattern=SHA256_PATTERN,
+        description=(
+            "RFC 8785 SHA-256 of the bundle manifest's "
+            "data_releases.<country>.regional_certification record, its evidence "
+            "included (see regional_certification_identity())."
+        ),
+    )
+
+
 class ReformIdentity(_Contract):
     """A reform or baseline, bound by the digest of its canonical form."""
 
@@ -437,6 +525,11 @@ class ReformIdentity(_Contract):
 
     @model_validator(mode="after")
     def _current_law_has_no_digest(self) -> ReformIdentity:
+        if (
+            self.representation == "policyengine-uk.phased_scenario_composition/v1"
+            and self.binding != "code_revision"
+        ):
+            raise ValueError("An ordered modifier plan requires code_revision binding.")
         if self.kind == "current_law":
             if self.reform_sha256 is not None or self.representation is not None:
                 raise ValueError("current_law carries no representation or digest.")
@@ -477,6 +570,21 @@ class RuntimeContext(_Contract):
     python_version: str
     platform: str
     ci_run_url: Optional[str] = None
+    data_certification_basis: Optional[str] = Field(
+        default=None,
+        description=(
+            "Runtime certification basis when an opt-in local data manifest was "
+            "verified against the packaged bundle TRACE TRO. The certificate's "
+            "compatibility_basis remains the published bundle's assertion."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_local_basis(self, handler):
+        payload = handler(self)
+        if self.data_certification_basis is None:
+            payload.pop("data_certification_basis", None)
+        return payload
 
 
 class ExecutionReceipt(_Contract):
@@ -495,6 +603,16 @@ class ExecutionReceipt(_Contract):
     data: DataIdentity
     certification_status: Literal["certified", "uncertified"]
     certificate: Optional[CertificateIdentity] = None
+    regional_certification: Optional[RegionalCertificationIdentity] = Field(
+        default=None,
+        description=(
+            "Present only on a run of the dataset the bundle routes area regions "
+            "to on an accepted model mismatch (an area run), which is "
+            "uncertified: the exception's model versions, reason, audited lists "
+            "and limitations, and the digest of its full record, evidence "
+            "included. It does not widen the national certificate."
+        ),
+    )
     reform: ReformIdentity
     baseline: ReformIdentity
     fiscal_year: FiscalYearConvention
@@ -514,6 +632,13 @@ class ExecutionReceipt(_Contract):
         description="content_sha256 of the canonical output payload this receipt binds.",
     )
     runtime: Optional[RuntimeContext] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_regional_certification(self, handler):
+        payload = handler(self)
+        if self.regional_certification is None:
+            payload.pop("regional_certification", None)
+        return payload
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -542,6 +667,11 @@ class ExecutionReceipt(_Contract):
             if self.certificate is not None:
                 raise ValueError("An uncertified receipt carries no certificate.")
             return self
+        if self.regional_certification is not None:
+            raise ValueError(
+                "A certified receipt carries no regional_certification: the "
+                "accepted regional exception covers uncertified area runs only."
+            )
         certificate = self.certificate
         if certificate is None:
             raise ValueError("A certified receipt needs a certificate.")
@@ -593,6 +723,10 @@ class ExecutionReceipt(_Contract):
                 for key in CertificateIdentity.IDENTITY_FIELDS
                 if key in payload
             }
+        if self.regional_certification is not None:
+            identity["regional_certification"] = (
+                self.regional_certification.canonical_payload()
+            )
         return identity
 
     @property
@@ -622,6 +756,22 @@ class ExecutionReceipt(_Contract):
         """JSON Schema (2020-12), with the rules it cannot express attached."""
 
         schema = cls.model_json_schema()
+        schema["$defs"]["ReformIdentity"]["allOf"] = [
+            {
+                "if": {
+                    "properties": {
+                        "representation": {
+                            "const": "policyengine-uk.phased_scenario_composition/v1"
+                        }
+                    },
+                    "required": ["representation"],
+                },
+                "then": {
+                    "properties": {"binding": {"const": "code_revision"}},
+                    "required": ["binding"],
+                },
+            }
+        ]
         return {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": cls.SCHEMA_ID,
@@ -662,14 +812,31 @@ def strict_json_value(value: Any, path: str = "$") -> Any:
     """
 
     try:
-        return _strict_json_value(value, path)
+        return _strict_json_value(value, path, nonfinite=False)
     except RecursionError as exc:
         raise ReceiptError(f"{path}: the value is nested too deeply.") from exc
 
 
-def _strict_json_value(value: Any, path: str) -> Any:
-    if value is None or isinstance(value, (bool, str)):
+#: The reserved member that stands for an infinite number in a reform payload.
+NONFINITE_KEY = "$nonfinite"
+
+
+def _strict_json_value(value: Any, path: str, nonfinite: bool) -> Any:
+    """The strict conversion; with ``nonfinite``, infinities become reserved objects.
+
+    With ``nonfinite`` set, ``inf`` becomes ``{"$nonfinite": "Infinity"}`` and
+    ``-inf`` becomes ``{"$nonfinite": "-Infinity"}``, and a mapping key that
+    converts to ``$nonfinite`` is refused, so no other payload converts to the
+    same JSON. The encoding happens inside the one walk, so a payload this
+    refuses without infinities (colliding keys, say) is refused with them too.
+    NaN is refused either way: it has no one value to bind.
+    """
+
+    if value is None or isinstance(value, bool):
         return value
+    if isinstance(value, str):
+        # An exact str, so a subclass cannot choose how it is written.
+        return str.__str__(value)
     if _numpy_scalar(value):
         item = value.item()
         if _numpy_scalar(item):
@@ -677,31 +844,40 @@ def _strict_json_value(value: Any, path: str) -> Any:
             raise ReceiptError(
                 f"{path}: {type(value).__name__} has no exact JSON form; convert it first."
             )
-        return _strict_json_value(item, path)
+        return _strict_json_value(item, path, nonfinite)
     if isinstance(value, int):
         return int(value)
     if isinstance(value, float):
         number = float(value)
+        if nonfinite and math.isinf(number):
+            return {NONFINITE_KEY: "Infinity" if number > 0 else "-Infinity"}
         if not math.isfinite(number):
             raise ReceiptError(f"{path}: {number} is not a finite number.")
         return number
     if isinstance(value, datetime.datetime):
         raise ReceiptError(f"{path}: datetimes are ambiguous; pass an ISO 8601 string.")
     if isinstance(value, datetime.date):
-        return value.isoformat()
+        # The date's own method, so a subclass cannot choose its text.
+        return datetime.date.isoformat(value)
     if isinstance(value, Mapping):
         result: dict[str, Any] = {}
         for key, item in value.items():
             if isinstance(key, bool) or not isinstance(key, (str, int)):
                 raise ReceiptError(f"{path}: object keys must be strings, not {key!r}.")
-            text = key if isinstance(key, str) else str(int(key))
+            # An exact str, so a subclass's own __eq__ or __hash__ cannot hide
+            # a collision or the reserved key.
+            text = str.__str__(key) if isinstance(key, str) else str(int(key))
             if text in result:
                 raise ReceiptError(f"{path}: keys {key!r} and {text!r} collide.")
-            result[text] = _strict_json_value(item, f"{path}.{text}")
+            if nonfinite and text == NONFINITE_KEY:
+                raise ReceiptError(
+                    f"{path}: the key {NONFINITE_KEY} is reserved for infinite numbers."
+                )
+            result[text] = _strict_json_value(item, f"{path}.{text}", nonfinite)
         return result
     if isinstance(value, (list, tuple)):
         return [
-            _strict_json_value(item, f"{path}[{index}]")
+            _strict_json_value(item, f"{path}[{index}]", nonfinite)
             for index, item in enumerate(value)
         ]
     raise ReceiptError(
@@ -731,11 +907,16 @@ def _payload_sha256(value: Any) -> str:
     Unlike :func:`content_sha256`, nulls are not removed: in a reform a null
     can mean something (``Scenario.from_reform({"p": {"2027": None}})``
     removes a value that ``{"p": {}}`` keeps), so the payload is digested
-    exactly as given.
+    exactly as given. Infinite numbers are encoded as reserved objects
+    (:func:`_strict_json_value` with ``nonfinite``); a payload without them
+    digests as it did before they were allowed, except one whose strings,
+    keys or dates are subclasses that override how ``str`` or ``date``
+    render: those now digest by their characters and their date, as content
+    digests do.
     """
 
-    converted = strict_json_value(value)
     try:
+        converted = _strict_json_value(value, "$", nonfinite=True)
         return canonical_sha256(converted)
     except RecursionError as exc:
         raise ReceiptError("The value is nested too deeply.") from exc
@@ -776,6 +957,24 @@ def certificate_sha256(certification_record: Mapping[str, Any]) -> str:
     return content_sha256(certification_record)
 
 
+def regional_certification_identity(
+    regional_record: Mapping[str, Any],
+) -> RegionalCertificationIdentity:
+    """What an area receipt carries of a bundle's ``regional_certification``.
+
+    Every member of the record except its evidence, and the digest of the
+    whole record, evidence included.
+    """
+
+    summary = RegionalCertification.model_validate(regional_record).model_dump(
+        mode="json", exclude_none=True
+    )
+    del summary["evidence"]
+    return RegionalCertificationIdentity(
+        **summary, record_sha256=content_sha256(regional_record)
+    )
+
+
 def reform_identity(
     payload: Optional[Union[Mapping[str, Any], Sequence[Any]]],
     representation: Optional[ReformRepresentation] = None,
@@ -800,12 +999,22 @@ def reform_identity(
         raise ReceiptError(
             f"A reform payload is a JSON object or array, not {type(payload).__name__}."
         )
+    if representation == "policyengine-uk.phased_scenario_composition/v1":
+        raise ReceiptError(
+            "Bind a validated ordered plan with ordered_scenario_reform_identity()."
+        )
     if not payload:
         return ReformIdentity(kind="current_law", name=name)
     if representation is None:
         raise ReceiptError("A non-empty reform needs its representation.")
     if representation == "policyengine-uk.scenario/v1":
         raise ReceiptError("Bind a Scenario with scenario_reform_identity().")
+    if representation == COMPOSITION_REPRESENTATION:
+        raise ReceiptError("Bind a composition with composed_reform_identity().")
+    if representation == PHASED_SCENARIO_REPRESENTATION:
+        raise ReceiptError(
+            "Bind a phased Scenario with phased_scenario_reform_identity()."
+        )
     digest = _payload_sha256({"representation": representation, "payload": payload})
     return ReformIdentity(
         kind="reform", representation=representation, reform_sha256=digest, name=name
@@ -875,9 +1084,10 @@ def _typed_value(value: Any, path: str = "$") -> dict[str, Any]:
             raise ReceiptError(f"{path}: {value} is outside +/-(2**53 - 1).")
         return {"type": "int", "value": value}
     if kind is float:
-        if not math.isfinite(value):
-            raise ReceiptError(f"{path}: {value} is not a finite number.")
+        if math.isnan(value):
+            raise ReceiptError(f"{path}: NaN has no one value to bind.")
         # By its bits: 0.0 and -0.0 compare equal but behave differently.
+        # float.hex() writes the infinities exactly, as "inf" and "-inf".
         return {"type": "float", "hex": value.hex()}
     if kind is str:
         return {"type": "str", "value": value}
@@ -1218,7 +1428,12 @@ def _unwrapped(value: Any, module: Any, filename: str) -> Any:
     for _ in range(16):
         if _from_this_file(value, module, filename):
             return value
-        value = getattr(value, "__wrapped__", None)
+        try:
+            value = getattr(value, "__wrapped__", None)
+        except Exception:
+            # A module whose lazy __getattr__ raises something other than
+            # AttributeError wraps nothing (#632 round 6, L1).
+            return None
         if value is None:
             return None
     return None
@@ -2224,20 +2439,193 @@ def _holds_union(value: Any, depth: int = 0) -> bool:
     return any(_holds_union(argument, depth + 1) for argument in arguments)
 
 
+_TYPE_PARAMETERS = tuple(
+    getattr(ast, name)
+    for name in ("TypeVar", "ParamSpec", "TypeVarTuple")
+    if hasattr(ast, name)
+)
+
+
+def _names_bound_without_import(nodes: Iterable[ast.AST]) -> set[str]:
+    """Every name these nodes bind other than by import: parameters (lambda
+    ones included), assignment, loop, ``with``, comprehension and ``:=``
+    targets, deletions, ``except`` and ``match`` captures, nested function
+    and class names, type parameters, and ``global`` or ``nonlocal``
+    declarations."""
+
+    names: set[str] = set()
+    for node in nodes:
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ) or isinstance(node, _TYPE_PARAMETERS):
+            names.add(node.name)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            if node.name:
+                names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            names.update(node.names)
+    return names
+
+
+#: Builtins that read or write an attribute named at run time.
+_ATTRIBUTE_BUILTINS = ("setattr", "delattr", "getattr")
+
+
+def _names_mutated_by_attribute(nodes: Iterable[ast.AST]) -> tuple[set[str], bool]:
+    """Names code can rebind without binding a name, and whether it can
+    rebind ones the receipt cannot name.
+
+    The names: attribute stores and deletions (``sys.modules[__name__].
+    Annotated = Tuple`` and ``typing.Annotated = Tuple`` store
+    ``Annotated``) and the literal names passed to ``setattr`` or
+    ``delattr`` called directly. Unsound (any name could change): any use of
+    ``modules`` (an attribute, an imported name or a string), through
+    which code can swap whole modules; ``getattr(x, "modules")``; and
+    ``setattr``, ``delattr`` or ``getattr`` used other than as a direct call
+    with a literal name (an alias, ``map``, ``partial``, a computed name, or
+    reached as an attribute).
+    """
+
+    nodes = list(nodes)
+    names: set[str] = set()
+    unsound = False
+    direct: set[int] = set()
+    for node in nodes:
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _ATTRIBUTE_BUILTINS
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            direct.add(id(node.func))
+            if node.func.id != "getattr":
+                names.add(node.args[1].value)
+            elif node.args[1].value == "modules":
+                unsound = True
+    for node in nodes:
+        if isinstance(node, ast.Attribute):
+            if not isinstance(node.ctx, ast.Load):
+                names.add(node.attr)
+            if node.attr == "modules" or node.attr in _ATTRIBUTE_BUILTINS:
+                unsound = True
+        elif isinstance(node, ast.Name):
+            if node.id in _ATTRIBUTE_BUILTINS and id(node) not in direct:
+                unsound = True
+        elif isinstance(node, ast.alias) and node.name in (
+            "modules",
+            *_ATTRIBUTE_BUILTINS,
+        ):
+            unsound = True
+        elif isinstance(node, ast.Constant) and node.value == "modules":
+            unsound = True
+    return names, unsound
+
+
+#: Names a forward reference must not use: Pydantic evaluates it, so it runs
+#: whatever it calls (``setattr(...) or int``, ``globals().update(...)``).
+_CODE_RUNNING_NAMES = frozenset({*_ATTRIBUTE_BUILTINS, "import_module"}) | (
+    _REFUSED_NAMES
+)
+
+
+def _runs_code(node: ast.AST) -> bool:
+    """Whether a node in a forward reference names something that could
+    change what other names stand for."""
+
+    if isinstance(node, ast.Name):
+        return node.id in _CODE_RUNNING_NAMES or _is_dunder(node.id)
+    if isinstance(node, ast.Attribute):
+        return node.attr in _CODE_RUNNING_NAMES or _is_dunder(node.attr)
+    return False
+
+
+def _module_mutations(tree: ast.Module) -> tuple[set[str], bool]:
+    """``_names_mutated_by_attribute`` across every top-level function: a
+    function can call a sibling that rebinds a name for it."""
+
+    nodes: list[ast.AST] = []
+    for statement in tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            nodes.extend(ast.walk(statement.args))
+            for root in statement.body:
+                nodes.extend(ast.walk(root))
+    return _names_mutated_by_attribute(nodes)
+
+
+def _imports_of_stored_names(nodes: Iterable[ast.AST], stored: set[str]) -> set[str]:
+    """Names local imports bind from a module path, or as a name, that code
+    stores to: ``typing.Annotated = Tuple`` then ``from typing import
+    Annotated as A`` rebinds ``A``."""
+
+    rebound: set[str] = set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if stored.intersection(alias.name.split(".")):
+                    rebound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            path = set((node.module or "").split("."))
+            for alias in node.names:
+                if stored.intersection(path | {alias.name}):
+                    rebound.add(alias.asname or alias.name)
+    return rebound
+
+
+#: How many nodes the forward references of one function may add before
+#: the receipt stops inspecting them and refuses the function instead.
+_INSPECTED_FORWARD_NODES = 100_000
+
+
+class _Unresolved:
+    """What a name stands for when the receipt cannot tell: an import whose
+    target is not loaded when the receipt is built, or an attribute of
+    something other than a loaded module. It could be any object."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<unresolved>"
+
+
+_UNRESOLVED = _Unresolved()
+
+
 def _function_bindings(module: Any, nodes: Sequence[ast.AST]) -> dict[str, list[Any]]:
     """What each name an import inside a function binds, across all its scopes.
 
     Every binding is kept, so a name one helper imports from typing and
-    another from collections.abc counts as both.
+    another from collections.abc counts as both. An import whose target is
+    not loaded yet binds :data:`_UNRESOLVED`: the import runs when the
+    function does, and could bind anything.
     """
 
     bindings: dict[str, list[Any]] = {}
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
-                name = alias.asname or alias.name.split(".")[0]
-                target = alias.name if alias.asname else name
-                bindings.setdefault(name, []).append(sys.modules.get(target))
+                if not alias.asname:
+                    name = alias.name.split(".")[0]
+                    bindings.setdefault(name, []).append(
+                        sys.modules.get(name, _UNRESOLVED)
+                    )
+                    continue
+                # ``import a.b as c`` binds getattr(a, "b"), as Python does,
+                # with sys.modules only where the attribute is missing.
+                parts = alias.name.split(".")
+                value: Any = sys.modules.get(parts[0], _UNRESOLVED)
+                for depth, part in enumerate(parts[1:], start=2):
+                    if value is _UNRESOLVED:
+                        break
+                    value = _module_attribute(value, part, ".".join(parts[:depth]))
+                bindings.setdefault(alias.asname, []).append(value)
         elif isinstance(node, ast.ImportFrom):
             try:
                 source_name = (
@@ -2248,18 +2636,39 @@ def _function_bindings(module: Any, nodes: Sequence[ast.AST]) -> dict[str, list[
                     else node.module or ""
                 )
             except (ImportError, ValueError):
-                continue
-            source = sys.modules.get(source_name)
+                source_name = None
+            source = sys.modules.get(source_name) if source_name else None
             for alias in node.names:
-                if alias.name != "*":
-                    bindings.setdefault(alias.asname or alias.name, []).append(
-                        getattr(
-                            source,
-                            alias.name,
-                            sys.modules.get(f"{source_name}.{alias.name}"),
-                        )
+                if alias.name == "*":
+                    continue
+                if source is None:
+                    value = (
+                        sys.modules.get(f"{source_name}.{alias.name}", _UNRESOLVED)
+                        if source_name
+                        else _UNRESOLVED
                     )
+                else:
+                    value = _module_attribute(
+                        source, alias.name, f"{source_name}.{alias.name}"
+                    )
+                bindings.setdefault(alias.asname or alias.name, []).append(value)
     return bindings
+
+
+def _module_attribute(owner: Any, name: str, submodule: str = "") -> Any:
+    """What ``owner.name`` stands for, read as Python reads it: the module's
+    attribute (a lazy loader's ``__getattr__`` runs, as it will when the code
+    does), then the loaded submodule of that name. Anything but a module, or a
+    loader that raises, gives :data:`_UNRESOLVED` rather than an error."""
+
+    if not isinstance(owner, ModuleType):
+        return _UNRESOLVED
+    try:
+        return getattr(owner, name)
+    except AttributeError:
+        return sys.modules.get(submodule, _UNRESOLVED) if submodule else _UNRESOLVED
+    except Exception:
+        return _UNRESOLVED
 
 
 def _runtime_alias_problem(module: Any, tree: ast.Module) -> Optional[str]:
@@ -2276,51 +2685,174 @@ def _runtime_alias_problem(module: Any, tree: ast.Module) -> Optional[str]:
     inside them.
 
     Resolution is conservative: a name stands for every object the module
-    or any import inside the function binds it to, and every string in the
-    function's code that parses as an expression is inspected as a type
-    (except ``Literal`` values and ``Annotated`` metadata), since a forward
-    reference is evaluated when something resolves it. Local aliases of
-    typing objects (``L = List``) are not followed.
+    or any import inside the function binds it to (an import not loaded yet,
+    or an attribute of anything but a loaded module, could be any object),
+    and every string in the function's code that parses as an expression
+    and could build a cached type (it subscripts something the receipt can
+    name, or holds a nested string) is inspected as a type, except
+    ``Literal`` values and ``Annotated`` metadata, since a forward reference
+    is evaluated when something resolves it. A function whose forward
+    references exceed ``_INSPECTED_FORWARD_NODES``, or hold a string too
+    deeply nested to parse, is refused.
+
+    The ``Literal`` and ``Annotated`` exemptions are granted only where no
+    code the receipt can see could change what those names stand for: no
+    binding of the name in the function, no store or ``setattr``/``delattr``
+    of it in the code of any module function or in a forward reference of
+    the function, no use of ``modules`` (an attribute, an imported name or a
+    string) or of ``setattr``, ``delattr`` or ``getattr`` other than a direct
+    call with a literal name in any module function, and no forward
+    reference of the function that calls something, or stores to an
+    attribute or subscript, while doing either or naming such a builtin,
+    ``import_module``, a refused name or a dunder. A string that does
+    neither (a label such as ``'id'``) runs no code.
+
+    This guards an honest producer, as the receipt does throughout. It is not
+    a sandbox: it does not follow local aliases (``L = List``, ``Amount =
+    Union[Decimal, float]``), ``getattr(typing, "List")``,
+    ``importlib.import_module`` results, ``operator.getitem`` or ``reduce``
+    over typing objects, what calls inside forward references do beyond the
+    names above, forward references in other module functions, f-string or
+    concatenated forward references, or changes made from other modules.
     """
 
     namespace = vars(module)
+    # A sibling function the code calls can rebind names for it.
+    module_stored, module_unsound = _module_mutations(tree)
     for statement in tree.body:
         if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         nodes = [node for root in statement.body for node in ast.walk(root)]
         local = _function_bindings(module, nodes)
+        # Names the code rebinds other than by import, in any scope and in
+        # any forward reference (through := or a lambda's parameters), are
+        # not resolved, so they never earn the Literal or Annotated
+        # exemption. Past the size limit nothing does.
+        rebound = _names_bound_without_import([*ast.walk(statement.args), *nodes])
+        # Names an attribute store or setattr can rebind, here or in any
+        # module function, count as rebound wherever they appear in a name's
+        # chain, as do local imports of them; code that can rebind names the
+        # receipt cannot see earns no exemption at all.
+        stored, unsound = _names_mutated_by_attribute(nodes)
+        stored |= module_stored
+        rebound |= stored | _imports_of_stored_names(nodes, stored)
+        exemptions_sound = not (unsound or module_unsound)
+        strings = [
+            node
+            for node in nodes
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        parsed_nodes = 0
+        while strings and exemptions_sound:
+            text = strings.pop().value
+            try:
+                walked = list(ast.walk(ast.parse(text.strip(), mode="eval")))
+            except (SyntaxError, ValueError):
+                continue
+            except RecursionError:
+                exemptions_sound = False
+                break
+            # Every string is inspected; only those that could bind a name
+            # or build a type count toward the limit, so labels never do.
+            if any(
+                isinstance(child, (ast.Subscript, ast.NamedExpr, ast.Lambda))
+                or (isinstance(child, ast.Constant) and isinstance(child.value, str))
+                for child in walked
+            ):
+                parsed_nodes += len(walked)
+            stored, unsound = _names_mutated_by_attribute(walked)
+            # A string that neither calls anything nor stores to an attribute
+            # or subscript (a label such as 'id' or '__main__') cannot run
+            # code; stores and bindings in it still count. A comprehension
+            # target such as t.__dict__['Annotated'] runs __setitem__ with no
+            # call (round 7 of #632), so such a store counts as a call.
+            calls = any(
+                isinstance(child, ast.Call)
+                or (
+                    isinstance(child, (ast.Attribute, ast.Subscript))
+                    and not isinstance(child.ctx, ast.Load)
+                )
+                for child in walked
+            )
+            if parsed_nodes > _INSPECTED_FORWARD_NODES or (
+                calls and (unsound or any(_runs_code(child) for child in walked))
+            ):
+                exemptions_sound = False
+                break
+            rebound |= _names_bound_without_import(walked) | stored
+            strings.extend(
+                node
+                for node in walked
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            )
 
         def resolve(node: ast.AST) -> list[Any]:
-            if isinstance(node, ast.Name):
-                values = list(local.get(node.id, ()))
-                if node.id in namespace:
-                    values.append(namespace[node.id])
-                # A builtin (list, dict, type) never reuses equal aliases.
-                return values
-            if isinstance(node, ast.Attribute):
-                return [
-                    getattr(owner, node.attr)
-                    for owner in resolve(node.value)
-                    if isinstance(owner, ModuleType) and hasattr(owner, node.attr)
-                ]
-            return []
+            # Iterative: a quoted forward reference can nest attributes deeper
+            # than the interpreter's recursion limit.
+            attributes: list[str] = []
+            while isinstance(node, ast.Attribute):
+                attributes.append(node.attr)
+                node = node.value
+            if not isinstance(node, ast.Name):
+                return []
+            values = list(local.get(node.id, ()))
+            if node.id in namespace:
+                values.append(namespace[node.id])
+            # A builtin (list, dict, type) never reuses equal aliases. An
+            # attribute is followed only on a loaded module; on anything else,
+            # or one the module lacks now, it could be any object.
+            for attribute in reversed(attributes):
+                values = [_module_attribute(owner, attribute) for owner in values]
+            return values
 
         def is_form(node: ast.AST, *forms: str) -> bool:
-            return any(_is_typing_form(value, *forms) for value in resolve(node))
+            """Whether any object the name can stand for is one of ``forms``
+            (an unresolved one could be)."""
+
+            return any(
+                value is _UNRESOLVED or _is_typing_form(value, *forms)
+                for value in resolve(node)
+            )
+
+        def is_only_form(node: ast.AST, *forms: str) -> bool:
+            """Whether every object the name can stand for is one of ``forms``.
+
+            Exemptions need this: a name a helper rebinds (``from typing
+            import Tuple as Annotated``, ``Annotated = Tuple``, a parameter
+            named ``Annotated``) must not exempt the strings under it.
+            """
+
+            root = node
+            chain: list[str] = []
+            while isinstance(root, ast.Attribute):
+                chain.append(root.attr)
+                root = root.value
+            if (
+                not exemptions_sound
+                or not isinstance(root, ast.Name)
+                or root.id in rebound
+                or rebound.intersection(chain)
+            ):
+                return False
+            values = resolve(node)
+            return bool(values) and all(
+                _is_typing_form(value, *forms) for value in values
+            )
 
         # Strings that are values, not forward references. ast.walk yields a
         # node before its children, so a Literal or Annotated subscript marks
         # its values before they are reached.
         values: set[int] = set()
         inspected: list[ast.AST] = list(nodes)
+        added = 0
         position = 0
         while position < len(inspected):
             node = inspected[position]
             position += 1
             if isinstance(node, ast.Subscript):
-                if is_form(node.value, "Literal"):
+                if is_only_form(node.value, "Literal"):
                     values.update(id(child) for child in ast.walk(node.slice))
-                elif is_form(node.value, "Annotated") and isinstance(
+                elif is_only_form(node.value, "Annotated") and isinstance(
                     node.slice, ast.Tuple
                 ):
                     for metadata in node.slice.elts[1:]:
@@ -2329,54 +2861,124 @@ def _runtime_alias_problem(module: Any, tree: ast.Module) -> Optional[str]:
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
                 and id(node) not in values
-                and len(inspected) < 100_000
             ):
                 try:
                     parsed = ast.parse(node.value.strip(), mode="eval").body
                 except (SyntaxError, ValueError):
                     continue
-                for child in ast.walk(parsed):
+                except RecursionError:
+                    return (
+                        f"function {statement.name} holds a string too deeply "
+                        "nested for the receipt to inspect as a type"
+                    )
+                walked = list(ast.walk(parsed))
+                # Only a subscript of something the receipt can name, or a
+                # nested string that may hold one, can build a type typing
+                # caches; a label, or a subscript of an unbound name such as
+                # a parameter path ('gov.hmrc...rates.uk[0].threshold'),
+                # cannot, and is neither inspected nor counted.
+                if not any(
+                    (isinstance(child, ast.Subscript) and resolve(child.value))
+                    or (
+                        isinstance(child, ast.Constant) and isinstance(child.value, str)
+                    )
+                    for child in walked
+                ):
+                    continue
+                added += len(walked)
+                if added > _INSPECTED_FORWARD_NODES:
+                    return (
+                        f"function {statement.name} holds more forward-reference "
+                        "type expressions than the receipt inspects"
+                    )
+                for child in walked:
                     ast.copy_location(child, node)
                     inspected.append(child)
 
-        def holds_union(expression: ast.AST) -> bool:
-            for child in ast.walk(expression):
-                if isinstance(child, ast.BinOp) and isinstance(child.op, ast.BitOr):
-                    return True
-                if isinstance(child, ast.Subscript) and is_form(
-                    child.value, "Union", "Optional", "Literal"
-                ):
-                    return True
-                if isinstance(child, (ast.Name, ast.Attribute)) and any(
-                    _holds_union(value) for value in resolve(child)
-                ):
-                    return True
-                if (
-                    isinstance(child, ast.Constant)
-                    and isinstance(child.value, str)
-                    and id(child) not in values
-                ):
-                    try:
-                        parsed = ast.parse(child.value.strip(), mode="eval").body
-                    except (SyntaxError, ValueError):
+        def holds_union(expression: ast.AST) -> Optional[str]:
+            """What in a type expression typing may reuse reordered: "a union"
+            (a union or ``Literal``), or "a name the receipt cannot resolve"
+            (which could be either); ``None`` if nothing.
+
+            ``Literal`` values and ``Annotated`` metadata are values, not types,
+            so a quoted string there is never read as a type, including inside
+            a forward reference parsed here, when every object the subscripted
+            name can stand for is that form. The walk is iterative: quoted
+            layers can nest deeper than the interpreter's recursion limit.
+            """
+
+            pending = [expression]
+            while pending:
+                node = pending.pop()
+                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+                    return "a union"
+                if isinstance(node, ast.Subscript):
+                    if is_form(node.value, "Union", "Optional", "Literal"):
+                        return (
+                            "a union"
+                            if any(
+                                _is_typing_form(value, "Union", "Optional", "Literal")
+                                for value in resolve(node.value)
+                            )
+                            else "a name the receipt cannot resolve"
+                        )
+                    if is_only_form(node.value, "Annotated"):
+                        elements = (
+                            node.slice.elts
+                            if isinstance(node.slice, ast.Tuple)
+                            else [node.slice]
+                        )
+                        pending.extend(elements[:1])
                         continue
-                    if holds_union(parsed):
-                        return True
-            return False
+                if (
+                    isinstance(node, (ast.Name, ast.Attribute))
+                    and id(node) not in values
+                ):
+                    resolved = resolve(node)
+                    if any(
+                        _holds_union(value)
+                        for value in resolved
+                        if value is not _UNRESOLVED
+                    ):
+                        return "a union"
+                    if _UNRESOLVED in resolved:
+                        return "a name the receipt cannot resolve"
+                if isinstance(node, ast.Constant):
+                    if isinstance(node.value, str) and id(node) not in values:
+                        try:
+                            pending.append(
+                                ast.parse(node.value.strip(), mode="eval").body
+                            )
+                        except (SyntaxError, ValueError):
+                            pass
+                        except RecursionError:
+                            return "a string too deeply nested to inspect"
+                    continue
+                pending.extend(ast.iter_child_nodes(node))
+            return None
 
         for node in inspected:
             if not isinstance(node, ast.Subscript):
                 continue
-            if any(
-                _subscript_reuses_equal_aliases(value) for value in resolve(node.value)
-            ) and holds_union(node.slice):
+            if not any(
+                value is _UNRESOLVED or _subscript_reuses_equal_aliases(value)
+                for value in resolve(node.value)
+            ):
+                continue
+            held = holds_union(node.slice)
+            if held is not None:
                 line = getattr(node, "lineno", statement.lineno)
+                try:
+                    base = ast.unparse(node.value)
+                except RecursionError:
+                    base = "a deeply nested expression"
                 return (
                     f"function {statement.name} subscripts "
-                    f"{ast.unparse(node.value)} with a union (line {line}); typing "
+                    f"{base} with {held} (line {line}); typing "
                     "can return an alias it cached for the same members in another "
                     "order, so earlier code decides what runs (use a builtin "
-                    "generic such as list[Decimal | float])"
+                    "generic such as list[Decimal | float], and import what the "
+                    "function uses at module level)"
                 )
     return None
 
@@ -2615,6 +3217,28 @@ def _modifier_identity(
     }
 
 
+def _scenario_data_load_parts(scenario: Any) -> Optional[tuple[Any, Any]]:
+    """The engine's phase split, when this Scenario version exposes it.
+
+    Dated reform objects have no supported receipt representation here.
+    Refuse them rather than dropping semantics from a parameter payload.
+    """
+    if getattr(scenario, "dated_reforms", None):
+        raise ReceiptError(
+            "Scenario.dated_reforms cannot be bound as a parameter Scenario; "
+            "bind the reform dictionary with reform_identity() instead."
+        )
+    split = getattr(scenario, "parts_by_data_load", None)
+    if split is None:
+        return None
+    if not callable(split):
+        raise ReceiptError("Scenario.parts_by_data_load must be callable.")
+    parts = split()
+    if not isinstance(parts, tuple) or len(parts) != 2:
+        raise ReceiptError("Scenario.parts_by_data_load must return two phase parts.")
+    return parts
+
+
 def scenario_reform_identity(
     scenario: Any,
     *,
@@ -2654,6 +3278,21 @@ def scenario_reform_identity(
         raise ReceiptError("Scenario.parameter_changes must be a mapping or None.")
     if modifier is not None and not callable(modifier):
         raise ReceiptError("Scenario.simulation_modifier must be callable or None.")
+    parts = _scenario_data_load_parts(scenario)
+    if parts is not None and all(part is not None for part in parts):
+        raise ReceiptError(
+            "A Scenario with before- and after-data-load phases cannot use "
+            "scenario/v1; bind it with phased_scenario_reform_identity()."
+        )
+    if parts is not None:
+        effective = parts[0] if parts[0] is not None else parts[1]
+        if effective is not None and (
+            effective.applied_before_data_load != applied_before_data_load
+        ):
+            raise ReceiptError(
+                "A Scenario's effective data-load phase differs from its aggregate "
+                "flag; bind it with phased_scenario_reform_identity()."
+            )
 
     def checked(identity: ReformIdentity) -> ReformIdentity:
         revision = dict(code_revision) if code_revision is not None else None
@@ -2670,9 +3309,8 @@ def scenario_reform_identity(
         return checked(ReformIdentity(kind="current_law", name=name))
     payload: dict[str, Any] = {
         "applied_before_data_load": applied_before_data_load,
-        "parameter_changes": strict_json_value(parameter_changes)
-        if parameter_changes
-        else None,
+        # Converted once, with infinities encoded, when the payload is digested.
+        "parameter_changes": parameter_changes if parameter_changes else None,
         "simulation_modifier": None,
     }
     binding: Literal["content", "code_revision"] = "content"
@@ -2698,6 +3336,255 @@ def scenario_reform_identity(
         ReformIdentity(
             kind="reform",
             representation="policyengine-uk.scenario/v1",
+            reform_sha256=digest,
+            binding=binding,
+            name=name,
+        )
+    )
+
+
+def phased_scenario_reform_identity(
+    scenario: Any,
+    *,
+    code_revision: Optional[Mapping[str, str]] = None,
+    name: Optional[str] = None,
+) -> ReformIdentity:
+    """Bind a native UK Scenario without flattening its data-load phases.
+
+    A single-phase Scenario keeps its existing ``scenario/v1`` digest.
+    A mixed-phase Scenario uses ``policyengine-uk.phased_scenario/v1``:
+    ``{application: before_data_load_then_after_data_load, before: identity,
+    after: identity}``. Each phase identity contains only representation,
+    digest and binding. The engine's ``parts_by_data_load()`` determines
+    which parameter changes and modifier run in each phase; common
+    parameters appear once in its before-data-load part.
+
+    Modifiers satisfy the same module, source, defaults and revision
+    checks as :func:`scenario_reform_identity`. This API does not accept
+    closures, flatten modifier chains, or invent a phase from aggregate
+    flags. The identity's live handle rechecks the original Scenario,
+    including later edits that change its phase split.
+    """
+    try:
+        from policyengine_uk.utils.scenario import Scenario
+    except ImportError as exc:
+        raise ReceiptError(
+            "phased_scenario_reform_identity requires policyengine-uk."
+        ) from exc
+    if not isinstance(scenario, Scenario):
+        raise ReceiptError(
+            "phased_scenario_reform_identity requires a native policyengine-uk Scenario."
+        )
+
+    def checked(identity: ReformIdentity) -> ReformIdentity:
+        revision = dict(code_revision) if code_revision is not None else None
+        object.__setattr__(
+            identity,
+            "_recompute_identity",
+            lambda: phased_scenario_reform_identity(
+                scenario, code_revision=revision, name=name
+            ),
+        )
+        return identity
+
+    parts = _scenario_data_load_parts(scenario)
+    if parts is None:
+        return checked(
+            scenario_reform_identity(scenario, code_revision=code_revision, name=name)
+        )
+    if any(part is None for part in parts):
+        effective = parts[0] if parts[0] is not None else parts[1]
+        if not isinstance(effective, Scenario):
+            raise ReceiptError("Scenario's effective phase must be a native Scenario.")
+        # A mixed-timing sum can have no after-load modifier. The engine
+        # then applies its parameters only before loading even though the
+        # aggregate flag is False. Bind that actual part, retaining a
+        # recheck handle to the original sum rather than its detached copy.
+        return checked(
+            scenario_reform_identity(effective, code_revision=code_revision, name=name)
+        )
+    before, after = parts
+    if not isinstance(before, Scenario) or not isinstance(after, Scenario):
+        raise ReceiptError("Scenario phase parts must be native Scenarios.")
+    if before.applied_before_data_load is not True or (
+        after.applied_before_data_load is not False
+    ):
+        raise ReceiptError("Scenario phase parts have inconsistent data-load timing.")
+    phase_identities = [
+        scenario_reform_identity(part, code_revision=code_revision)
+        for part in (before, after)
+    ]
+    if any(identity.kind != "reform" for identity in phase_identities):
+        raise ReceiptError("A mixed-phase Scenario must have two nonempty phase parts.")
+    payload = {
+        "application": PHASED_SCENARIO_APPLICATION,
+        **{
+            phase: {
+                "representation": identity.representation,
+                "reform_sha256": identity.reform_sha256,
+                "binding": identity.binding,
+            }
+            for phase, identity in zip(("before", "after"), phase_identities)
+        },
+    }
+    identity = ReformIdentity(
+        kind="reform",
+        representation=PHASED_SCENARIO_REPRESENTATION,
+        reform_sha256=_payload_sha256(
+            {"representation": PHASED_SCENARIO_REPRESENTATION, "payload": payload}
+        ),
+        binding=(
+            "code_revision"
+            if any(phase.binding == "code_revision" for phase in phase_identities)
+            else "content"
+        ),
+        name=name,
+    )
+    return checked(identity)
+
+
+#: The order a ``policyengine-uk.scenario_composition/v1`` run applies its
+#: members in. It is part of the payload, so the digest states it.
+COMPOSITION_APPLICATION = "parameter_changes_then_modifiers"
+
+
+def composed_reform_identity(
+    members: Sequence[ReformIdentity],
+    *,
+    applied_before_data_load: bool,
+    name: Optional[str] = None,
+) -> ReformIdentity:
+    """Bind several reforms applied together in one run, in a stated order.
+
+    ``members`` are complete identities from :func:`reform_identity`,
+    :func:`scenario_reform_identity` or this function, in application order.
+    The digest covers ``applied_before_data_load``, the application order and
+    each member's representation, digest and binding, in member order, and
+    nothing else: member labels are not part of it.
+
+    What ``policyengine-uk.scenario_composition/v1`` means, whatever the
+    policyengine-uk version: one simulation, in the phase given by
+    ``applied_before_data_load``, that applies every member's parameter
+    changes (a reform dictionary member's entries, a scenario member's
+    ``parameter_changes``) and then runs each member's simulation modifier in
+    member order. The changes are applied where the engine applies a
+    Scenario's own parameter changes, so each member's changes act as they do
+    when that member runs alone. This is what the composer must run; it is
+    not ``Scenario.__add__``, whose merge depends on how members are grouped
+    and which leaves the order to the engine (policyengine-uk 2.125.1 runs a
+    Scenario's modifier before its parameter changes).
+
+    On policyengine-uk 2.126.12, run it as one Scenario assembled from each
+    member's own Scenario (``Scenario.from_reform(d)`` for a reform
+    dictionary member, the scenario itself for a scenario member): the
+    scenario members' merged ``parameter_changes``, every member's
+    ``dated_reforms`` in member order, and a modifier that runs every
+    member's modifier in member order, including the one ``from_reform``
+    adds. Do not merge a reform dictionary into ``parameter_changes``: that
+    version reads a scalar value in a reform dictionary as applying from
+    2023, and in ``parameter_changes`` as applying from 2000. Do not apply
+    changes inside a modifier either: when ``applied_before_data_load`` is
+    false, that version applies a Scenario's own changes before the
+    construction steps that read parameters (the Universal Credit
+    rebalancing inputs and the structural reforms switched on by
+    parameters) and runs its modifier after them, so a change made inside
+    a modifier reaches neither step.
+
+    The composer must also make sure no two members change the same
+    parameter, in any form: with disjoint changes the merged result does not
+    depend on grouping or order. This function sees only identities and
+    cannot check either.
+
+    A member's own phase is overridden by the composition's, and a nested
+    composition's members are applied as if listed in its place.
+
+    - Each member is revalidated, so an identity edited past its model's
+      rules (``model_copy(update=...)``) is refused rather than dropped.
+    - A member with a re-check handle (from :func:`scenario_reform_identity`,
+      or a composition) is recomputed first and refused if it changed, and
+      the result keeps a handle that recomposes from those members, so the
+      receipt builders re-check every member again.
+    - ``current_law`` members change nothing and are dropped; if none
+      remains the result is ``current_law``.
+    - A single remaining member still gets the composition representation,
+      so its digest differs from the member's own, as across any two
+      representations.
+    - The binding is ``code_revision`` if any member's is, else ``content``.
+    """
+
+    if type(applied_before_data_load) is not bool:
+        raise ReceiptError("applied_before_data_load must be True or False.")
+    if isinstance(members, (str, bytes, Mapping)) or not isinstance(members, Sequence):
+        raise ReceiptError("A composition is a sequence of reform identities.")
+    # The members as given, handles included; a later edit to the caller's
+    # list does not change what the handle recomposes.
+    members = tuple(members)
+
+    def checked(identity: ReformIdentity) -> ReformIdentity:
+        object.__setattr__(
+            identity,
+            "_recompute_identity",
+            lambda: composed_reform_identity(
+                members,
+                applied_before_data_load=applied_before_data_load,
+                name=name,
+            ),
+        )
+        return identity
+
+    bound: list[dict[str, Any]] = []
+    binding: Literal["content", "code_revision"] = "content"
+    for index, member in enumerate(members):
+        if not isinstance(member, ReformIdentity):
+            raise ReceiptError(
+                f"Member {index} is {type(member).__name__}, not a ReformIdentity; "
+                "bind it with reform_identity() or scenario_reform_identity() first."
+            )
+        try:
+            member._recheck()
+            member = ReformIdentity.model_validate(member.model_dump())
+        except ReceiptError as exc:
+            raise ReceiptError(f"Member {index}: {exc}") from exc
+        except ValueError as exc:  # pydantic's ValidationError included
+            raise ReceiptError(
+                f"Member {index} is not a valid identity: {exc}"
+            ) from exc
+        if member.kind == "current_law":
+            continue
+        if member.representation in (
+            PHASED_SCENARIO_REPRESENTATION,
+            "policyengine-uk.phased_scenario_composition/v1",
+        ):
+            raise ReceiptError(
+                f"Member {index} is a phased Scenario; scenario_composition/v1 "
+                "cannot flatten or override its data-load timing. Bind the "
+                "actual combined Scenario with phased_scenario_reform_identity()."
+            )
+        bound.append(
+            {
+                "representation": member.representation,
+                "reform_sha256": member.reform_sha256,
+                "binding": member.binding,
+            }
+        )
+        if member.binding == "code_revision":
+            binding = "code_revision"
+    if not bound:
+        return checked(ReformIdentity(kind="current_law", name=name))
+    digest = _payload_sha256(
+        {
+            "representation": COMPOSITION_REPRESENTATION,
+            "payload": {
+                "applied_before_data_load": applied_before_data_load,
+                "application": COMPOSITION_APPLICATION,
+                "members": bound,
+            },
+        }
+    )
+    return checked(
+        ReformIdentity(
+            kind="reform",
+            representation=COMPOSITION_REPRESENTATION,
             reform_sha256=digest,
             binding=binding,
             name=name,
@@ -2746,8 +3633,21 @@ def _distribution_metadata_directory(name: str) -> Path:
     )
 
 
+#: How far ``psutil.Process().create_time()`` can read before the true start.
+#: On Linux psutil adds the start offset in clock ticks to the boot time from
+#: /proc/stat, which is whole seconds, so the reported start can be about a
+#: second early (one second plus one clock tick); metadata an installer finished writing just before the
+#: process started would then look newer than the process.
+PROCESS_START_RESOLUTION_SECONDS = 2.0
+
+
 def _refuse_package_changed_after_process_start(name: str) -> None:
-    """Refuse metadata installed or changed during this process's lifetime."""
+    """Refuse metadata installed or changed during this process's lifetime.
+
+    Metadata written more than :data:`PROCESS_START_RESOLUTION_SECONDS` after
+    the reported process start is refused; within that margin the clock
+    cannot tell an install just before the start from one just after it.
+    """
 
     try:
         directory = _distribution_metadata_directory(name)
@@ -2767,7 +3667,7 @@ def _refuse_package_changed_after_process_start(name: str) -> None:
             f"Cannot locate or read the installed metadata for {name}; restart "
             "the process and run again after checking the installation."
         ) from exc
-    if installed_at > process_started_at:
+    if installed_at > process_started_at + PROCESS_START_RESOLUTION_SECONDS:
         raise ReceiptError(
             f"{name} was installed or changed after this process started, so the "
             "installed version may not be the code that ran; restart the "
@@ -3159,7 +4059,23 @@ def _data_identity(
     dataset_name: str,
     dataset_sha256: str,
 ) -> DataIdentity:
-    """The data identity of ``dataset_name`` with those bytes, from the bundle.
+    """The data identity of ``dataset_name`` with those bytes, from the bundle."""
+
+    identity, _ = _resolved_data(
+        country_id, record, bundle, dataset_name, dataset_sha256
+    )
+    return identity
+
+
+def _resolved_data(
+    country_id: str,
+    record: Mapping[str, Any],
+    bundle: Mapping[str, Any],
+    dataset_name: str,
+    dataset_sha256: str,
+) -> tuple[DataIdentity, bool]:
+    """The data identity of ``dataset_name`` with those bytes, from the bundle,
+    and whether they are the artifact the accepted regional exception covers.
 
     The dataset is resolved exactly as
     :func:`policyengine.provenance.dataset_materialization.materialize_dataset`
@@ -3196,11 +4112,33 @@ def _data_identity(
             f"The file is not the bundle's {dataset_name!r}: it hashes to "
             f"{dataset_sha256}, but {spec.source_uri} is {spec.sha256}."
         )
-    release = dataset_name in (record.get("datasets") or {})
+    datasets = record.get("datasets") or {}
+    entry = datasets.get(dataset_name)
+    primary = datasets.get(record.get("default_dataset")) or {}
+    # A regional release's artifacts keep their own build provenance, even
+    # when acceptance allows them to run beside another national model.
+    regional_certification = manifest.regional_certification
+    regional = regional_certification is not None and any(
+        artifact.repo_id == spec.repo_id
+        and artifact.path == spec.path
+        and artifact.revision == spec.revision
+        and artifact.sha256 == spec.sha256
+        and artifact.repo_type in (None, spec.repo_type)
+        for artifact in regional_certification.evidence.artifacts.values()
+    )
+    release = (
+        not regional
+        and entry is not None
+        and entry.get("revision")
+        in (
+            None,
+            primary.get("revision"),
+        )
+    )
     data_package = record["data_package"]
     certified_artifact = record.get("certified_data_artifact") or {}
     certification = record.get("certification") or {}
-    return DataIdentity(
+    identity = DataIdentity(
         data_package=spec.data_package_name,
         release_version=data_package["version"] if release else spec.revision,
         build_id=(
@@ -3211,9 +4149,13 @@ def _data_identity(
         build_fingerprint=certification.get("data_build_fingerprint")
         if release
         else None,
-        build_model_version=certification.get("built_with_model_version")
-        if release
-        else None,
+        build_model_version=(
+            regional_certification.built_with_model_version
+            if regional and regional_certification is not None
+            else certification.get("built_with_model_version")
+            if release
+            else None
+        ),
         release_manifest_revision=data_package.get("release_manifest_revision")
         if release
         else None,
@@ -3222,6 +4164,7 @@ def _data_identity(
         dataset_revision=spec.revision,
         dataset_sha256=dataset_sha256,
     )
+    return identity, regional
 
 
 def _build(
@@ -3271,7 +4214,24 @@ def _build(
 
     dataset_name = dataset or record["default_dataset"]
     actual_sha256 = sha256_file(dataset_path)
-    data = _data_identity(country_id, record, bundle, dataset_name, actual_sha256)
+    data, regional = _resolved_data(
+        country_id, record, bundle, dataset_name, actual_sha256
+    )
+
+    runtime_basis = None
+    if source == "packaged" and (
+        f"POLICYENGINE_{country_id.upper()}_DATA_MANIFEST_FILE" in os.environ
+    ):
+        from policyengine.provenance.manifest import (
+            certify_data_release_compatibility,
+        )
+
+        runtime_basis = certify_data_release_compatibility(
+            country_id,
+            model.version,
+            runtime_data_build_fingerprint=data.build_fingerprint,
+            runtime_core_version=core.version,
+        ).compatibility_basis
 
     fields = _certificate_fields(country_id, record, bundle)
     certified_artifact = record.get("certified_data_artifact") or {}
@@ -3310,6 +4270,13 @@ def _build(
         data=data,
         certification_status=status,
         certificate=certificate,
+        # National receipts need no copy: certificate_sha256 digests the
+        # record that holds the regional exception.
+        regional_certification=(
+            regional_certification_identity(record["regional_certification"])
+            if regional
+            else None
+        ),
         reform=reform,
         baseline=baseline,
         fiscal_year=uk_fiscal_year_convention(),
@@ -3322,6 +4289,7 @@ def _build(
             python_version=platform.python_version(),
             platform=sys.platform,
             ci_run_url=ci_run_url,
+            data_certification_basis=runtime_basis,
         ),
     )
 
@@ -3395,6 +4363,66 @@ def verify_certificate(
         return problems + [f"the bundle cannot determine the data identity: {exc}"]
     claimed_data = receipt.data.model_dump()
     for field, value in expected_data.model_dump().items():
+        if claimed_data[field] != value:
+            problems.append(
+                f"data.{field} is {claimed_data[field]!r}, "
+                f"but the bundle determines {value!r}"
+            )
+    return problems
+
+
+def verify_regional_certification(
+    receipt: ExecutionReceipt, bundle: Mapping[str, Any]
+) -> list[str]:
+    """Problems with an area receipt's regional exception against a bundle.
+
+    ``bundle`` is the policyengine manifest the run used. The summary is
+    rebuilt from that manifest's ``data_releases.<country>.regional_certification``
+    record exactly as :func:`build_execution_receipt` builds it and compared
+    member by member, ``record_sha256`` included, and the receipt's ``data``
+    must be the regional artifact that record covers, with the identity the
+    bundle determines. An empty list means the receipt names exactly the
+    bundle's accepted regional exception; the area run stays uncertified.
+    """
+
+    claimed = receipt.regional_certification
+    if claimed is None:
+        return ["the receipt carries no regional_certification"]
+    record = (bundle.get("data_releases") or {}).get(receipt.country_id)
+    regional_record = (
+        record.get("regional_certification") if isinstance(record, Mapping) else None
+    )
+    if not isinstance(record, Mapping) or not isinstance(regional_record, Mapping):
+        return [
+            f"the bundle's {receipt.country_id} data release has no "
+            "regional_certification"
+        ]
+    try:
+        expected = regional_certification_identity(regional_record)
+        data, regional = _resolved_data(
+            receipt.country_id,
+            record,
+            bundle,
+            receipt.data.dataset,
+            receipt.data.dataset_sha256,
+        )
+    except (KeyError, ValueError) as exc:
+        return [f"the bundle cannot determine regional_certification: {exc}"]
+    problems = []
+    claimed_payload = claimed.canonical_payload()
+    expected_payload = expected.canonical_payload()
+    for field in sorted(set(claimed_payload) | set(expected_payload)):
+        if claimed_payload.get(field) != expected_payload.get(field):
+            problems.append(
+                f"regional_certification.{field} differs from the bundle's record"
+            )
+    if not regional:
+        problems.append(
+            f"data.dataset {receipt.data.dataset!r} is not the artifact the "
+            "bundle's regional exception covers"
+        )
+    claimed_data = receipt.data.model_dump()
+    for field, value in data.model_dump().items():
         if claimed_data[field] != value:
             problems.append(
                 f"data.{field} is {claimed_data[field]!r}, "

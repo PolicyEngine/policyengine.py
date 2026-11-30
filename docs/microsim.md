@@ -30,7 +30,7 @@ total_snap.run()
 total_snap.result
 ```
 
-`Simulation.ensure()` loads a cached result if one exists, or runs and caches on miss. Call `Simulation.run()` explicitly if you want to bypass the cache.
+`Simulation.ensure()` loads a cached result if one exists, or runs and caches on miss. Call `Simulation.run()` explicitly if you want to bypass the cache. A UK simulation's explicit capital gains response settings are part of its cache and saved-output identity; see [The UK capital gains realisation response](#the-uk-capital-gains-realisation-response).
 
 ### Canonical US SPM settings and provenance
 
@@ -64,7 +64,7 @@ The same `spm=` selection is accepted by
 `pe.us.managed_microsimulation`; its returned country simulation exposes
 `spm_config` and `spm_provenance()` too. See the [household SPM
 contract](households.md#spm-geography-and-measurement-selection) for exact keys,
-the 2022–2035 artifact horizon and explicit geography errors. No provider or
+the 2022–2036 artifact horizon and explicit geography errors. No provider or
 forecast-file path can replace the bundle's pinned artifact.
 
 For a small local development dataset, explicitly opt out of managed data
@@ -134,11 +134,13 @@ datasets = pe.us.ensure_datasets(
 dataset = datasets["populace_us_2024_2026"]
 ```
 
-The default US dataset is **Populace US 2024** — a Populace-built dataset
+The default US dataset is **Microcosm US 2024** — a Microcosm-built dataset
 calibrated to IRS, CMS, SNAP, Census, and other administrative totals. The
-current UK certified default is **Enhanced FRS 2024–25**, supplied by
-`policyengine-uk-data`. **Populace UK 2023** remains available as a named,
-non-default bundle dataset.
+current UK certified default is **Microcosm UK 2024–25**, a Microcosm build
+calibrated to HMRC, DWP, OBR and other administrative totals; constituency and
+local-authority regions use its local-area release. **Enhanced FRS 2024–25**
+(`enhanced_frs_2024_25`, policyengine-uk-data 1.58.1) and **Microcosm UK 2023**
+remain available as named, non-default bundle datasets.
 
 PolicyEngine.py obtains the repository type, immutable revision, and SHA-256
 from the installed release bundle. An existing file in the configured data
@@ -154,7 +156,7 @@ pe.us.load_datasets()  # or pe.uk.load_datasets()
 
 Alongside the certified national default, the bundle registers a US dataset for
 finer geographic work: `populace_us_2024_acs_local`. It is a
-Populace US 2024 build of roughly **1.6 million households** on an **ACS 2024
+Microcosm US 2024 build of roughly **1.6 million households** on an **ACS 2024
 multispine**, with each household **PUMA-assigned** to a 119th-Congress
 congressional district, county, and state, and calibrated to **state
 administrative totals and state and congressional-district population**. Its
@@ -199,9 +201,10 @@ ca = Simulation(
 ### UK private data and raw h5 access
 
 UK population data uses licensed Family Resources Survey inputs. The default
-UK release bundle points to the private
-`policyengine/policyengine-uk-data-private` Hugging Face repository. Set
-`HUGGING_FACE_TOKEN` to a token from a Hugging Face account with access:
+UK release bundle points to the private `policyengine/populace-uk-private`
+Hugging Face repository, and the Enhanced FRS datasets to
+`policyengine/policyengine-uk-data-private`. Set `HUGGING_FACE_TOKEN` to a
+token from a Hugging Face account with access:
 
 ```bash
 export HUGGING_FACE_TOKEN=hf_...
@@ -216,11 +219,11 @@ import policyengine as pe
 from policyengine.core import Simulation
 
 datasets = pe.uk.ensure_datasets(
-    datasets=["enhanced_frs_2024_25"],
+    datasets=["microcosm_uk_2024_25"],
     years=[2026],
     data_folder="./data",
 )
-dataset = datasets["enhanced_frs_2024_25_2026"]
+dataset = datasets["microcosm_uk_2024_25_2026"]
 
 simulation = Simulation(
     dataset=dataset,
@@ -237,7 +240,7 @@ from policyengine.provenance import materialize_dataset
 
 result = materialize_dataset(
     "uk",
-    "enhanced_frs_2024_25",
+    "microcosm_uk_2024_25",
 )
 
 print(result.path)
@@ -261,7 +264,7 @@ projected year's tables to policyengine-uk as observed data would make the
 State Pension follow CPI instead.
 
 Each projected year file therefore keeps its data year, `dataset.data_year`
-(2024 for Enhanced FRS 2024–25), and that year's tables,
+(2024 for Microcosm UK 2024–25), and that year's tables,
 `dataset.data_year_data`. `Simulation.run()` projects the data year's tables
 forward as policyengine-uk does, and uses the file's own tables for the
 simulated year. A run of a year file then gives the same result, record by
@@ -287,6 +290,51 @@ file opened directly, as `PolicyEngineUKDataset(filepath=...)`, is not
 checked. A saved UK simulation output records the data year its run anchored
 on; `Simulation.load()` refuses an output saved without one, and
 `Simulation.ensure()` runs it again.
+
+### The UK capital gains realisation response
+
+policyengine-uk scales realised capital gains in response to a reform, at an
+elasticity set under `gov.simulation.capital_gains_responses`. Its default is
+the model's, so it can change between policyengine-uk releases. Each UK run
+records the response it applied, read after every reform and modifier.
+
+- **Where it is kept.** It is in `simulation.release_bundle["capital_gains_responses"]`,
+  the run record's `results.json` and the saved output file.
+- **What it holds.**
+  - `model`: the policyengine-uk release. Its `source` is `null` for a
+    release from a package index; otherwise it says where the install came
+    from: a version control commit, an archive's SHA-256, or a local
+    directory and whether it is editable.
+  - `request`: the caller's explicit settings under that path, in the order
+    they apply (policy, then dynamic), and their digest.
+  - `resolved`: the assumption the release reports. That is the convention,
+    the elasticities for main-rate gains and for gains qualifying for Business
+    Asset Disposal Relief, the MTR elasticity, the separate relief switch, and
+    whether each is the default, an override or set to zero for an MTR
+    elasticity. It is `null` with a release that doesn't report it.
+- **Modifiers.** Changes a simulation modifier makes aren't listed under
+  `request`, as run records don't describe modifiers. `resolved` reflects them.
+  Neither the `storage_id` nor `Simulation.load()` sees them, so two
+  simulations with the same `id` whose modifiers set the response differently
+  share a saved output. Give such simulations different ids.
+- **Identity.** A simulation with explicit settings adds `-cgr-<digest>` to its
+  `storage_id`, so its cache entry and saved output are kept apart from runs
+  with other settings. The digest covers each setting as given, including
+  whether it came from the policy or the dynamic and its dates. So the same
+  value set another way, or with an explicit end date instead of none, is
+  saved separately.
+- **Reuse.** `Simulation.load()` reuses a saved UK output only when its record
+  shows the same policyengine-uk release, installed from the same source, and
+  the same settings. A branch installed from git or a local directory can
+  carry the version number of a published release with another default.
+  With policyengine-uk installed from a local directory, editable or not, no
+  saved UK output is reused, as its code can change without its version
+  changing.
+- **Reruns.** Otherwise `load()` raises `StaleOutputError`, and
+  `Simulation.ensure()` runs the simulation again and logs the reason at INFO.
+  Outputs saved before outputs recorded the response are calculated once
+  more, so a job that relies on a warm UK cache takes as long as a cold run
+  the first time it runs after the upgrade.
 
 ## Simulations
 
@@ -339,7 +387,7 @@ See [Outputs](outputs.md) for the full catalog.
 
 ## Memory and performance
 
-A full Populace US microsimulation uses roughly 4 GB of memory and takes 15-30 seconds on a laptop. For parameter sweeps, reuse the baseline:
+A full Microcosm US microsimulation uses roughly 4 GB of memory and takes 15-30 seconds on a laptop. For parameter sweeps, reuse the baseline:
 
 ```python
 baseline = Simulation(dataset=dataset, tax_benefit_model_version=pe.us.model)
@@ -356,7 +404,7 @@ Smaller custom H5 datasets can be passed explicitly for testing:
 
 ```python
 datasets = pe.us.ensure_datasets(
-    datasets=["/path/to/smoke_test_populace_us_2024.h5"],
+    datasets=["/path/to/smoke_test_microcosm_us_2024.h5"],
     years=[2026],
     allow_unmanaged=True,
 )
@@ -378,6 +426,14 @@ sim = managed_microsimulation()
 Pass `allow_unmanaged=True` with a custom `dataset=` to opt out of the release
 bundle. Explicit local paths and Hugging Face URIs remain supported in this
 mode. GCS dataset URIs are not supported.
+
+A UK managed microsimulation also records, in
+`sim.policyengine_bundle["capital_gains_responses"]`, the capital gains
+realisation response it applies in each year of its dataset (see
+[The UK capital gains realisation response](#the-uk-capital-gains-realisation-response)).
+Its `reform=` goes to policyengine-uk unchanged, so no request is listed.
+Settings that conflict are recorded as an error for that year, and raise when
+the response is calculated.
 
 For managed simulations, `sim.policyengine_bundle` records the actual source
 package, repository type, revision, verified SHA-256, and local path.

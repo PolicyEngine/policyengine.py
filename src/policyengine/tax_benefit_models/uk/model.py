@@ -172,6 +172,7 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
     def run(self, simulation: "Simulation") -> "Simulation":
         from policyengine_uk import Microsimulation
 
+        from policyengine.tax_benefit_models.uk import capital_gains_responses
         from policyengine.utils.parametric_reforms import (
             build_reform_dict,
             merge_reform_dicts,
@@ -244,14 +245,28 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
             dataset=_policyengine_uk_input(dataset), reform=reform_dict
         )
 
+        # Each step on the built simulation ends by dropping the values it
+        # calculated, so the next step and the output read values calculated
+        # from the simulation as that step left it (see _apply_step).
         if policy_modifier is not None:
-            policy_modifier(microsim)
+            _apply_step(policy_modifier, microsim)
 
         if late_dynamic_values is not None:
-            simulation_modifier_from_parameter_values(late_dynamic_values)(microsim)
+            _apply_step(
+                simulation_modifier_from_parameter_values(late_dynamic_values),
+                microsim,
+            )
 
         if dynamic_modifier is not None:
-            dynamic_modifier(microsim)
+            _apply_step(dynamic_modifier, microsim)
+
+        # The capital gains realisation response this run applies, read once
+        # every reform and modifier has run.
+        response_record = capital_gains_responses.build_record(
+            microsim,
+            simulation.dataset.year,
+            capital_gains_responses.simulation_request(simulation),
+        )
 
         data = {
             "person": pd.DataFrame(),
@@ -297,7 +312,31 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 benunit=data["benunit"],
                 household=data["household"],
             ),
+            metadata={capital_gains_responses.RECORD_KEY: response_record},
         )
+
+
+def _apply_step(step, microsim) -> None:
+    """Run one step that changes a built simulation, then drop what it calculated.
+
+    policyengine-uk keeps each value it calculates. A modifier can calculate
+    values and then change what they were calculated from: a parameter, whose
+    change refreshes nothing calculated before, or an input it replaces with
+    ``set_input``, whose dependants policyengine-core refreshes only on a
+    branch. The late dynamic values change parameters that values a policy
+    modifier calculated may read. Without the drop, the next step and the
+    output would read those values as they were
+    (PolicyEngine/policyengine.py#717).
+
+    ``drop_computed_arrays`` keeps every input, including those a modifier
+    stored with ``set_input``, and deletes every other value, which is
+    calculated again when next read. It runs when the step fails too; the
+    failure then ends the run.
+    """
+    try:
+        step(microsim)
+    finally:
+        microsim.drop_computed_arrays()
 
 
 def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
@@ -466,6 +505,12 @@ def managed_microsimulation(
             source.path,
             source.bundle_dataset,
         )
+    )
+    from policyengine.tax_benefit_models.uk import capital_gains_responses
+
+    # The capital gains realisation response, for each year of the dataset.
+    microsim.policyengine_bundle[capital_gains_responses.RECORD_KEY] = (
+        capital_gains_responses.managed_records(microsim)
     )
     return microsim
 

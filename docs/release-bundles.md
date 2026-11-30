@@ -164,7 +164,7 @@ It does not own final runtime bundle certification.
 
 ### Country data package
 
-Examples: `populace-data`, `policyengine-uk-data`
+Examples: `microcosm-data`, `policyengine-uk-data`
 
 The country data package owns:
 
@@ -196,7 +196,7 @@ python scripts/bundle.py certify-data --country us \
   --manifest-uri "hf://dataset/policyengine/populace-us@<tag>/releases/<tag>/release_manifest.json"
 ```
 
-US Populace certification uses the Populace release manifest directly:
+US Microcosm certification uses the Microcosm release manifest directly:
 
 ```bash
 python scripts/bundle.py certify-data --country us --data-producer populace \
@@ -205,10 +205,9 @@ python scripts/bundle.py certify-data --country us --data-producer populace \
   --model-version "<policyengine-us-version>"
 ```
 
-That produces one US bundle manifest entry containing the Populace national
+That produces one US bundle manifest entry containing the Microcosm national
 default dataset and the certified ACS-local regional dataset. State and
-congressional-district simulations use one of them with runtime row filters (for now the
-national dataset; see [Regions](regions.md)), so
+congressional-district simulations use the latter with runtime row filters, so
 derived `states/*.h5` or `districts/*.h5` files are not vendored into
 `data_releases.us.datasets`.
 
@@ -238,9 +237,10 @@ sibling `dataset_overlays.{country}` map:
 `resolve_dataset_reference` and `managed_microsimulation` load them by name at
 their own pinned, sha-verified revision. Overlays are strictly additive: an
 overlay may not shadow the certified default or any certified dataset, so
-default resolution is untouched. Because certification only rewrites
-`data_releases`, overlays survive re-certification without any manual re-add
-step.
+default resolution is untouched. Certification keeps every overlay except one
+whose name the new release certifies itself: it removes that overlay and says
+so. If a later release stops certifying the name, re-add the overlay;
+certification warns about every name that stops resolving.
 
 Datasets used automatically for a region type are not overlays. They are
 certified into `data_releases.{country}.datasets`, and
@@ -248,6 +248,15 @@ certified into `data_releases.{country}.datasets`, and
 path. The national `default_dataset` remains unchanged. Ordinary bundle
 installation downloads only that national default; a regional runtime is
 responsible for materializing the additional certified dataset.
+
+`data_releases.{country}.regional_release_kind` records how certification
+routed those region types: `local_area` for a non-default local-area release,
+and `area_coded_national` (UK only) for another release's national dataset
+whose households carry area codes, certified together with that release's
+area weight matrices at their own repo and revision. It is absent when nothing
+is routed, for a legacy US per-state release, and in an entry certified before
+the field existed (as the US ACS-local routing is until its next
+certification).
 
 Cross-package overlays must declare `data_package_name` and `repo_type`
 explicitly. Ordinary artifacts inherit these values from the country release's

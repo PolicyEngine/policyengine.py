@@ -23,13 +23,9 @@ ca_snap = Aggregate(
 ca_snap.run()
 ```
 
-Each state is a region in the US registry. State regions load the Populace
-dataset declared by `region.dataset_path`, then scope its rows by `state_fips`.
-They do not require separate state H5 files.
-
-**Temporarily**, state and congressional-district regions filter the certified national dataset (`populace_us_2024`), as in policyengine 6.2.1. The certified ACS-local release has no source-backed SPM independence, so canonical SPM refuses thousands of its SPM units (PolicyEngine/microcosm#1263, PolicyEngine/policyengine-sim-api#747). They move back to the ACS-local dataset with a release whose SPM units all have a classified adult.
-
-For example:
+Each state is a region in the US registry. State regions load the ACS-local
+Microcosm dataset declared by `region.dataset_path`, then scope its rows by
+`state_fips`. They do not require separate state H5 files:
 
 ```python
 states = pe.us.model.region_registry.get_by_type("state")
@@ -56,8 +52,7 @@ for row in impacts.district_results:
 
 `district_geoid` is the SSDD integer (state FIPS × 100 + district number;
 at-large districts use `00`). Congressional district regions load the same
-file as state regions (for now the national dataset; see above) and scope its rows by
-`congressional_district_geoid`.
+ACS-local file and scope its rows by `congressional_district_geoid`.
 
 ## UK countries
 
@@ -91,6 +86,48 @@ england = pe.uk.model.get_region("country/england")
 Pass the registry entry's `scoping_strategy` to `Simulation` when using a
 national UK dataset.
 
+## UK constituency and local-authority regions
+
+The package ships the area lists: the 650 parliamentary constituencies (2024
+boundaries, including Northern Ireland) and the 361 local authority districts
+(April 2023, including Ards and North Down, `N09000011`), each with a name
+(`src/policyengine/data/uk_geography/`, sources in its `SOURCES.md`). The lists
+have no hex-map positions. Building these regions needs no network access.
+
+Constituency regions (`constituency/<code>`) row-filter `constituency_code_oa`
+and local-authority regions (`local_authority/<code>`) row-filter `la_code_oa`.
+Their `dataset_path` is the dataset the certified bundle routes them to
+(`data_releases.uk.region_datasets`), or `None`, meaning the national dataset,
+when nothing is routed:
+
+| `regional_release_kind` | Area regions load | In the default registry |
+| --- | --- | --- |
+| none | the national dataset | no |
+| `area_coded_national` | another release's area-coded national dataset (the enhanced FRS), while the default is a national file without area codes | no |
+| `local_area` | a local-area release that certification vets and pins | yes |
+
+Certification checks a local-area release's role, its single H5 file and its
+own model claims, checks its core claims (refusing an unclaimed core with
+`--core-version`, warning about one without it), and pins the file's bytes. The
+certificate covers the national dataset only: receipts for runs on the
+local-area file are uncertified.
+
+The certified bundle routes both to the Microcosm local-area release
+(`local_area`, `microcosm_uk_2024_25_dense.h5`), so the default registry has
+all 650 constituencies and 361 local authorities. Pass
+`include_constituencies=True` and `include_local_authorities=True` to
+`build_uk_region_registry` to include them regardless of routing, or `False`
+to leave them out.
+
+```python
+from policyengine.countries.uk.regions import build_uk_region_registry
+
+registry = build_uk_region_registry(
+    include_constituencies=True, include_local_authorities=True
+)
+registry.get("local_authority/N09000011").label  # "Ards and North Down"
+```
+
 ## UK parliamentary constituencies
 
 To publish results by constituency, local authority or region, use
@@ -99,10 +136,9 @@ The functions in this section and the next are deprecated: their output is
 not disclosure-controlled.
 
 Constituency-level impacts group household output rows by the longwise
-`constituency_code_oa` column carried by the dataset. If the constituency CSV is
-available locally or from the PolicyEngine UK GCS bucket, PolicyEngine uses it
-to attach names and map coordinates; otherwise results still compute and use
-the code as the label.
+`constituency_code_oa` column carried by the dataset. Names come from the
+packaged constituency list; codes it does not list use the code as the label.
+Result rows carry no map positions.
 
 ```python
 from policyengine.outputs import compute_uk_constituency_impacts
@@ -114,10 +150,9 @@ impacts = compute_uk_constituency_impacts(
 impacts.constituency_results
 ```
 
-To force a specific metadata file, pass `constituency_csv_path`. To avoid
-downloading metadata and fall back to code-only labels, pass
-`download_missing_assets=False`. The legacy `weight_matrix_path` and `year`
-arguments are accepted for backward compatibility but ignored.
+To use a different metadata file, pass `constituency_csv_path`. The legacy
+`weight_matrix_path`, `year` and `download_missing_assets` arguments are
+accepted for backward compatibility but ignored.
 
 ## UK local authorities
 
@@ -131,11 +166,15 @@ impacts = compute_uk_local_authority_impacts(
 impacts.local_authority_results
 ```
 
-Local-authority impacts follow the same longwise pattern using `la_code_oa`.
-Pass `local_authority_csv_path` to use a specific metadata CSV, or
-`download_missing_assets=False` to skip metadata download and use code-only
-labels. The legacy `weight_matrix_path` and `year` arguments are accepted for
-backward compatibility but ignored.
+Local-authority impacts follow the same longwise pattern using `la_code_oa`,
+labelled from the packaged April 2023 list. Pass `local_authority_csv_path` to
+use a specific metadata CSV. The legacy `weight_matrix_path`, `year` and
+`download_missing_assets` arguments are accepted for backward compatibility
+but ignored.
+
+Both impacts need simulations on a dataset whose households carry the area
+codes. When the national default does not, run them on the dataset the bundle
+routes the area regions to.
 
 ## Region registries
 
@@ -179,7 +218,7 @@ df.groupby("geo").apply(lambda g: (g["change"] * g["weight"]).sum() / g["weight"
 
 ## Scoping datasets to a region
 
-For reforms defined only over a sub-national slice, pass a scoping strategy to `Simulation`. `RowFilterStrategy` keeps only matching households. `WeightReplacementStrategy` is legacy matrix infrastructure and is not used by the UK Populace constituency or local-authority registry.
+For reforms defined only over a sub-national slice, pass a scoping strategy to `Simulation`. `RowFilterStrategy` keeps only matching households. `WeightReplacementStrategy` is legacy matrix infrastructure; neither the UK Microcosm constituency registry nor its local-authority registry uses it.
 
 ```python
 from policyengine.core.scoping_strategy import RowFilterStrategy
@@ -194,7 +233,7 @@ baseline = Simulation(
 )
 ```
 
-Regions that filter (US states and congressional districts, UK countries, and any region with `region.requires_filter == True`) carry their own `scoping_strategy`. Pull it off the region object rather than reconstructing it. US place regions are present as hierarchy metadata, but current Populace datasets do not carry `place_fips`, so they do not expose runtime scoping yet:
+Regions that filter (US states and congressional districts, UK countries, and any region with `region.requires_filter == True`) carry their own `scoping_strategy`. Pull it off the region object rather than reconstructing it. US place regions are present as hierarchy metadata, but current Microcosm datasets do not carry `place_fips`, so they do not expose runtime scoping yet:
 
 ```python
 ca = pe.us.model.region_registry.get("state/ca")

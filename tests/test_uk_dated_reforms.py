@@ -45,6 +45,11 @@ def test_household_constructor_receives_inclusive_ranges(
         "_default_output_columns",
         lambda extra: {"person": ["income_tax"]},
     )
+    # The stub has no tax-benefit system to resolve a response from.
+    monkeypatch.setattr(
+        "policyengine.tax_benefit_models.uk.capital_gains_responses.resolve",
+        lambda simulation, year: None,
+    )
 
     pe.uk.calculate_household(
         people=[{"age": 40, "employment_income": 30_000}],
@@ -123,6 +128,11 @@ def test_merged_override_periods_come_last_and_win_where_they_overlap():
     ]
 
 
+# Each step on the built simulation ends by dropping the values the
+# simulation calculated (#717).
+DROP = "drop calculated values"
+
+
 class _StopRun(Exception):
     pass
 
@@ -148,11 +158,18 @@ def _run_population_route(monkeypatch, policy, dynamic, events):
         def __init__(self, *, dataset, reform=None):
             events.append(("construct", reform))
 
+        def drop_computed_arrays(self):
+            events.append(DROP)
+
         def calculate(self, *args, **kwargs):
             raise _StopRun
 
     monkeypatch.setattr("policyengine_uk.Microsimulation", RecordingMicrosimulation)
     monkeypatch.setattr(uk_model, "_policyengine_uk_input", lambda dataset: None)
+    monkeypatch.setattr(
+        "policyengine.tax_benefit_models.uk.capital_gains_responses.resolve",
+        lambda microsimulation, year: events.append("resolve capital gains response"),
+    )
     monkeypatch.setattr(
         parametric_reforms,
         "simulation_modifier_from_parameter_values",
@@ -214,6 +231,7 @@ def _run_population_route(monkeypatch, policy, dynamic, events):
             [
                 ("construct", {INCOME_TAX_RATE: {"2027-04-06.2100-12-31": 0.21}}),
                 "dynamic modifier",
+                DROP,
             ],
         ),
         (
@@ -223,13 +241,15 @@ def _run_population_route(monkeypatch, policy, dynamic, events):
             [
                 ("construct", None),
                 "policy modifier",
+                DROP,
                 ("late parameter values", [(INCOME_TAX_RATE, 0.30)]),
+                DROP,
             ],
         ),
         (
             "custom",
             "custom",
-            [("construct", None), "policy modifier", "dynamic modifier"],
+            [("construct", None), "policy modifier", DROP, "dynamic modifier", DROP],
         ),
         # A modifier never replaces its object's parameter values (#572: a
         # Policy or Dynamic sum carrying both lost its values).
@@ -239,6 +259,7 @@ def _run_population_route(monkeypatch, policy, dynamic, events):
             [
                 ("construct", {INCOME_TAX_RATE: {"2027-04-06.2100-12-31": 0.21}}),
                 "policy modifier",
+                DROP,
             ],
         ),
         (
@@ -247,7 +268,9 @@ def _run_population_route(monkeypatch, policy, dynamic, events):
             [
                 ("construct", {INCOME_TAX_RATE: {"2027-04-06.2100-12-31": 0.21}}),
                 "policy modifier",
+                DROP,
                 ("late parameter values", [(INCOME_TAX_RATE, 0.30)]),
+                DROP,
             ],
         ),
         (
@@ -256,6 +279,7 @@ def _run_population_route(monkeypatch, policy, dynamic, events):
             [
                 ("construct", {INCOME_TAX_RATE: {"2027-04-06.2100-12-31": 0.30}}),
                 "dynamic modifier",
+                DROP,
             ],
         ),
         (
@@ -264,8 +288,11 @@ def _run_population_route(monkeypatch, policy, dynamic, events):
             [
                 ("construct", {INCOME_TAX_RATE: {"2027-04-06.2100-12-31": 0.21}}),
                 "policy modifier",
+                DROP,
                 ("late parameter values", [(INCOME_TAX_RATE, 0.30)]),
+                DROP,
                 "dynamic modifier",
+                DROP,
             ],
         ),
     ],
@@ -302,4 +329,6 @@ def test_population_route_applies_policy_before_dynamic(
         make(Dynamic, dynamic_kind, 0.30, "dynamic modifier"),
         events,
     )
-    assert events == expected
+    # The capital gains response the run records is read after every
+    # modifier and late value has run.
+    assert events == expected + ["resolve capital gains response"]
