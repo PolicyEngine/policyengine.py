@@ -31,8 +31,10 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     if len(values) == 0 or weights.sum() == 0:
         return 0.0
 
-    # Sort by values
-    sorted_indices = np.argsort(values)
+    # Sort by values. A stable sort keeps equal values in the order they were
+    # passed in; numpy's default sort orders them differently on different
+    # CPUs, which changes the floating-point sums below.
+    sorted_indices = np.argsort(values, kind="stable")
     sorted_values = values[sorted_indices]
     sorted_weights = weights[sorted_indices]
 
@@ -185,8 +187,10 @@ class Inequality(Output):
             total_income = np.sum(values * weights_arr)
 
             if total_income > 0:
-                # Sort by income
-                sorted_indices = np.argsort(values)
+                # Sort by income. A stable sort ranks households with equal
+                # incomes in row order, so the same rows count the same
+                # households towards each share on every CPU.
+                sorted_indices = np.argsort(values, kind="stable")
                 sorted_values = values[sorted_indices]
                 sorted_weights = weights_arr[sorted_indices]
 
