@@ -66,8 +66,8 @@ us_model = PolicyEngineUS()
 class PolicyEngineUSLatest(MicrosimulationModelVersion):
     """US runtime metadata with certification deferred until selected.
 
-    ``data_certification`` stays unset at import. Certified operations validate
-    the current runtime before exposing bundle provenance or using bundled data.
+    ``data_certification`` starts unset. Managed operations validate the current
+    runtime before exposing bundle provenance or using bundled data.
     """
 
     country_code = "us"
@@ -186,8 +186,11 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         self.require_data_certification()
         return super().release_bundle
 
-    def load(self, simulation):
+    def _validate_cached_output(self) -> None:
         self.require_data_certification()
+
+    def load(self, simulation):
+        self._validate_cached_output()
         return super().load(simulation)
 
     # --- run -------------------------------------------------------------

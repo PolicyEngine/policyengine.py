@@ -203,6 +203,13 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             runtime_model_version=installed,
             runtime_data_build_fingerprint=build.get("data_build_fingerprint"),
         )
+        if certification.compatibility_basis == (
+            "unverified_data_release_manifest_unavailable"
+        ):
+            raise ValueError(
+                f"Cannot certify the bundled {self.country_code.upper()} data for "
+                f"{self.package_name} {installed} without its data release manifest."
+            )
         self.data_certification = certification
         return certification
 

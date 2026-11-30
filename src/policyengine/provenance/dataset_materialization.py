@@ -184,14 +184,22 @@ def materialize_dataset(
             manifest=manifest,
         )
 
+    if (
+        country_id == "us"
+        and allow_unmanaged
+        and isinstance(dataset, str)
+        and (
+            dataset.startswith("hf://")
+            or ("://" not in dataset and not Path(dataset).expanduser().exists())
+        )
+    ):
+        _require_us_data_certification()
     source_uri = resolve_managed_dataset_reference(
         country_id,
         dataset,
         allow_unmanaged=allow_unmanaged,
     )
     if source_uri.startswith("hf://"):
-        if country_id == "us":
-            _require_us_data_certification()
         return _download_hugging_face_dataset(source_uri, data_dir=data_dir)
     if "://" in source_uri:
         raise DatasetMaterializationError(

@@ -5,6 +5,10 @@ The constructor tests use inert stubs and byte fixtures, not population data.
 
 import hashlib
 import importlib
+import os
+import subprocess
+import sys
+import textwrap
 from contextlib import nullcontext
 from importlib import metadata
 from types import SimpleNamespace
@@ -14,7 +18,10 @@ import pytest
 import policyengine.provenance.dataset_materialization as materialization
 import policyengine.tax_benefit_models.common.model_version as common
 from policyengine.provenance import loaded
-from policyengine.provenance.manifest import get_release_manifest
+from policyengine.provenance.manifest import (
+    DataReleaseManifestUnavailableError,
+    get_release_manifest,
+)
 
 us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
 us_datasets = importlib.import_module("policyengine.tax_benefit_models.us.datasets")
@@ -22,6 +29,51 @@ us_datasets = importlib.import_module("policyengine.tax_benefit_models.us.datase
 
 def refuse_certification(*args, **kwargs):
     raise ValueError("test incompatible bundled data")
+
+
+def test_package_import_is_offline_with_an_out_of_range_us_version():
+    script = textwrap.dedent(
+        """
+        import sys
+        from importlib import metadata
+        from importlib.util import find_spec
+
+        assert find_spec("policyengine_us") is not None
+        installed_version = metadata.version
+
+        def mock_version(name):
+            return "2.3.0" if name == "policyengine-us" else installed_version(name)
+
+        metadata.version = mock_version
+        attempts = []
+
+        def guard(event, args):
+            if event in {"socket.connect", "socket.getaddrinfo", "socket.gethostbyname"}:
+                attempts.append(event)
+                raise OSError("network blocked")
+
+        sys.addaudithook(guard)
+        import policyengine
+
+        assert attempts == [], attempts
+        assert "policyengine_us" not in sys.modules
+        assert "policyengine_uk" not in sys.modules
+        assert {"us", "uk"} <= set(dir(policyengine))
+        assert policyengine.__version__ == installed_version("policyengine")
+        """
+    )
+    env = os.environ.copy()
+    env.pop("POLICYENGINE_SKIP_COUNTRY_IMPORTS", None)
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("allow_unmanaged", [False, True])
@@ -55,6 +107,19 @@ def test_remote_unmanaged_source_keeps_certification(monkeypatch):
         materialization.materialize_dataset(
             "us", "hf://example/other/fixture.h5@revision", allow_unmanaged=True
         )
+
+
+def test_unlisted_name_certifies_before_resolving_remote_data(monkeypatch):
+    monkeypatch.setattr(
+        materialization, "_require_us_data_certification", refuse_certification
+    )
+    monkeypatch.setattr(
+        materialization,
+        "resolve_managed_dataset_reference",
+        lambda *args, **kwargs: pytest.fail("Resolved a name before certification"),
+    )
+    with pytest.raises(ValueError, match="incompatible bundled data"):
+        materialization.materialize_dataset("us", "unlisted", allow_unmanaged=True)
 
 
 def test_local_source_requires_opt_in_and_avoids_unused_bundle(monkeypatch, tmp_path):
@@ -101,6 +166,42 @@ def test_managed_simulation_and_cached_output_keep_guard(monkeypatch, entry):
             us_model.us_latest.release_bundle
         else:
             getattr(us_model.us_latest, entry)(None)
+
+
+def test_managed_in_memory_output_rechecks_certification(monkeypatch):
+    from policyengine.core import Simulation
+    from policyengine.core.simulation import _cache
+
+    simulation = Simulation(tax_benefit_model_version=us_model.us_latest)
+    monkeypatch.setattr(_cache, "get", lambda key: simulation.model_copy())
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "require_data_certification",
+        refuse_certification,
+    )
+    with pytest.raises(ValueError, match="incompatible bundled data"):
+        simulation.ensure()
+
+
+def test_managed_use_refuses_unverified_offline_fallback(monkeypatch):
+    from policyengine.provenance import manifest
+
+    def offline(country):
+        raise DataReleaseManifestUnavailableError("test offline manifest")
+
+    monkeypatch.setattr(manifest, "get_data_release_manifest", offline)
+    monkeypatch.setattr(metadata, "version", lambda name: "2.3.0")
+    monkeypatch.setattr(loaded, "loaded_versions", lambda: {"policyengine-us": "2.3.0"})
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "_get_runtime_data_build_metadata",
+        lambda self: {},
+    )
+    model = us_model.PolicyEngineUSLatest.model_construct(data_certification=None)
+
+    with pytest.raises(ValueError, match="Cannot certify the bundled US data"):
+        _ = model.release_bundle
+    assert model.data_certification is None
 
 
 def test_only_us_defers_the_initial_certification(monkeypatch):

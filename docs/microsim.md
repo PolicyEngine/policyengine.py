@@ -430,9 +430,12 @@ mode. GCS dataset URIs are not supported.
 An explicit local US file records its SHA-256 and the installed wrapper, country,
 Core and SPM versions in `sim.policyengine_bundle`. Its `compatibility_basis`
 records `unverified_explicit_local_unmanaged`, and `certified_by` records `None`.
-Importing the US wrapper and constructing this local simulation do not certify
-the unused default dataset. Bundled and named data, year-file caches, managed
-simulation runs and cached output loads retain their certification checks.
+A bare `import policyengine` defers both country namespaces until they are
+accessed. Accessing the UK namespace still certifies data during initialisation.
+The US wrapper certifies at first managed use, including bundled and named data,
+year-file caches, managed simulation runs, cached outputs, bundle receipts and
+TRACE exports. Constructing an explicit local US simulation bypasses that
+certification.
 
 For a local `.h5` TIME_PERIOD_ARRAYS file, pass `native_input_period="2017"` to
 set the Core Dataset descriptor's annual clock and both default input and
