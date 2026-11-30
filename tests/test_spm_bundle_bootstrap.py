@@ -123,3 +123,24 @@ def test_release_checks_published_spm_before_publication_and_after_pypi_visibili
     strict_gate = runs.index("python -S scripts/bundle.py check --published-spm")
     dispatch = runs.index("bash .github/dispatch-policyengine-release.sh")
     assert wait < strict_gate < dispatch
+
+
+def test_publish_smoke_tests_the_wheel_before_upload():
+    source = (REPO_ROOT / ".github/workflows/push.yaml").read_text()
+    publish = yaml.safe_load(source)["jobs"]["Publish"]
+    assert publish["environment"] == "pypi"
+    assert (
+        "The pypi environment allows main and release/uk-autumn-budget-2026." in source
+    )
+
+    steps = publish["steps"]
+    names = [step["name"] for step in steps]
+    smoke = names.index("Smoke-test the built wheel")
+    assert names.index("Build package") < smoke
+    assert smoke < names.index("Publish a Python distribution to PyPI")
+
+    command = steps[smoke]["run"]
+    assert "python -m venv" in command
+    assert 'venv/bin/python" -m pip install dist/*.whl' in command
+    assert "import policyengine; print(policyengine.__version__)" in command
+    assert 'venv/bin/policyengine" bundle manifest' in command

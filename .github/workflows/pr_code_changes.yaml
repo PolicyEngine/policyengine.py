@@ -1,4 +1,5 @@
-# Workflow that runs on code changes to a pull request.
+# Report PR code checks on every pull request. Run the code jobs when the
+# changes include files outside the documentation or when dispatched manually.
 #
 # Runners. These jobs, the docs build, and Lint and Test on pushes to main
 # run on ubuntu-latest unless a repository variable names another runner
@@ -23,15 +24,7 @@
 name: Code changes
 on:
   pull_request:
-    paths:
-      - src/**
-      - tests/**
-      - scripts/**
-      - .github/**
-      - changelog.d/**
-      - pyproject.toml
-      - uv.lock
-      - src/policyengine/data/bundle/manifest.json
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 concurrency:
@@ -39,8 +32,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  Changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.paths.outputs.code }}
+    steps:
+      - uses: actions/checkout@v6
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check changed paths
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=1
+          if [[ "$EVENT" == pull_request ]]; then
+            status=0
+            git diff --quiet "$BASE_SHA...$HEAD_SHA" -- . ':(exclude)docs/**' \
+              ':(exclude)README.md' ':(exclude)CONTRIBUTING.md' \
+              ':(exclude)CHANGELOG.md' ':(exclude)CODE_OF_CONDUCT.md' || status=$?
+          fi
+          case "$status" in
+            0) echo "code=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "code=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
   check-changelog:
     name: Check changelog fragment
+    needs: Changes
+    if: needs.Changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CI_RUNNER_X64 || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -54,6 +83,8 @@ jobs:
       - name: Check for changelog fragment
         run: .github/check-changelog.sh
   Lint:
+    needs: Changes
+    if: needs.Changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CI_RUNNER_X64 || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -69,6 +100,8 @@ jobs:
         - name: Run ruff check
           run: ruff check .
   Mypy:
+    needs: Changes
+    if: needs.Changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CI_RUNNER_X64 || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -89,6 +122,8 @@ jobs:
           run: mypy src/policyengine || echo "mypy found errors (non-blocking until codebase is clean)"
   Python-Compat:
     name: Install + smoke-import (py${{ matrix.python-version }})
+    needs: Changes
+    if: needs.Changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CI_RUNNER_X64 || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -114,8 +149,9 @@ jobs:
         run: python -c "import policyengine; from policyengine.core import Dataset, Policy, Simulation; from policyengine.outputs import aggregate, poverty, inequality; print('import OK')"
   BundleVerification:
     name: Verify release inputs and bundle packages
+    needs: Changes
     # Private manifest credentials are available only to trusted repository PRs.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: needs.Changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ vars.CI_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CI_RUNNER_X64 || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -170,6 +206,8 @@ jobs:
       - name: Verify bundle packages
         run: policyengine bundle verify --country us --country uk --packages-only --json
   Test:
+    needs: Changes
+    if: needs.Changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CI_RUNNER_X64 || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -209,3 +247,30 @@ jobs:
           run: make test
           env:
             HUGGING_FACE_TOKEN: ${{ secrets.HUGGING_FACE_TOKEN }}
+
+  PR-Checks:
+    name: PR code checks
+    if: always()
+    needs: [Changes, check-changelog, Lint, Mypy, Python-Compat, BundleVerification, Test]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Fail when a dependency failed or was cancelled
+        if: failure() || cancelled()
+        run: exit 1
+      - name: Check code job results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          VERIFY_BUNDLE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          jq -e --arg verify_bundle "$VERIFY_BUNDLE" '
+            .Changes as $changes |
+            $changes.result == "success" and
+            ($changes.outputs.code == "true" or $changes.outputs.code == "false") and
+            all(del(.Changes) | to_entries[];
+              .value.result ==
+                (if $changes.outputs.code == "false" or
+                    (.key == "BundleVerification" and $verify_bundle == "false")
+                 then "skipped" else "success" end))
+          ' <<< "$RESULTS"

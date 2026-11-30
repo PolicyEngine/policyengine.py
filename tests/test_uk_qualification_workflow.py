@@ -128,7 +128,9 @@ def test_every_dispatch_names_the_exact_pair():
     its place."""
 
     workflow = _workflow()
-    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    triggers = workflow[True]
+    assert set(triggers) == {"workflow_dispatch"}
+    inputs = triggers["workflow_dispatch"]["inputs"]
     assert {"core_version", "pair_id"} <= set(inputs)
     resolve = next(
         step

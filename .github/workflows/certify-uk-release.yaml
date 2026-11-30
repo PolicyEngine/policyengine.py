@@ -1,29 +1,25 @@
-# Qualify each new policyengine-uk wheel or uk-data release before promotion.
+# Run UK qualification manually from 30 November 2026. This workflow reads
+# only the retired uk-data line. A UK pair check will replace it.
 #
 # A candidate pair (newest model wheel, the core it needs, newest data
 # release) is resolved and deduplicated against the ledger, certified into a
 # candidate commit on candidate/uk/<model>-<data> (manifest, pins, uv.lock,
 # TRO, test constants and snapshots regenerated together), qualified by the
 # mandatory gates on that exact commit, replayed by policyengine-scorecard,
-# and recorded in the uk-qualification-ledger branch. Promotion is
-# serialized: it readies the newest promotable candidate PR that advances
+# and recorded in the uk-qualification-ledger branch. Promotion runs
+# serially. It readies the newest promotable candidate PR that advances
 # main, closes superseded ones and those of pairs from another data line
 # (which are never promoted), and (cos d1344) fast-forwards main to its
 # qualified commit once every check on it has passed, which succeeds only
 # while main is still the commit it was built on; otherwise the catch-up
 # requalifies it on current main.
 #
-# Triggers: a policyengine-uk publish or uk-data release (repository
-# dispatch), a two-hourly catch-up, or a manual run. A manual run with
-# accept_pair_id records a reviewer's acceptance of a needs-review receipt.
+# A manual run with accept_pair_id records a reviewer's acceptance of a
+# needs-review receipt.
 
 name: Certify UK release candidates
 
 on:
-  repository_dispatch:
-    types: [policyengine-uk-release, policyengine-uk-data-release]
-  schedule:
-    - cron: "23 */2 * * *"
   workflow_dispatch:
     inputs:
       model_version:

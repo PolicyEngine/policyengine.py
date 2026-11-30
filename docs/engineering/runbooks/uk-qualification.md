@@ -1,10 +1,13 @@
 # UK candidate qualification: what the ledger shows, and reproducing a gate
 
-The `certify-uk-release` workflow qualifies each new policyengine-uk wheel
-or uk-data release before promotion (`scripts/check_uk_candidate.py`,
-`policyengine.provenance.uk_candidate`). Each attempt's gate results and
-evidence are written to the `uk-qualification-ledger` branch, which is
-public, so the evidence keeps nothing from the survey data that could
+From 30 November 2026, start the `certify-uk-release` workflow manually.
+It reads only the retired uk-data line, so it no longer runs on a schedule
+or on release dispatches. A UK pair check will replace it.
+
+The workflow qualifies candidate policyengine-uk and uk-data pairs before
+promotion (`scripts/check_uk_candidate.py`, `policyengine.provenance.uk_candidate`).
+It writes each attempt's gate results and evidence to the public
+`uk-qualification-ledger` branch and withholds any survey data that could
 identify a record.
 
 ## What the ledger withholds
@@ -76,7 +79,7 @@ job fails with `::error::<branch> waits on runs refresh will not re-run`,
 naming each run, its result and its attempts. That covers a run at four
 attempts, one older than 30 days, and one whose result refresh never re-runs
 (`action_required`, `skipped`, `stale`, `startup_failure` and the like). The
-job fails on every scheduled run until one of these clears it:
+job fails on each run until one of these clears it:
 
 - Fix the cause, then re-run the named run by hand
   (`gh run rerun <run id> --repo PolicyEngine/policyengine.py`); a passing
