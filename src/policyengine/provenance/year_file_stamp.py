@@ -142,7 +142,7 @@ def read_stored_json(path: str | Path, name: str) -> Any | None:
     return None if value is ABSENT or value is UNREADABLE else value
 
 
-def temporary_year_file(path: str | Path) -> Path:
+def temporary_year_file(path: str | Path, *, mode: int = 0o666) -> Path:
     """Create an empty file beside ``path`` to write a year file to.
 
     ``create_datasets`` writes a year file's tables there, stamps it once the
@@ -153,10 +153,8 @@ def temporary_year_file(path: str | Path) -> Path:
     file's name starts with ``.{stem}.`` and ends with ``.partial``; the
     caller removes it if the cut fails.
 
-    The file is created with the mode a new file gets (``0o666`` less the
-    umask), as pandas would create the year file itself, so a year file moved
-    into place is as readable by others as one written at its path. (A file
-    from ``tempfile.mkstemp`` would be readable by its owner alone.)
+    The file is created with ``mode`` filtered by the file creation mask.
+    The default gives a year file the same permissions as pandas would.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,7 +162,7 @@ def temporary_year_file(path: str | Path) -> Path:
     for _ in range(100):
         temporary = path.parent / f".{path.stem}.{secrets.token_hex(8)}.partial"
         try:
-            descriptor = os.open(temporary, flags, 0o666)
+            descriptor = os.open(temporary, flags, mode)
         except FileExistsError:
             continue
         os.close(descriptor)
@@ -201,35 +199,43 @@ def read_one_file(
     The file at ``path`` is therefore held open while ``read`` runs. After it
     returns, ``path`` must still name that file (the same device and inode,
     which the file system does not give to another file while this one is
-    held open), and the file must have the size and modification time it had
-    before. If not, ``read`` runs again, up to ``attempts`` times in all, and
-    then ``RuntimeError`` is raised. A file moved onto the path is another
-    file, even when its contents are those of an earlier one.
+    held open), and the file must have the same size, modification time and
+    status change time. If any of these changed, ``read`` runs again, up to
+    ``attempts`` times in all, then raises ``RuntimeError``. A new file has
+    its own inode even when it has the same contents as the old one.
 
-    Two changes are not noticed: a file rewritten in place to the same size
-    within one tick of the file system's modification time, and a file
-    replaced and then put back by moving another hard link to it onto the
-    path. Neither ``create_datasets`` nor ``save_output`` writes that way:
-    each moves a newly written file onto the path.
+    A filesystem may miss edits or renames that leave these attributes
+    unchanged, for example when its timestamps have coarse resolution.
+    ``create_datasets`` and ``save_output`` each publish a new inode.
 
-    Whatever ``read`` raises is raised, as is whatever opening ``path``
-    raises (``FileNotFoundError`` for a missing file).
+    An error reading an unchanged file is raised, as is whatever opening
+    ``path`` raises (``FileNotFoundError`` for a missing file).
     """
     path = str(path)
+
+    def unchanged(before: os.stat_result) -> bool:
+        try:
+            named = os.stat(path)
+        except FileNotFoundError:
+            return False
+        return (
+            os.path.samestat(named, before)
+            and named.st_size == before.st_size
+            and named.st_mtime_ns == before.st_mtime_ns
+            and named.st_ctime_ns == before.st_ctime_ns
+        )
+
     for _ in range(attempts):
         with open(path, "rb") as held:
             before = os.fstat(held.fileno())
-            result = read(path)
-            after = os.fstat(held.fileno())
             try:
-                named = os.stat(path)
-            except FileNotFoundError:
-                continue
-        if os.path.samestat(named, before) and (
-            after.st_size,
-            after.st_mtime_ns,
-        ) == (before.st_size, before.st_mtime_ns):
-            return result
+                result = read(path)
+            except Exception:
+                if unchanged(before):
+                    raise
+            else:
+                if unchanged(before):
+                    return result
     raise RuntimeError(
         f"{path} was replaced or modified while it was read, {attempts} times; "
         "read it again once it is no longer being written"

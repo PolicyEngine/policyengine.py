@@ -359,10 +359,10 @@ stamp (see below).
 Loading reads the stamp and the tables through separate opens of the file,
 and another process can move another cut onto the path in between. So
 loading holds the file open while it reads, and afterwards checks that the
-path still names that file, with the size and modification time it had
-before. If not, it reads again, and raises `RuntimeError` after three
-attempts. The stamp a dataset keeps is therefore the stamp of the cut its
-tables came from.
+path still names that file, with the same size, modification time and status
+change time. If those attributes changed, it reads again and raises
+`RuntimeError` after three attempts. This catches replacement by a new file
+and in-place edits that change the file's attributes.
 
 ### Saved UK outputs
 
@@ -390,25 +390,29 @@ A UK `Simulation.run()` records a stamp in its output's
 - `revision`: the UK output format revision;
 - `year_file`: the stamp the input dataset keeps of the year file it was cut
   into, or `null` when it keeps none (a dataset built in memory, for
-  example). It names the tables the run read, and the versions that cut
-  them. Those need not be the versions that calculated the run: a year file
-  opened directly after an upgrade is run with the new ones.
+  example). It records the source, year and versions used to cut the tables.
+  Cuts with identical provenance share a stamp. A year file opened directly
+  after a package upgrade is run with the new versions.
 
-`save()` writes the tables, the data year and then the stamp to a temporary
-file beside the output's path (`.{id}.…partial`), and moves that onto the
-path in one step, as `create_datasets` writes a year file. The tables and the
-stamp at the path therefore always come from one save, even when two
+`Simulation.save()` writes the tables, the data year and then the stamp to a
+temporary file beside the output's path (`.{id}.…partial`), then moves it
+onto the path in one step, as `create_datasets` writes a year file. The
+tables and the stamp at the path come from one save, even when two
 processes save an output to the same path, and a save that fails leaves the
 output already there as it was. The stamp is stored as UTF-8 JSON in
 `uk.datasets.OUTPUT_STAMP_H5_DATASET` (`policyengine_uk_output_stamp`), and
-`load()` restores it. UK year files and US outputs store their stamps under
-other names, so none passes as another.
+`Simulation.load()` restores it. Reloading an output dataset directly
+refreshes its stamp from the file. Atomic replacement respects the
+destination's existing permission bits and the file creation mask. UK year
+files and the US output stamp proposed in #594 use separate stamp names.
 
 `Simulation.load()` refuses a saved UK output unless its stamp is the one a
 run of the simulation's dataset would record now,
 `uk.datasets.output_stamp(uk.datasets.input_year_file_stamp(simulation.dataset))`.
-`Simulation.ensure()` then runs the simulation again and saves the new
-output. `uk.datasets.output_stamp_problem(path, year_file)` returns the
+`Simulation.ensure()` also checks the stamp of any in-memory result before
+reusing it. If neither the in-memory result nor the saved output qualifies,
+it runs the simulation again and saves the new output.
+`uk.datasets.output_stamp_problem(path, year_file)` returns the
 reason, or `None` for a current output. It reads only the output's stamp and
 whether the output has a data year, never its tables or the year file. A
 saved UK output is out of date when:
@@ -442,7 +446,7 @@ Loading checks the stamp and reads the tables through separate opens of the
 output, so it holds the file open and checks afterwards that the path still
 names it unchanged, as loading a year file does. If another process moved
 another output onto the path meanwhile, the check is made again on that
-output.
+output, even if the first check rejected the original file.
 
 The check has these limits:
 
@@ -462,8 +466,8 @@ The check has these limits:
   `null`, so two such datasets saved under one simulation id in one folder
   are not told apart;
 - editing a dataset's tables in memory does not change the stamp it keeps;
-- within one process, `ensure()` returns the output it already holds in
-  memory for a simulation id without checking its stamp;
+- in-place edits or renames that leave the checked file attributes
+  unchanged can escape detection on filesystems with coarse timestamps;
 - as for year files, moving an output into place replaces the file at its
   path rather than rewriting it, so the save needs write access to the
   folder, and a process killed mid-save can leave a temporary file behind,

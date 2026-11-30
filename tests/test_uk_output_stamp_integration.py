@@ -455,6 +455,26 @@ def test_an_output_is_reused_while_its_year_file_is_current(tmp_path):
     _assert_matches_direct(second, _direct(source), YEAR)
 
 
+def test_ensure_refreshes_an_in_memory_result_after_its_year_file_is_recut(tmp_path):
+    source = _new_source(tmp_path)
+    data_folder = tmp_path / "data"
+    run_id = _run_id()
+    old = _simulation(_ensure(source, data_folder)[KEY], run_id)
+    old.ensure()
+
+    _edit(source)
+    dataset = _assert_cut_again(source, data_folder)[KEY]
+    new = _simulation(dataset, run_id)
+    new.ensure()
+
+    expected = output_stamp(input_year_file_stamp(dataset))
+    assert new.output_dataset.metadata[OUTPUT_STAMP_KEY] == expected
+    assert read_output_stamp(output_dataset_filepath(new)) == expected
+    cached = _simulation(dataset, run_id)
+    cached.ensure()
+    assert cached.output_dataset is new.output_dataset
+
+
 def test_an_output_is_not_reused_after_its_local_source_is_edited(tmp_path):
     """The smoke-test workflow: rewrite a local dataset in place."""
     source = _new_source(tmp_path)

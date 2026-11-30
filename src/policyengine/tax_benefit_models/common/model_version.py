@@ -399,7 +399,7 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             # calculated with.
             output: Any = simulation.output_dataset
             uk_stamp = (getattr(output, "metadata", None) or {}).get(OUTPUT_STAMP_KEY)
-            if uk_stamp is None:
+            if not isinstance(uk_stamp, dict):
                 raise ValueError(
                     "This UK output does not record what it was calculated "
                     "from and with; run again before saving"
@@ -465,7 +465,7 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     "stored inputs (it has no record of them); run it again"
                 )
 
-        def hydrate(path: str, **kept: Any) -> Any:
+        def hydrate(path: str) -> Any:
             return self._dataset_class(
                 id=simulation.id,
                 name=simulation.dataset.name,
@@ -473,13 +473,11 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 filepath=path,
                 year=simulation.dataset.year,
                 is_output_dataset=True,
-                **kept,
             )
 
         if self.country_code == "uk":
             from policyengine.provenance.year_file_stamp import read_one_file
             from policyengine.tax_benefit_models.uk.datasets import (
-                OUTPUT_STAMP_KEY,
                 input_year_file_stamp,
                 output_stamp,
                 output_stamp_problem,
@@ -511,9 +509,7 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                         f"{problem}. Run the simulation again "
                         "(Simulation.ensure() does so)."
                     )
-                # The stored stamp equals ``expected``; kept so that saving
-                # the loaded output again writes it.
-                return hydrate(path, metadata={OUTPUT_STAMP_KEY: expected})
+                return hydrate(path)
 
             # The stamp is checked and the tables are read through separate
             # opens of the file, and another process can move another output

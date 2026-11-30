@@ -1,8 +1,9 @@
 import copy
 import logging
+import stat
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeGuard
 
 import pandas as pd
 from microdf import MicroDataFrame
@@ -52,7 +53,8 @@ DATA_YEAR_KEY = "data_year"
 #: :func:`year_file_stamp`). Its name differs from the US year-file stamp's
 #: (``us.legacy_inputs.YEAR_FILE_STAMP_H5_DATASET``), so a year file of one
 #: country never passes as one of the other. ``PolicyEngineUKDataset.save()``
-#: neither writes nor keeps it, so saving a year file again drops the stamp.
+#: writes only the tables and data year, so saving a year file again drops
+#: its on-disk stamp.
 YEAR_FILE_STAMP_H5_DATASET = "policyengine_uk_year_file_stamp"
 
 #: Format revision of UK ``create_datasets`` year files, stored in their
@@ -90,9 +92,7 @@ YEAR_FILE_STAMP_KEY = "year_file_stamp"
 #: :func:`output_stamp_problem`), and ``Simulation.ensure()`` then calculates
 #: it again.
 #:
-#: Its name differs from :data:`YEAR_FILE_STAMP_H5_DATASET`'s and from the US
-#: output stamp's (``us.legacy_inputs.OUTPUT_STAMP_H5_DATASET``), so an output
-#: never passes as a year file, nor as an output of the other country.
+#: UK year files and the proposed US output stamp (#594) use distinct names.
 OUTPUT_STAMP_H5_DATASET = "policyengine_uk_output_stamp"
 
 #: Format revision of saved UK outputs, stored in their stamp. Raise it when a
@@ -265,11 +265,9 @@ class PolicyEngineUKDataset(Dataset):
     def load(self) -> None:
         """Load dataset from HDF5 file into this instance.
 
-        The stamp of the year file the tables were cut into, if the file is
-        one, is kept in ``metadata`` under :data:`YEAR_FILE_STAMP_KEY` (see
-        :func:`year_file_stamp_metadata`), and dropped when the file has none.
-        A run records it in its output's stamp, so an output calculated from a
-        year file that is cut again is not reused.
+        The file's stamp is kept in ``metadata``, under :data:`YEAR_FILE_STAMP_KEY`
+        for inputs or :data:`OUTPUT_STAMP_KEY` for outputs. Reloading from an
+        unstamped file clears the corresponding stamp.
 
         The stamp and the tables are each read through their own open of the
         file, and ``create_datasets`` in another process can move another cut
@@ -284,8 +282,14 @@ class PolicyEngineUKDataset(Dataset):
                 "is an in-memory dataset; set `.filepath` to a file to load."
             )
 
+        stamp_key, read_stamp = (
+            (OUTPUT_STAMP_KEY, read_output_stamp)
+            if self.is_output_dataset
+            else (YEAR_FILE_STAMP_KEY, year_file_stamp_metadata)
+        )
+
         def read(filepath: str):
-            stamp = year_file_stamp_metadata(filepath)
+            stamp = read_stamp(filepath)
             with pd.HDFStore(filepath, mode="r") as store:
                 keys = set(store.keys())
                 data = _read_year_data(store)
@@ -305,9 +309,9 @@ class PolicyEngineUKDataset(Dataset):
             self.filepath, read
         )
         if stamp is None:
-            self.metadata.pop(YEAR_FILE_STAMP_KEY, None)
+            self.metadata.pop(stamp_key, None)
         else:
-            self.metadata[YEAR_FILE_STAMP_KEY] = stamp
+            self.metadata[stamp_key] = stamp
         self._check_data_year()
 
     def __repr__(self) -> str:
@@ -597,6 +601,14 @@ def _is_year_file_stamp(stamp: Any) -> bool:
 UNREADABLE_YEAR_FILE_STAMP = "unreadable"
 
 
+def _copy_year_file_stamp(stamp: Any) -> Any:
+    try:
+        return copy.deepcopy(stamp)
+    except RecursionError:
+        # JSON decoding can accept more nesting than deepcopy can handle.
+        return UNREADABLE_YEAR_FILE_STAMP
+
+
 def year_file_stamp_metadata(path: str | Path) -> Any | None:
     """Return the year-file stamp a UK dataset read from ``path`` keeps.
 
@@ -642,7 +654,7 @@ def input_year_file_stamp(dataset: Any) -> Any | None:
     if getattr(dataset, "data", None) is None and filepath:
         return year_file_stamp_metadata(filepath)
     metadata = getattr(dataset, "metadata", None) or {}
-    return copy.deepcopy(metadata.get(YEAR_FILE_STAMP_KEY))
+    return _copy_year_file_stamp(metadata.get(YEAR_FILE_STAMP_KEY))
 
 
 def installed_output_packages() -> dict[str, Optional[str]]:
@@ -673,17 +685,31 @@ def output_stamp(
     is called: the versions that calculate the run. ``revision`` is
     :data:`OUTPUT_STAMP_REVISION`. ``year_file`` is the year-file stamp the
     input dataset keeps (see :func:`input_year_file_stamp`), or ``None`` when
-    it keeps none. It names the tables the run reads, and records the
-    versions that cut them, which need not be the ones that calculate the
-    run.
+    it keeps none. The year-file stamp records the source, projection year
+    and versions that cut the tables. A run can use different versions.
     """
     if packages is None:
         packages = installed_output_packages()
     return {
         "packages": dict(sorted(packages.items())),
         "revision": OUTPUT_STAMP_REVISION,
-        "year_file": copy.deepcopy(year_file),
+        "year_file": _copy_year_file_stamp(year_file),
     }
+
+
+def cached_output_matches(dataset: Dataset, output: Dataset | None) -> bool:
+    """Return whether an in-memory UK output still has the expected stamp."""
+    if not isinstance(output, PolicyEngineUKDataset) or output.data_year is None:
+        return False
+    stamp = output.metadata.get(OUTPUT_STAMP_KEY)
+    if not _is_output_stamp(stamp):
+        return False
+    expected = output_stamp(input_year_file_stamp(dataset))
+    return (
+        stamp["revision"] == expected["revision"]
+        and stamp["packages"] == expected["packages"]
+        and not _output_year_file_reasons(stamp["year_file"], expected["year_file"])
+    )
 
 
 def read_output_stamp(path: str | Path) -> Any | None:
@@ -717,10 +743,16 @@ def save_output(dataset: PolicyEngineUKDataset, stamp: Mapping[str, Any]) -> Non
             "is an in-memory dataset (e.g. a region-scoped copy); set "
             "`.filepath` to a destination before calling save()."
         )
-    temporary = temporary_year_file(dataset.filepath)
+    filepath = Path(dataset.filepath).resolve()
+    try:
+        mode = stat.S_IMODE(filepath.stat().st_mode) & 0o666
+    except FileNotFoundError:
+        mode = 0o666
+    # A replacement must respect the destination's existing permission bits.
+    temporary = temporary_year_file(filepath, mode=mode)
     try:
         dataset._write(temporary)
-        publish_year_file(temporary, dataset.filepath, OUTPUT_STAMP_H5_DATASET, stamp)
+        publish_year_file(temporary, filepath, OUTPUT_STAMP_H5_DATASET, stamp)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -813,7 +845,8 @@ def output_stamp_problem(
     """
     import h5py
 
-    current = output_stamp(year_file, packages)
+    if packages is None:
+        packages = installed_output_packages()
     try:
         with h5py.File(path, "r") as file:
             stamp = read_json_dataset(file, OUTPUT_STAMP_H5_DATASET)
@@ -840,20 +873,21 @@ def output_stamp_problem(
         )
     if stamp is ABSENT:
         return UNSTAMPED_OUTPUT
-    # ``type(...) is int`` rather than ``isinstance``: JSON ``true`` loads as
-    # ``True``, which equals 1.
-    if not (
+    if not _is_output_stamp(stamp):
+        return MALFORMED_OUTPUT_STAMP
+    reasons = _output_year_file_reasons(stamp["year_file"], year_file)
+    reasons.extend(package_differences(stamp["packages"], packages, "calculated"))
+    return "; ".join(reasons) or None
+
+
+def _is_output_stamp(stamp: Any) -> TypeGuard[dict[str, Any]]:
+    # JSON ``true`` loads as ``True``, which equals 1.
+    return (
         isinstance(stamp, dict)
         and set(stamp) == {"packages", "revision", "year_file"}
-        and type(revision) is int
+        and type(stamp["revision"]) is int
         and is_version_map(stamp["packages"])
-    ):
-        return MALFORMED_OUTPUT_STAMP
-    reasons = _output_year_file_reasons(stamp["year_file"], current["year_file"])
-    reasons.extend(
-        package_differences(stamp["packages"], current["packages"], "calculated")
     )
-    return "; ".join(reasons) or None
 
 
 def _output_year_file_reasons(recorded: Any, current: Any) -> list[str]:
@@ -866,7 +900,11 @@ def _output_year_file_reasons(recorded: Any, current: Any) -> list[str]:
     well-formed stamp holds only strings, integers and ``null``, which
     compare as JSON does.
     """
-    if recorded != current:
+    try:
+        equal = recorded == current
+    except RecursionError:
+        return [MALFORMED_OUTPUT_YEAR_FILE]
+    if not equal:
         return [_year_file_mismatch(recorded, current)]
     if recorded is None:
         return []

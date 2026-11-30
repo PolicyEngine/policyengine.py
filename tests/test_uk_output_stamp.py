@@ -46,6 +46,7 @@ import functools
 import json
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -1276,6 +1277,22 @@ def test_json_nested_too_deeply_is_out_of_date_not_an_error(tmp_path):
     assert output_stamp_problem(path, None) == MALFORMED_OUTPUT_STAMP
 
 
+def test_a_deeply_nested_input_stamp_is_out_of_date_without_raising(tmp_path):
+    depth = 600
+    raw = "[" * depth + "0" + "]" * depth
+    year_path = _write_year_file(tmp_path / "year.h5", ("text", raw))
+    dataset = _load(year_path)
+    assert dataset.metadata[YEAR_FILE_STAMP_KEY] is not None
+    assert input_year_file_stamp(dataset) == UNREADABLE_YEAR_FILE_STAMP
+    assert output_stamp(json.loads(raw))["year_file"] == UNREADABLE_YEAR_FILE_STAMP
+
+    path = _write_stamps(
+        tmp_path / "output.h5", stamp=_stamp(UNREADABLE_YEAR_FILE_STAMP)
+    )
+    assert output_stamp_problem(path, input_year_file_stamp(dataset)) is not None
+    assert output_stamp_problem(path, json.loads(raw)) is not None
+
+
 # --- Distinct stamps ----------------------------------------------------
 
 
@@ -1641,6 +1658,43 @@ def test_a_save_that_fails_leaves_the_output_already_there_whole(tmp_path, stop)
     assert _partial_files(tmp_path) == []
 
 
+def test_reloading_an_output_replaces_or_clears_its_stamp(tmp_path):
+    path = tmp_path / "output.h5"
+    old = _stamp(_current_year_stamp())
+    new = _stamp(None)
+    save_output(_output_dataset(path, age=41), old)
+    loaded = PolicyEngineUKDataset(
+        name="output",
+        description="reload",
+        filepath=str(path),
+        year=YEAR,
+        is_output_dataset=True,
+    )
+    assert loaded.metadata[OUTPUT_STAMP_KEY] == old
+
+    save_output(_output_dataset(path, age=99), new)
+    loaded.load()
+    assert loaded.data.person["age"].iloc[0] == 99
+    assert loaded.metadata[OUTPUT_STAMP_KEY] == new
+
+    loaded.save()
+    loaded.load()
+    assert OUTPUT_STAMP_KEY not in loaded.metadata
+
+
+def test_atomic_output_save_preserves_restricted_permission_bits(tmp_path):
+    path = tmp_path / "output.h5"
+    dataset = _output_dataset(path)
+    save_output(dataset, _stamp())
+    path.chmod(0o600)
+    previous = os.umask(0o022)
+    try:
+        save_output(dataset, _stamp())
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_a_first_save_that_fails_leaves_no_output(tmp_path, monkeypatch):
     path = tmp_path / "output.h5"
 
@@ -1756,19 +1810,26 @@ def test_a_year_file_replaced_while_it_is_read_is_read_again(
     assert pd.DataFrame(dataset.data_year_data.person)["age"].iloc[0] == 99
 
 
+@pytest.mark.parametrize("same_inode", [False, True])
 def test_a_year_file_replaced_and_put_back_while_it_is_read_is_read_again(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, same_inode
 ):
     """Another cut is moved onto the path after the stamp is read, its tables
-    are read, and a copy of the first cut is moved back before the read ends.
+    are read, and the first cut is moved back before the read ends.
     The stamp at the path is the same before and after, yet the tables read
-    are the other cut's: the file put back is another file, so the read is
-    done again."""
+    are the other cut's, so the read must be retried."""
     path, replacement, old, _ = _two_cuts(tmp_path)
     put_back = tmp_path / "back.h5"
-    shutil.copy(path, put_back)
+
+    def replace():
+        if same_inode:
+            os.replace(path, put_back)
+        else:
+            shutil.copy(path, put_back)
+        os.replace(replacement, path)
+
     stores = _DuringTheRead(
-        before=lambda: os.replace(replacement, path),
+        before=replace,
         after=lambda: os.replace(put_back, path),
     )
 
@@ -1941,3 +2002,19 @@ def test_read_one_file_raises_what_the_read_raises_and_what_opening_does(tmp_pat
         read_one_file(tmp_path / "missing", failing)
     with pytest.raises(IsADirectoryError):
         read_one_file(tmp_path, failing)
+
+
+def test_read_one_file_retries_a_refusal_of_a_replaced_file(tmp_path):
+    path = tmp_path / "file"
+    path.write_text("stale")
+    replacement = tmp_path / "replacement"
+    replacement.write_text("current")
+
+    def read(name):
+        contents = Path(name).read_text()
+        if contents == "stale":
+            os.replace(replacement, name)
+            raise ValueError("refused the stale file")
+        return contents
+
+    assert read_one_file(path, read) == "current"
