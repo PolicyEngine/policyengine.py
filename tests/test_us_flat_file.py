@@ -10,6 +10,20 @@ from hypothesis import strategies as st
 
 pytest.importorskip("policyengine_us")
 
+from policyengine_core import periods  # noqa: E402
+from policyengine_core.model_api import Variable  # noqa: E402
+from policyengine_us import Microsimulation  # noqa: E402
+from policyengine_us.entities import Person  # noqa: E402
+from policyengine_us.variables.household.demographic.geographic.county.county_enum import (  # noqa: E402
+    County,
+)
+from policyengine_us.variables.household.demographic.geographic.state_code import (  # noqa: E402
+    StateCode,
+)
+from policyengine_us.variables.household.demographic.geographic.state_name import (  # noqa: E402
+    StateName,
+)
+
 import policyengine as pe  # noqa: E402
 from policyengine.countries.us.data import US_STATE_FIPS  # noqa: E402
 from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
@@ -46,6 +60,12 @@ def survey() -> pd.DataFrame:
             "employment_income": [20000, 0, 45000, 10000, 0, 0, 12000],
             "household_weight": [1000, 1000, 500, 500, 500, 500, 2000],
         }
+    )
+
+
+def one_person_households(ages):
+    return pd.DataFrame(
+        {**{column: range(len(ages)) for column in GROUP_COLUMNS}, "age": ages}
     )
 
 
@@ -212,6 +232,14 @@ class TestRefusals:
         ids = pd.Series([1, 1, 2.5, 2.5, 2.5, 2.5, 3], dtype=dtype)
         people = in_state(survey()).assign(household_id=ids)
         with pytest.raises(ValueError, match=f"household_id__{YEAR}.*whole numbers"):
+            prepare_flat_file(people, year=YEAR)
+
+    @pytest.mark.parametrize("column", ["household_id", "person_id"])
+    def test_mixed_boolean_and_numeric_ids_name_their_column(self, column):
+        people = in_state(one_person_households([30, 40, 50])).assign(
+            **{column: pd.Series([1, True, 9], dtype=object)}
+        )
+        with pytest.raises(ValueError, match=f"{column}__{YEAR}.*Boolean"):
             prepare_flat_file(people, year=YEAR)
 
     def test_a_person_on_two_rows(self):
@@ -384,6 +412,22 @@ class TestRefusals:
         )
         prepare_flat_file(people, year=YEAR)
 
+    @pytest.mark.parametrize(
+        "county", [County.ADAMS_COUNTY_MS.index, County.ADAMS_COUNTY_MS.name]
+    )
+    def test_county_enum_outside_its_state(self, county):
+        people = in_state(survey()).assign(county=county)
+        with pytest.raises(ValueError, match="county outside"):
+            prepare_flat_file(people, year=YEAR)
+
+    def test_matching_state_enum_members(self):
+        people = in_state(survey()).assign(
+            state_code=StateCode.CA, state_name=StateName.CA
+        )
+        sim = pe.us.flat_file_microsimulation(people, year=YEAR, spm=NATIONAL_SPM)
+        for name in ("state_code", "state_name"):
+            assert sim.calculate(name, YEAR).tolist() == ["CA"] * 3
+
     def test_a_label_that_disagrees_with_the_state(self):
         people = in_state(survey(), MISSISSIPPI).assign(state_code="CA")
         with pytest.raises(ValueError, match="state_code"):
@@ -400,11 +444,51 @@ class TestRefusals:
             prepare_flat_file(people, year=YEAR)
         assert "name no county" in caplog.text
 
+    def test_a_stored_county_takes_precedence_over_an_unmatched_fips(self, caplog):
+        people = in_state(survey()).assign(
+            county_fips="06999", county=County.LOS_ANGELES_COUNTY_CA.name
+        )
+        sim = pe.us.flat_file_microsimulation(people, year=YEAR, spm=NATIONAL_SPM)
+        assert "name no county" in caplog.text
+        assert "when it resolves an unmatched FIPS" in caplog.text
+        assert "A stored county can take precedence" in caplog.text
+        assert sim.calculate("county", YEAR).tolist() == ["LOS_ANGELES_COUNTY_CA"] * 3
+
     def test_a_real_county_stays_quiet(self, caplog):
         people = in_state(survey()).assign(county_fips=LOS_ANGELES_COUNTY)
         with caplog.at_level(logging.WARNING):
             prepare_flat_file(people, year=YEAR)
         assert "name no county" not in caplog.text
+
+
+@pytest.mark.parametrize("order", [(2024, 2025), (2025, 2024)])
+def test_each_year_keeps_its_own_county_regardless_of_calculation_order(order):
+    people = one_person_households([40]).assign(
+        state_fips__2024=6,
+        county_fips__2024="06037",
+        state_fips__2025=50,
+        county_fips__2025="50007",
+        pre_subsidy_rent__2025=12000,
+    )
+    prepared = prepare_flat_file(people, year=2024)
+    sim = Microsimulation(dataset=prepared, default_input_period=2024)
+    expected = {2024: "LOS_ANGELES_COUNTY_CA", 2025: "CHITTENDEN_COUNTY_VT"}
+    counties = {}
+    for year in order:
+        counties[year] = sim.calculate("county", year).tolist()
+        if year == 2025:
+            allowance = sim.calculate("vt_reach_up_housing_allowance", "2025-01")
+    assert counties[2025] == [expected[2025]]
+    assert allowance.tolist() == [450]
+    assert counties[2024] == [expected[2024]]
+
+
+def test_each_recorded_state_has_its_own_fallback_county():
+    people = one_person_households([40]).assign(state_fips=6, state_fips__2025=28)
+    prepared = prepare_flat_file(people, year=YEAR)
+    sim = Microsimulation(dataset=prepared, default_input_period=YEAR)
+    assert sim.calculate("county", 2024).tolist() == ["ALAMEDA_COUNTY_CA"]
+    assert sim.calculate("county", 2025).tolist() == ["ADAMS_COUNTY_MS"]
 
 
 class TestMovingToAState:
@@ -433,6 +517,11 @@ class TestMovingToAState:
         columns = [column for column in prepared if column.startswith("state_fips")]
         assert len(columns) == 3
         assert set(prepared[columns].to_numpy().ravel()) == {MISSISSIPPI}
+
+    def test_preparing_a_moved_file_with_several_years_again_keeps_its_inputs(self):
+        people = survey().assign(state_fips__2025=6)
+        moved = prepare_flat_file(people, year=YEAR, state="MS")
+        pd.testing.assert_frame_equal(moved, prepare_flat_file(moved, year=YEAR))
 
     def test_a_moved_file_may_hold_one_stale_county_per_person(self):
         people = survey().assign(county_fips=[f"{index:05d}" for index in range(7)])
@@ -533,6 +622,33 @@ def test_the_provenance_tells_files_apart_and_not_column_orders():
     reordered = people[list(reversed(people.columns))]
     assert digest(people) == digest(reordered)
     assert digest(people) != digest(people.assign(age=people["age"] + 1))
+    assert digest(people) != digest(
+        people.assign(household_weight=people.household_weight * 2)
+    )
+
+
+def test_the_fingerprint_distinguishes_loader_coercion_of_booleans_and_strings():
+    people = in_state(
+        pd.DataFrame({**{column: [1, 1] for column in GROUP_COLUMNS}, "age": [17, 20]})
+    )
+    sims = [
+        pe.us.flat_file_microsimulation(
+            people.assign(is_household_head=pd.Series(values, dtype=object)),
+            year=YEAR,
+            spm=NATIONAL_SPM,
+        )
+        for values in ([False, "False"], ["False", False])
+    ]
+    assert [sim.calculate("is_household_head", YEAR).tolist() for sim in sims] == [
+        [False, True],
+        [True, False],
+    ]
+    thresholds = [sim.calculate("spm_unit_spm_threshold", YEAR).iloc[0] for sim in sims]
+    assert thresholds == pytest.approx([27_429.15, 25_629.53], abs=0.01)
+    assert (
+        sims[0].policyengine_bundle["flat_file"]["sha256"]
+        != sims[1].policyengine_bundle["flat_file"]["sha256"]
+    )
 
 
 def test_one_person_groups_keep_their_own_values_in_any_order():
@@ -600,6 +716,26 @@ def test_results_merge_back_on_the_files_own_ids():
     assert merged["weight"].tolist() == people["household_weight"].tolist()
 
 
+def test_family_ids_keep_distinct_groups_when_model_storage_loses_precision(caplog):
+    source_ids = [16777216, 16777217, 2147483647]
+    families = one_person_households([30, 40, 50]).assign(
+        family_id=source_ids, household_weight=[100, 200, 300]
+    )
+    people = in_state(families.iloc[[1, 0, 2, 1]].reset_index(drop=True))
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, spm=NATIONAL_SPM)
+    assert sim.calculate("family_id", YEAR).tolist() == [0, 1, 2]
+    assert sim.calculate("family_id", YEAR, map_to="person").tolist() == [0, 1, 2, 0]
+    assert f"family_id__{YEAR}" in caplog.text
+
+
+def test_exact_float_ids_can_exceed_the_signed_integer_range(caplog):
+    ids = [2**63, 2**64, 2**65]
+    people = in_state(one_person_households([30, 40, 50])).assign(family_id=ids)
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR)
+    assert [int(value) for value in sim.calculate("family_id", YEAR)] == ids
+    assert f"family_id__{YEAR}" not in caplog.text
+
+
 def test_a_stored_state_group_does_not_set_the_poverty_guideline():
     clean = pe.us.flat_file_microsimulation(survey(), year=YEAR, state="AK")
     stale = pe.us.flat_file_microsimulation(
@@ -631,6 +767,154 @@ def test_stale_geography_changes_nothing_after_a_move():
     ]:
         first, second = (arm.calculate(variable, period).values for arm in arms)
         assert np.array_equal(first, second), variable
+
+
+@pytest.mark.parametrize(
+    "stale_input, value, outcome, period",
+    [
+        ("in_la", True, "la_general_relief_age_eligible", "2024-01"),
+        ("slcsp_rating_area", 0, "slcsp_age_0", "2024-01"),
+        ("slcsp_rating_area_default", 0, "slcsp_age_0", "2024-01"),
+    ],
+)
+def test_stale_location_inputs_let_the_new_state_calculate(
+    stale_input, value, outcome, period
+):
+    people = one_person_households([40])
+    clean, moved = [
+        pe.us.flat_file_microsimulation(arm, year=YEAR, state="MS", spm=NATIONAL_SPM)
+        for arm in (people, people.assign(**{stale_input: value}, state_fips=6))
+    ]
+    assert (
+        moved.calculate(outcome, period).tolist()
+        == clean.calculate(outcome, period).tolist()
+    )
+
+
+LOCATION_INPUTS = (
+    "ak_ccap_rate_region",
+    "al_ccsp_region",
+    "ami",
+    "ar_sra_zone",
+    "ca_tanf_region1",
+    "ct_c4k_region",
+    "ct_tfa_region",
+    "ga_caps_zone",
+    "hud_extremely_low_income_limit",
+    "hud_fair_market_rent",
+    "hud_low_income_limit",
+    "hud_utility_allowance",
+    "hud_very_low_income_limit",
+    "id_iccp_county_cluster",
+    "il_aabd_area",
+    "il_ccap_county_group",
+    "il_dhs_csfp_county_eligible",
+    "il_tanf_county_group",
+    "in_ala",
+    "in_cc",
+    "in_denver",
+    "in_harris_county_tx",
+    "in_la",
+    "in_marin",
+    "in_multnomah_county_or",
+    "in_oc",
+    "in_riv",
+    "in_san_francisco",
+    "in_sbd",
+    "in_scc",
+    "in_smc",
+    "in_wilmington",
+    "in_yonkers",
+    "is_in_snap_abawd_waived_area",
+    "ks_ccap_rate_group",
+    "ks_dcf_csfp_county_eligible",
+    "ks_tanf_county_group",
+    "ky_ccap_rate_region",
+    "lcbp_age_0",
+    "ma_ccfa_region",
+    "ma_dese_csfp_county_eligible",
+    "md_ccs_region",
+    "me_ccap_region",
+    "mo_ccs_region",
+    "ms_ccpp_facility_location",
+    "ne_child_care_subsidy_location",
+    "nv_ccdp_region",
+    "ny_ccap_county_group",
+    "oh_ccap_county_rate_category",
+    "or_erdc_provider_area",
+    "pa_ccw_region",
+    "pa_ccw_stepparent_county_group",
+    "pa_tanf_county_group",
+    "pha_payment_standard",
+    "sc_ccap_geography",
+    "sd_cca_region",
+    "slcsp_age_0",
+    "slcsp_rating_area",
+    "slcsp_rating_area_default",
+    "slcsp_rating_area_la_county",
+    "snap_region",
+    "snap_region_str",
+    "snap_utility_region",
+    "snap_utility_region_str",
+    "taxsim_state",
+    "tn_ccap_county_tier",
+    "tx_ccs_workforce_board_region",
+    "va_ccsp_locality_group",
+    "va_ccsp_ready_region",
+    "va_medicaid_lifc_locality_group",
+    "wa_wccc_center_region",
+    "wa_wccc_region",
+    "zip_code_payment_standard",
+)
+
+
+@pytest.fixture(scope="module")
+def location_input_move():
+    people = one_person_households([40])
+    clean = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+    clean_values = {}
+    stale = {}
+    for name in LOCATION_INPUTS:
+        variable = clean.tax_benefit_system.get_variable(name, check_existence=True)
+        period = "2024-01" if variable.definition_period == periods.MONTH else YEAR
+        expected = clean.calculate(name, period).tolist()
+        clean_values[name] = period, expected
+        first = expected[0]
+        if variable.value_type is bool:
+            stale_value = not first
+        elif variable.value_type is str:
+            stale_value = "stale geography"
+        elif variable.value_type in (int, float):
+            stale_value = 999 if first != 999 else 998
+        else:
+            stale_value = next(
+                member.name
+                for member in variable.possible_values
+                if member.name != first
+            )
+        stale[f"{name}__{period}"] = stale_value
+    moved = pe.us.flat_file_microsimulation(
+        people.assign(**stale, state_fips=6), year=YEAR, state="MS"
+    )
+    return moved, clean_values
+
+
+@pytest.mark.parametrize("name", LOCATION_INPUTS)
+def test_stored_location_inputs_match_a_clean_run(name, location_input_move):
+    moved, clean_values = location_input_move
+    period, expected = clean_values[name]
+    assert moved.calculate(name, period).tolist() == expected
+
+
+@pytest.mark.parametrize("order", [(2023, 2024), (2024, 2023)])
+def test_a_moved_file_calculates_fallback_counties_independently(order):
+    sim = pe.us.flat_file_microsimulation(
+        one_person_households([40]), year=YEAR, state="MS"
+    )
+    assert {year: sim.calculate("county", year).tolist() for year in order} == {
+        2023: ["ALAMEDA_COUNTY_CA"],
+        2024: ["ADAMS_COUNTY_MS"],
+    }
 
 
 def test_national_thresholds_do_not_depend_on_the_state():
@@ -685,6 +969,33 @@ def test_keywords_reach_the_simulation():
     )
     reformed = sim.calculate("ctc", YEAR).sum()
     assert reformed > sim.baseline.calculate("ctc", YEAR).sum()
+
+
+@pytest.mark.parametrize("column", ["person_tax_unit_role__2024", "role"])
+def test_the_loader_reads_role_columns(column):
+    people = one_person_households([30, 40]).assign(**{column: ["member", "invalid"]})
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+    roles = sim.populations["tax_unit"].members_role
+    assert [getattr(role, "key", None) for role in roles] == ["member", None]
+
+
+def test_the_loader_reads_reform_registered_inputs():
+    class research_payment(Variable):
+        label = "Research payment"
+        value_type = float
+        entity = Person
+        definition_period = periods.YEAR
+
+    class ResearchPayment:
+        @staticmethod
+        def apply(system):
+            system.update_variable(research_payment)
+
+    people = one_person_households([40]).assign(research_payment=1250)
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="MS", reform=ResearchPayment
+    )
+    assert sim.calculate("research_payment", YEAR).tolist() == [1250]
 
 
 def test_a_dataset_is_refused():

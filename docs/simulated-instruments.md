@@ -34,13 +34,13 @@ To run each household in the state your file records, leave `state` out. The fil
 
 ## What your file needs
 
-The file holds one row per person. Name a column after a PolicyEngine variable, or `variable__period` to date it. A column with no period holds the value for `year`. Use calendar years for age and for the geography fields the helper validates. Group membership stays fixed across periods.
+The file holds one row per person. Name a column after a PolicyEngine variable, or `variable__period` to date it. A column with no period holds the value for `year`. Use calendar years for age and for the geography fields the helper validates. Group membership stays fixed across periods. The loader also reads `person_{group}_role` columns and uses a bare `role` column for groups without their own roles.
 
 | Column | Needed | Notes |
 | --- | --- | --- |
 | `household_id`, `tax_unit_id`, `spm_unit_id`, `family_id`, `marital_unit_id` | Yes | Put each on every person's row, numbered across the whole file. |
 | `age` | Yes | The helper refuses a file without it, which would otherwise run everyone as 40. |
-| `state_fips` | Unless you pass `state` | Supply a value that covers the requested year and each year with age inputs. The model carries the most recent value forward. |
+| `state_fips` | Unless you pass `state` | Supply a value that covers the requested year and each year with age inputs. The model carries the most recent value forward. Supply corresponding local geography when a household moves. |
 | `person_id` | No | The helper numbers the rows if you leave it out. |
 | `household_weight` | No | Every household weighs 1 without it. |
 | `employment_income` and other inputs | As your measure needs | Give each in its variable's period: `employment_income` holds annual dollars. Inputs you omit take their defaults, usually zero. |
@@ -62,13 +62,15 @@ prepared = pe.us.prepare_flat_file(people, year=2024, state="MS")
 `prepare_flat_file` refuses a file that:
 
 - lacks a required column
-- has a blank ID, a numeric ID that is not a whole number, a repeated `person_id` or conflicting group membership columns
+- has a blank ID, a fractional numeric ID, a column that mixes Boolean and numeric IDs, a repeated `person_id` or conflicting group membership columns
 - numbers groups within each household
 - gives one group's rows different values for a group-level variable such as `household_weight`
 
 With `state` left out, it also refuses a county, tract, block, congressional district or state label that contradicts the state in any year the file holds, including years with only inputs such as earnings. For years before the first `state_fips` input, it checks against the model's California default.
 
-It logs two things as warnings, which Python prints by default: columns that name no variable, which the run ignores, and county codes that name no county, which fall back to the first county in the state.
+The helper warns about unused columns and well-formed county FIPS codes absent from the model's lookup. The county formula uses the first county in the state when it resolves an unmatched FIPS. A stored county can take precedence.
+
+When the file records its own geography, preparation fixes each covered year's county from its state and county FIPS inputs or uses the county values the file supplies. Calculating an earlier or later covered year first leaves that county and its benefits unchanged.
 
 ## Reading results back
 
@@ -78,11 +80,11 @@ Each person-level result follows the rows of your file. Group-level results come
 people["state_tax"] = sim.calculate("state_income_tax", 2024, map_to="person").values
 ```
 
-`map_to="person"` repeats a group's value on each member's row, so a sum across rows counts it once per member. `sim.calculate("household_id", 2024)` holds the IDs from your file when the ID column contains whole numbers within the signed 32-bit range, including whole numbers stored as floats or in an object column. The helper numbers columns with text IDs or out-of-range integers by first appearance. It warns when an all-numeric ID column exceeds the model's range.
+`map_to="person"` repeats a group's value on each member's row, so a sum across rows counts it once per member. `sim.calculate("household_id", 2024)` holds the IDs from your file when the ID column contains whole numbers within the signed 32-bit range, including whole numbers stored as floats or in an object column. Other group ID columns use their model variables' own types. For example, `family_id` uses 32-bit floating-point storage, which cannot distinguish every integer beyond 16,777,216. The helper numbers text IDs and all-numeric columns that contain an ID the model cannot store exactly by first appearance. It warns with the column name when it recodes an all-numeric column. Use input row order or the prepared IDs to map back after recoding.
 
 ## What a state change clears
 
-Passing `state` sets `state_fips` in every year your file holds. It clears county, ZIP code, congressional district, tract and other local geography for every household, including those already in the assigned state. It also clears stored geographic flags such as `is_rural`. Supply source inputs for the outcome you want to measure. A stored outcome such as eligibility or tax can override its formula.
+Passing `state` sets `state_fips` in every year your file holds. It clears county, ZIP code, congressional district, tract and other local geography for every household, including those already in the assigned state. It also clears location-based inputs such as `is_rural`, `in_la`, ACA rating areas, SNAP utility regions, child care regions and HUD rent lookups. Supply source inputs for the outcome you want to measure. A stored outcome such as eligibility or tax can override its formula.
 
 With no county, the model applies county-keyed rules using the first county in the state alphabetically, such as Aitkin County in Minnesota. The bundle defaults to county-based SPM thresholds. The recipe passes `{"geography_kind": "national"}` so every state uses the same national SPM thresholds for the same household inputs. To keep real counties, leave `state` out and run each household where the file records it.
 

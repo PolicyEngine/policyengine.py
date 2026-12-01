@@ -39,43 +39,116 @@ ID_VARIABLES = frozenset(
     }
 )
 STATE_LABELS = ("state_code", "state_code_str", "state_name")
-# Geography finer than a state, and what the model derives from it. Neither means
-# anything in another state.
+# Local geography, including the model's local flags, programme regions,
+# rating areas and location-based lookups.
 LOCAL_GEOGRAPHY = (
+    "ak_ccap_rate_region",
+    "al_ccsp_region",
+    "ami",
+    "ar_sra_zone",
     "average_home_energy_use_in_state",
     "block_geoid",
+    "ca_tanf_region1",
     "cbsa_code",
     "congressional_district_geoid",
     "county",
     "county_fips",
     "county_str",
+    "ct_c4k_region",
+    "ct_tfa_region",
+    "ga_caps_zone",
+    "hud_extremely_low_income_limit",
+    "hud_fair_market_rent",
+    "hud_low_income_limit",
+    "hud_utility_allowance",
+    "hud_very_low_income_limit",
+    "id_iccp_county_cluster",
+    "il_aabd_area",
+    "il_ccap_county_group",
+    "il_dhs_csfp_county_eligible",
+    "il_tanf_county_group",
+    "in_ala",
+    "in_cc",
+    "in_denver",
+    "in_harris_county_tx",
+    "in_la",
+    "in_marin",
+    "in_multnomah_county_or",
     "in_ny_mctd_zone_2",
     "in_nyc",
+    "in_oc",
+    "in_riv",
+    "in_san_francisco",
+    "in_sbd",
+    "in_scc",
+    "in_smc",
+    "in_wilmington",
+    "in_yonkers",
+    "is_in_snap_abawd_waived_area",
     "is_on_tribal_land",
     "is_rural",
+    "ks_ccap_rate_group",
+    "ks_dcf_csfp_county_eligible",
+    "ks_tanf_county_group",
+    "ky_ccap_rate_region",
+    "lcbp_age_0",
+    "ma_ccfa_region",
+    "ma_dese_csfp_county_eligible",
+    "md_ccs_region",
+    "me_ccap_region",
     "medicaid_rating_area",
+    "mo_ccs_region",
+    "ms_ccpp_facility_location",
+    "ne_child_care_subsidy_location",
+    "nv_ccdp_region",
+    "ny_ccap_county_group",
+    "oh_ccap_county_rate_category",
+    "or_erdc_provider_area",
+    "pa_ccw_region",
+    "pa_ccw_stepparent_county_group",
+    "pa_tanf_county_group",
+    "pha_payment_standard",
     "place_fips",
     "puma",
     "safmr_used_for_hcv",
+    "sc_ccap_geography",
+    "sd_cca_region",
+    "slcsp_age_0",
+    "slcsp_rating_area",
+    "slcsp_rating_area_default",
+    "slcsp_rating_area_la_county",
     "sldl",
     "sldu",
     "small_area_fair_market_rent",
+    "snap_utility_region",
+    "snap_utility_region_str",
     "spm_unit_geographic_adjustment",
     "three_digit_zip_code",
+    "tn_ccap_county_tier",
     "tract_geoid",
+    "tx_ccs_workforce_board_region",
+    "va_ccsp_locality_group",
+    "va_ccsp_ready_region",
+    "va_medicaid_lifc_locality_group",
     "vtd",
+    "wa_wccc_center_region",
+    "wa_wccc_region",
     "zcta",
     "zip_code",
+    "zip_code_payment_standard",
 )
 # What the model derives from the state. A stored value hides the formula, so
 # these never reach a run. The model names its in-state flags by postal code.
 DERIVED_FROM_STATE = frozenset(
     {
         "first_county_in_state",
+        "snap_region",
+        "snap_region_str",
         "spm_unit_state_fips",
         "state_group",
         "state_group_str",
         "tax_unit_state",
+        "taxsim_state",
         *US_STATE_FIPS,
     }
 )
@@ -95,7 +168,6 @@ ETERNITY = "ETERNITY"
 ANNUAL_INPUTS = {"age", "state_fips", *STATE_LABELS, *STATE_NAMING_GEOGRAPHY}
 POSTAL_BY_FIPS = {fips: postal for postal, fips in US_STATE_FIPS.items()}
 LISTED_COLUMNS = 10
-STORED_ID_RANGE = np.iinfo(np.int32)
 
 
 def _variable_of(column: str) -> str:
@@ -126,11 +198,15 @@ def _value_at(frame: pd.DataFrame, name: str, year: int) -> Optional[pd.Series]:
     return frame[max(readable, key=_year_of)] if readable else None
 
 
-def _with_periods(people: pd.DataFrame, year: int, variables) -> pd.DataFrame:
+def _with_periods(
+    people: pd.DataFrame, year: int, variables, group_roles: set[str]
+) -> pd.DataFrame:
     """Use the loader's period parser so aliases cannot overwrite an input."""
 
     def column_name(column):
         name, separator, suffix = str(column).partition("__")
+        if name == "role" and not separator:
+            return name
         if not separator:
             suffix = str(year)
         try:
@@ -141,7 +217,7 @@ def _with_periods(people: pd.DataFrame, year: int, variables) -> pd.DataFrame:
             period.unit != periods.YEAR or period != period.this_year
         ):
             raise ValueError(f"{column} needs a calendar-year period.")
-        if variables[name].definition_period == periods.ETERNITY:
+        if name in group_roles or variables[name].definition_period == periods.ETERNITY:
             suffix = ETERNITY
         else:
             suffix = str(period)
@@ -157,10 +233,16 @@ def _with_periods(people: pd.DataFrame, year: int, variables) -> pd.DataFrame:
     return frame
 
 
-def _without_unknown_columns(frame: pd.DataFrame, variables) -> pd.DataFrame:
+def _without_unknown_columns(
+    frame: pd.DataFrame, variables, group_roles: set[str]
+) -> pd.DataFrame:
     """Drop columns the model cannot read, and say so."""
     unknown = [
-        column for column in frame.columns if _variable_of(str(column)) not in variables
+        column
+        for column in frame.columns
+        if column != "role"
+        and _variable_of(str(column)) not in group_roles
+        and _variable_of(str(column)) not in variables
     ]
     if unknown:
         listed = ", ".join(map(str, unknown[:LISTED_COLUMNS]))
@@ -172,41 +254,61 @@ def _without_unknown_columns(frame: pd.DataFrame, variables) -> pd.DataFrame:
     return frame.drop(columns=unknown)
 
 
-def _id_values(values: pd.Series, name: str) -> pd.Series:
-    """Keep whole-number IDs that fit the model's signed 32-bit storage.
-
-    Number text labels and out-of-range integers in file order.
-    """
+def _id_values(values: pd.Series, name: str, model_dtype) -> pd.Series:
+    """Keep exact whole-number IDs and number other labels in file order."""
     if values.isna().any():
         raise ValueError(f"{name} has blanks. Every row needs one.")
 
+    dtype = np.dtype(model_dtype)
+    if dtype.kind == "f":
+        largest = int(np.finfo(dtype).max)
+        smallest = -largest
+        sequential_limit = 1 << (np.finfo(dtype).nmant + 1)
+    else:
+        smallest, largest = np.iinfo(dtype).min, np.iinfo(dtype).max
+        sequential_limit = largest
+
+    storage = dtype if dtype.kind == "f" else "int64"
     numeric_only = True
+    has_boolean = False
+    has_numeric = False
     fits = True
     invalid = f"{name} needs whole numbers for numeric IDs."
-    for value in values.unique():
+    # Factorisation and unique() equate True with 1 and False with 0.
+    for value in values.array:
         if isinstance(value, str) and not value.strip():
             raise ValueError(f"{name} has blanks. Every row needs one.")
-        if not isinstance(value, Number) or isinstance(value, bool):
-            numeric_only = False
+        if isinstance(value, bool | np.bool_):
+            has_boolean = True
+        elif isinstance(value, Number):
+            has_numeric = True
+            if isinstance(value, complex | np.complexfloating):
+                raise ValueError(invalid)
+            try:
+                integer = int(value)
+            except (ValueError, OverflowError) as error:
+                raise ValueError(invalid) from error
+            if integer != value:
+                raise ValueError(invalid)
+            fits &= (
+                smallest <= integer <= largest and int(dtype.type(integer)) == integer
+            )
             continue
-        if isinstance(value, complex | np.complexfloating):
-            raise ValueError(invalid)
-        try:
-            integer = int(value)
-        except (ValueError, OverflowError) as error:
-            raise ValueError(invalid) from error
-        if integer != value:
-            raise ValueError(invalid)
-        fits &= STORED_ID_RANGE.min <= integer <= STORED_ID_RANGE.max
+        numeric_only = False
 
+    if has_boolean and has_numeric:
+        raise ValueError(f"{name} mixes Boolean and numeric IDs. Use one ID type.")
     if numeric_only:
         if fits:
-            return values.astype("int64")
+            return values.astype(storage)
         logging.warning(
-            f"{name} holds values too large to store, so the run numbers them in "
-            "file order."
+            f"{name} holds values too large to store exactly, so the run numbers "
+            "them in file order."
         )
-    return pd.Series(pd.factorize(values)[0], index=values.index)
+    codes, labels = pd.factorize(values)
+    if len(labels) - 1 > sequential_limit:
+        raise ValueError(f"{name} has too many distinct IDs for the model to store.")
+    return pd.Series(codes, index=values.index, dtype=storage)
 
 
 def _in_file_order(ids: pd.Series) -> pd.Series:
@@ -218,10 +320,10 @@ def _in_file_order(ids: pd.Series) -> pd.Series:
     return pd.Series(pd.factorize(ids)[0], index=ids.index)
 
 
-def _with_person_level_ids(frame: pd.DataFrame, year: int) -> pd.DataFrame:
+def _with_person_level_ids(frame: pd.DataFrame, year: int, variables) -> pd.DataFrame:
     """Put each person's ID and group memberships on their own row.
 
-    ``{group}_id`` keeps the file's own IDs, so results merge back on them.
+    ``{group}_id`` keeps the file's own numeric IDs when the model can store them.
     """
     memberships = {}
     for group in GROUP_ENTITIES:
@@ -229,10 +331,11 @@ def _with_person_level_ids(frame: pd.DataFrame, year: int) -> pd.DataFrame:
             frame, f"person_{group}_id", year
         )
         if columns:
-            ids = _id_values(frame[columns[0]], columns[0])
+            dtype = variables[f"{group}_id"].dtype
+            ids = _id_values(frame[columns[0]], columns[0], dtype)
             membership = _in_file_order(ids)
             for column in columns[1:]:
-                if not _in_file_order(_id_values(frame[column], column)).equals(
+                if not _in_file_order(_id_values(frame[column], column, dtype)).equals(
                     membership
                 ):
                     raise ValueError(
@@ -249,10 +352,12 @@ def _with_person_level_ids(frame: pd.DataFrame, year: int) -> pd.DataFrame:
 
     person_columns = _id_columns(frame, "person_id", year)
     if person_columns:
-        persons = _id_values(frame[person_columns[0]], person_columns[0])
+        dtype = variables["person_id"].dtype
+        persons = _id_values(frame[person_columns[0]], person_columns[0], dtype)
         if persons.duplicated().any():
             raise ValueError("person_id repeats. A flat file holds one row per person.")
         for column in person_columns[1:]:
+            _id_values(frame[column], column, dtype)
             if not frame[column].equals(frame[person_columns[0]]):
                 raise ValueError(
                     f"person_id must stay the same across periods ({column})."
@@ -289,7 +394,7 @@ def _require_group_values_agree(frame: pd.DataFrame, year: int, variables) -> No
     by_group: dict[str, list[str]] = {}
     for column in frame.columns:
         name = _variable_of(column)
-        if name in ID_VARIABLES:
+        if name in ID_VARIABLES or name not in variables:
             continue
         group = variables[name].entity.key
         if group in GROUP_ENTITIES:
@@ -333,22 +438,95 @@ def _with_text_counties(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.assign(**counties)
 
 
-def _warn_about_unknown_counties(frame: pd.DataFrame) -> None:
-    """Say when a code names no county, because the model falls back silently."""
-    from policyengine_us.tools.geography.county_helpers import (
-        load_county_fips_dataset,
-    )
+def _county_lookup(frame: pd.DataFrame) -> Optional[pd.DataFrame]:
+    """Load the model's county lookup and warn about unmatched FIPS codes."""
+    from policyengine_us.tools.geography.county_helpers import load_county_fips_dataset
 
-    held = set()
-    for column in _columns_of(frame, "county_fips"):
-        held |= set(frame[column].unique()) - {""}
-    unknown = held - set(load_county_fips_dataset()["county_fips"]) if held else held
+    columns = _columns_of(frame, "county_fips")
+    if not columns:
+        return None
+    lookup = load_county_fips_dataset()
+    held = set().union(*(frame[column].unique() for column in columns)) - {""}
+    unknown = held - set(lookup["county_fips"])
     if unknown:
         logging.warning(
             f"county_fips holds {len(unknown)} code(s) that name no county, such as "
-            f"{min(unknown)}. Those households use the first county in their state "
-            "for county-keyed rules."
+            f"{min(unknown)}. The county formula uses the first county in the state "
+            "when it resolves an unmatched FIPS. A stored county can take precedence."
         )
+    return lookup
+
+
+def _with_yearly_counties(
+    frame: pd.DataFrame,
+    years: set[int],
+    default_state: int,
+    lookup: Optional[pd.DataFrame],
+) -> pd.DataFrame:
+    """Store each input year's county so a calculation cannot change it."""
+    from policyengine_us.tools.geography.county_helpers import map_county_string_to_enum
+    from policyengine_us.variables.household.demographic.geographic.county.county_enum import (
+        County,
+    )
+
+    # The loader already has a stable county source if the file supplies one.
+    if _columns_of(frame, "county"):
+        return frame
+
+    states = {}
+    for year in sorted(years):
+        state = _value_at(frame, "state_fips", year)
+        states[year] = (
+            state if state is not None else pd.Series(default_state, index=frame.index)
+        )
+    if lookup is None:
+        first_year = states[min(years)]
+        if all(state.equals(first_year) for state in states.values()):
+            return frame
+
+    members = {member.index: member.name for member in County}
+    first_counties = {}
+    for member in sorted(County, key=lambda member: member.value):
+        if member != County.UNKNOWN:
+            fips = US_STATE_FIPS.get(member.value.rsplit(", ", 1)[-1])
+            first_counties.setdefault(fips, member.name)
+    if lookup is not None:
+        county_by_code = map_county_string_to_enum(
+            lookup["county_name"], lookup["state"]
+        ).map(members)
+        county_by_code.index = lookup["county_fips"]
+
+    counties = {}
+    for year, state in states.items():
+        first = state.map(first_counties).fillna(County.UNKNOWN.name)
+        codes = _value_at(frame, "county_fips", year)
+        counties[f"county__{year}"] = (
+            first if codes is None else codes.map(county_by_code).fillna(first)
+        )
+    return frame.assign(**counties)
+
+
+def _with_enum_names(frame: pd.DataFrame, variables) -> pd.DataFrame:
+    """Use the loader's enum encoding before comparing places by name."""
+    names = {}
+    for name in ("state_code", "state_name", "county"):
+        enum = variables[name].possible_values
+        members = np.array([member.name for member in enum])
+        for column in _columns_of(frame, name):
+            values = np.asarray(frame[column].values)
+            if (
+                values.dtype.kind in "iu"
+                and ((values < 0) | (values >= len(members))).any()
+            ):
+                raise ValueError(f"{column} holds an invalid {enum.__name__} index.")
+            try:
+                indices = np.asarray(enum.encode(values))
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"Invalid {column}: {error}") from error
+            if ((indices < 0) | (indices >= len(members))).any():
+                raise ValueError(f"{column} holds an invalid {enum.__name__} index.")
+            names[column] = members[indices]
+    return frame.assign(**names)
 
 
 def _state_fips(state: Union[str, int]) -> int:
@@ -368,6 +546,8 @@ def _input_years(frame: pd.DataFrame, year: int) -> set[int]:
     """Collect the requested year and every year the dated inputs touch."""
     years = {year}
     for column in frame:
+        if column == "role":
+            continue
         period = periods.period(column.split("__", 1)[1])
         if period.unit != periods.ETERNITY:
             years.update(range(period.start.year, period.stop.year + 1))
@@ -457,10 +637,30 @@ def _require_coherent_geography(
 
 
 def _digest(frame: pd.DataFrame) -> str:
-    """A fingerprint of a prepared frame, whatever order its columns take."""
-    ordered = frame[sorted(frame.columns)]
-    rows = pd.util.hash_pandas_object(ordered, index=False).to_numpy().tobytes()
-    return hashlib.sha256("|".join(ordered.columns).encode() + rows).hexdigest()
+    """Fingerprint typed values in row order and a canonical column order."""
+    digest = hashlib.sha256()
+
+    def add_text(value: str) -> None:
+        encoded = value.encode("utf-8", errors="surrogatepass")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+
+    add_text(str(len(frame)))
+    for column in sorted(frame.columns):
+        series = frame[column]
+        add_text(column)
+        add_text(str(series.dtype))
+        if isinstance(series.dtype, np.dtype) and not series.dtype.hasobject:
+            values = series.to_numpy()
+            add_text(values.dtype.str)
+            digest.update(values.tobytes())
+        else:
+            # NumPy reads False and "False" differently in an object column.
+            for value in series.array:
+                kind = type(value)
+                add_text(f"{kind.__module__}.{kind.__qualname__}")
+                add_text(repr(value))
+    return digest.hexdigest()
 
 
 def prepare_flat_file(
@@ -475,8 +675,7 @@ def prepare_flat_file(
         people: One row per person, with a group ID for each of the household,
             tax unit, SPM unit, family and marital unit, plus ``age``. Columns
             are named ``variable`` or ``variable__period``. ``person_id`` is
-            optional. The run ignores columns that name no variable, and logs
-            them. Stored copies of what the model derives from the state, such
+            optional. The run keeps group role columns and logs unused columns. Stored copies of what the model derives from the state, such
             as ``state_group``, leave too, so the formulas run.
         year: The year the file describes. A column without a period holds that
             year's value.
@@ -491,10 +690,19 @@ def prepare_flat_file(
     """
     from policyengine_us.system import system
 
+    return _prepare_flat_file(people, year, state, system)
+
+
+def _prepare_flat_file(people: pd.DataFrame, year: int, state, system) -> pd.DataFrame:
+    variables = system.variables
+    group_roles = {
+        f"{system.person_entity.key}_{entity.key}_role"
+        for entity in system.group_entities
+    }
     if people.empty:
         raise ValueError("The file has no rows.")
-    frame = _without_unknown_columns(people, system.variables)
-    frame = _with_periods(frame, year, system.variables)
+    frame = _without_unknown_columns(people, variables, group_roles)
+    frame = _with_periods(frame, year, variables, group_roles)
     years = _input_years(frame, year)
     if state is not None:
         frame = _in_state(frame, _state_fips(state), years)
@@ -513,7 +721,7 @@ def prepare_flat_file(
         ages = pd.to_numeric(frame[column], errors="coerce")
         if not np.isfinite(ages).fillna(False).all():
             raise ValueError(f"{column} needs a finite age for every person.")
-    frame = _with_person_level_ids(frame, year)
+    frame = _with_person_level_ids(frame, year, variables)
     _require_groups_within_households(frame, year)
     if state is None:
         for column in _columns_of(frame, "state_fips"):
@@ -522,11 +730,13 @@ def prepare_flat_file(
             except (TypeError, ValueError) as error:
                 raise ValueError(f"Invalid state_fips in {column}: {error}") from error
         frame = _with_text_counties(frame)
-        _require_coherent_geography(
-            frame, year, years, system.variables["state_fips"].default_value
+        frame = _with_enum_names(frame, variables)
+        default_state = variables["state_fips"].default_value
+        _require_coherent_geography(frame, year, years, default_state)
+        frame = _with_yearly_counties(
+            frame, years, default_state, _county_lookup(frame)
         )
-        _warn_about_unknown_counties(frame)
-    _require_group_values_agree(frame, year, system.variables)
+    _require_group_values_agree(frame, year, variables)
     return frame
 
 
@@ -555,7 +765,7 @@ def flat_file_microsimulation(
     Returns:
         A ``Microsimulation`` carrying this release's ``policyengine_bundle``,
         whose ``flat_file`` entry records the year, the state and a SHA-256
-        fingerprint of the prepared frame's column names and row hashes.
+        fingerprint of the prepared frame's typed values.
     """
     from policyengine_core.data import Dataset
     from policyengine_us import Microsimulation
@@ -563,9 +773,20 @@ def flat_file_microsimulation(
     if "dataset" in kwargs:
         raise ValueError("flat_file_microsimulation builds its dataset from `people`.")
 
-    prepared = prepare_flat_file(people, year=year, state=state)
-    microsim = Microsimulation(
-        dataset=Dataset.from_dataframe(prepared, year),
+    class FlatFileMicrosimulation(Microsimulation):
+        def build_from_dataset(self):
+            # The US constructor has registered reform variables by this point.
+            prepared = _prepare_flat_file(
+                self.dataset.load(), year, state, self.tax_benefit_system
+            )
+            self.dataset = Dataset.from_dataframe(prepared, year)
+            super().build_from_dataset()
+            # The pinned formula treats cached counties as stored inputs.
+            # Explicit county inputs still use the holder's normal input storage.
+            self.get_holder("county")._do_not_store = True
+
+    microsim = FlatFileMicrosimulation(
+        dataset=Dataset.from_dataframe(people, year),
         spm=resolve_spm_selection(spm),
         **kwargs,
     )
@@ -581,7 +802,7 @@ def flat_file_microsimulation(
     microsim.policyengine_bundle["flat_file"] = {
         "year": year,
         "state": None if state is None else _state_fips(state),
-        "sha256": _digest(prepared),
+        "sha256": _digest(microsim.dataset.load()),
     }
     microsim.policyengine_bundle["spm"] = dict(microsim.spm_config)
     return microsim
