@@ -143,18 +143,18 @@ local-authority regions use its local-area release. **Enhanced FRS 2024–25**
 (`enhanced_frs_2024_25`, policyengine-uk-data 1.58.1) and **Microcosm UK 2023**
 remain available as named, non-default bundle datasets.
 
-PolicyEngine.py verifies cached source artefacts against the installed bundle's
+PolicyEngine.py verifies cached source artifacts against the installed bundle's
 SHA-256. It checks derived US year files against the year-file format, the
 input-renames register and any required legacy SPM declarations. When the
-bundle contains distinct artefacts with the same filename stem, PolicyEngine.py
+bundle contains distinct artifacts with the same filename stem, PolicyEngine.py
 uses the source SHA-256 to keep their year files separate.
 
 For either US selector pair, `populace_us_2024` and `microcosm_us_2024` or
 `populace_us_2024_acs_local` and `microcosm_us_2024_acs_local`, the two names
-select the same artefact when the bundle lists just one of them. If the bundle
-records both spellings, each exact key selects its own artefact.
+select the same artifact when the bundle lists just one of them. If the bundle
+records both spellings, each exact key selects its own artifact.
 `create_datasets`, `load_datasets` and `ensure_datasets` return dictionaries keyed
-by artefact filename stem and year. Request distinct artefacts with the same
+by artifact filename stem and year. Request distinct artifacts with the same
 stem separately so their result keys stay unique.
 
 Load the default dataset's previously created year files with `load_datasets`.
@@ -184,7 +184,7 @@ import policyengine as pe
 sim = pe.us.managed_microsimulation(dataset="populace_us_2024_acs_local")
 ```
 
-Use `ensure_datasets` to materialise it as a `PolicyEngineUSDataset` for `Simulation`.
+Use `ensure_datasets` to materialize it as a `PolicyEngineUSDataset` for `Simulation`.
 
 ```python
 datasets = pe.us.ensure_datasets(datasets=["populace_us_2024_acs_local"], years=[2024])

@@ -49,7 +49,7 @@ This one command:
 - rewrites `data_releases.us` in `src/policyengine/data/bundle/manifest.json`
   from the national release manifest (default dataset, per-artifact
   repo/revision/sha256 pins, certified artifact, certification block);
-- runs `generate(check=False)`, which renormalises `manifest.json` and
+- runs `generate(check=False)`, which re-normalizes `manifest.json` and
   updates `pyproject.toml` **only if the model pins moved**;
 - writes the changelog fragment
   `changelog.d/certify-us-<national-build>.changed.md`.

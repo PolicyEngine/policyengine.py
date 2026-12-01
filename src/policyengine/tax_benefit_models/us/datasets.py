@@ -411,7 +411,7 @@ def create_datasets(
     """Create PolicyEngineUSDataset instances from logical dataset names or URLs.
 
     Write each ``{dataset_stem}_year_{year}.h5`` file under the data folder.
-    Distinct bundle artefacts with the same stem use separate subdirectories.
+    Distinct bundle artifacts with the same stem use separate subdirectories.
     Stamp each file last with the register of renamed stored inputs and the
     year-file format revision (see ``legacy_inputs.YEAR_FILE_STAMP_H5_DATASET``).
     Both ``ensure_datasets`` and ``load_datasets`` check the stamp.
@@ -452,8 +452,8 @@ def create_datasets(
     for source, (_, digest), (dataset_stem, year_folder) in zip(
         sources, source_references, locations, strict=True
     ):
-        # An explicit URI can name a bundle artefact without using the verified
-        # materialiser. Check it before writing to that artefact's subdirectory.
+        # An explicit URI can name a bundle artifact without using the verified
+        # materializer. Check it before writing to that artifact's subdirectory.
         if (
             year_folder != data_folder
             and source.bundle_dataset is None
