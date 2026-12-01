@@ -415,8 +415,13 @@ def _require_self_contained_hdf5(path: str) -> None:
                 isinstance(node.get(key, getlink=True), h5py.ExternalLink)
                 for key in node
             )
+        elif isinstance(node, h5py.Dataset):
+            external = bool(node.external) or (
+                node.is_virtual
+                and any(source.file_name != "." for source in node.virtual_sources())
+            )
         else:
-            external = node.is_virtual or bool(node.external)
+            return
         if external:
             raise ValueError("Native local HDF5 must be self-contained")
 

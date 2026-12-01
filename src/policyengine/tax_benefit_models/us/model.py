@@ -760,10 +760,6 @@ def managed_microsimulation(
             raise ValueError(
                 "native_input_period requires an explicit local unmanaged file"
             )
-        if Path(dataset).suffix != ".h5":
-            raise ValueError(
-                "native_input_period requires a .h5 TIME_PERIOD_ARRAYS file"
-            )
         if scoping_strategy is not None or "dataset_end_year" in kwargs:
             raise ValueError(
                 "native_input_period cannot project or scope its input data"
