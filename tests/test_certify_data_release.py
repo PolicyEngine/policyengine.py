@@ -809,6 +809,15 @@ class TestCertifyDataRelease:
         national = _microcosm_manifest_payload_without_regions()
         local = _local_area_release_manifest_payload()
 
+        monkeypatch.setattr(
+            "policyengine.provenance.certification.head_release_file",
+            lambda *args, **kwargs: True,
+        )
+        monkeypatch.setattr(
+            "policyengine.provenance.certification.fetch_pypi_wheel_metadata",
+            lambda *args: {"sha256": "d" * 64, "url": "https://example.test/wheel"},
+        )
+
         def certify(primary, regional=None):
             responses = [_response(primary)]
             if regional is not None:
