@@ -202,7 +202,7 @@ To certify a new data release from a data-producer manifest, run:
 ```bash
 python scripts/bundle.py certify-data \
   --country uk \
-  --data-producer microcosm \
+  --data-producer populace \
   --manifest-uri hf://dataset/policyengine/populace-uk-private@<release>/releases/<release>/release_manifest.json
 ```
 

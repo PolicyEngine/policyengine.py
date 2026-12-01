@@ -41,6 +41,7 @@ from policyengine.outputs.poverty import (  # noqa: E402
     calculate_us_poverty_by_age,
     calculate_us_poverty_rates,
 )
+from policyengine.provenance import dataset_materialization, manifest  # noqa: E402
 from policyengine.provenance.dataset_materialization import (  # noqa: E402
     DatasetSource,
     MaterializedDataset,
@@ -73,6 +74,7 @@ from policyengine.tax_benefit_models.us.legacy_spm.registry import (  # noqa: E4
     MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263,
 )
 from policyengine.tax_benefit_models.us.model import PolicyEngineUSLatest  # noqa: E402
+from policyengine.utils.hashing import sha256_file  # noqa: E402
 
 # The ``us`` package's ``model`` attribute is the model version, not the module.
 us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
@@ -598,6 +600,89 @@ class SimpleSources:
         self.requests = requests
 
 
+@pytest.fixture(
+    params=[("us_2024", "national"), ("us_2024_acs_local", "local_area")],
+    ids=["national", "local-area"],
+)
+def bundle_with_renamed_artifact(request, tmp_path, monkeypatch):
+    """Cache a synthetic artifact whose filename differs from its bundle key."""
+    suffix, stem = request.param
+    key = f"populace_{suffix}"
+    source = Path(_write_source(tmp_path / f"{stem}.h5"))
+    bundled = manifest.get_release_manifest("us")
+    reference = bundled.datasets[key].model_copy(
+        update={
+            "path": source.name,
+            "sha256": sha256_file(source),
+            "metadata_sha256": None,
+        }
+    )
+    bundle = bundled.model_copy(
+        update={
+            "datasets": {key: reference},
+            "default_dataset": key,
+            "certified_data_artifact": None,
+        }
+    )
+    for module in (manifest, dataset_materialization, us_datasets):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: bundle)
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("The source artifact is already in the local cache")
+
+    monkeypatch.setattr(dataset_materialization.requests, "get", unexpected_download)
+    return suffix, stem
+
+
+@pytest.mark.parametrize("operation", [create_datasets, load_datasets])
+@pytest.mark.parametrize(
+    "spelling",
+    ["populace", "microcosm", None],
+    ids=["populace", "microcosm", "default"],
+)
+def test_year_files_use_artifact_stem_keys(
+    tmp_path, bundle_with_renamed_artifact, operation, spelling
+):
+    suffix, stem = bundle_with_renamed_artifact
+    kwargs = {"years": [YEAR], "data_folder": str(tmp_path)}
+    if operation is load_datasets:
+        create_datasets(**kwargs)
+    if spelling is not None:
+        kwargs["datasets"] = [f"{spelling}_{suffix}"]
+
+    result = operation(**kwargs)
+
+    assert list(result) == [f"{stem}_{YEAR}"]
+    assert (
+        Path(result[f"{stem}_{YEAR}"].filepath) == tmp_path / f"{stem}_year_{YEAR}.h5"
+    )
+
+
+@pytest.mark.parametrize(
+    "build_as,load_as", [("populace", "microcosm"), ("microcosm", "populace")]
+)
+def test_year_files_are_reused_across_selectors(
+    tmp_path, monkeypatch, bundle_with_renamed_artifact, build_as, load_as
+):
+    suffix, stem = bundle_with_renamed_artifact
+    kwargs = {"years": [YEAR], "data_folder": str(tmp_path)}
+    (created,) = create_datasets(datasets=[f"{build_as}_{suffix}"], **kwargs).values()
+
+    def unexpected_rebuild(*args, **kwargs):
+        pytest.fail("The other selector must reuse the existing year file")
+
+    monkeypatch.setattr(us_datasets, "create_datasets", unexpected_rebuild)
+    (loaded,) = ensure_datasets(datasets=[f"{load_as}_{suffix}"], **kwargs).values()
+
+    assert (
+        Path(loaded.filepath)
+        == Path(created.filepath)
+        == tmp_path / f"{stem}_year_{YEAR}.h5"
+    )
+    assert loaded.metadata == created.metadata
+    pd.testing.assert_frame_equal(loaded.data.household, created.data.household)
+
+
 @pytest.mark.parametrize(
     "selector", ["populace_us_2024_acs_local", "microcosm_us_2024_acs_local"]
 )
@@ -612,7 +697,7 @@ def test_year_files_carry_the_declarations_for_every_year(
         LIST_PIN.bundle_dataset,
     ]
     for year in years:
-        dataset = created[f"{selector}_{year}"]
+        dataset = created[f"populace_us_2024_acs_local_{year}"]
         assert (
             Path(dataset.filepath).name == f"populace_us_2024_acs_local_year_{year}.h5"
         )
@@ -638,7 +723,7 @@ def test_year_files_carry_the_declarations_for_every_year(
 
     loaded = ensure_datasets(
         datasets=[selector], years=[YEAR], data_folder=data_folder
-    )[f"{selector}_{YEAR}"]
+    )[f"populace_us_2024_acs_local_{YEAR}"]
     assert legacy_files.requests == [selector, LIST_PIN.bundle_dataset]
     simulation = Simulation(dataset=loaded, tax_benefit_model_version=pe.us.model)
     simulation.run()

@@ -132,7 +132,7 @@ datasets = pe.us.ensure_datasets(
     years=[2024, 2026],
     data_folder="./data",  # local cache directory
 )
-dataset = datasets["microcosm_us_2024_2026"]
+dataset = datasets["populace_us_2024_2026"]
 ```
 
 The default US dataset is **Microcosm US 2024** — a Microcosm-built dataset
@@ -145,9 +145,12 @@ remain available as named, non-default bundle datasets.
 
 PolicyEngine.py obtains the repository type, immutable revision, and SHA-256
 from the installed release bundle. An existing file in the configured data
-directory is reused only after hash verification. The original US selectors
-`populace_us_2024` and `populace_us_2024_acs_local` remain supported and select
-the same certified artifacts.
+directory is reused only after hash verification. For either US selector
+pair, `populace_us_2024` and `microcosm_us_2024` or
+`populace_us_2024_acs_local` and `microcosm_us_2024_acs_local`, the two names
+select the same artifact when the bundle lists just one of them. If the
+bundle records both spellings, each exact key selects its own artifact.
+The returned dictionary keys use the artifact filename stem and year.
 
 List datasets already known to the country:
 
@@ -180,7 +183,7 @@ Or materialize it as a `PolicyEngineUSDataset` for `Simulation`:
 
 ```python
 datasets = pe.us.ensure_datasets(datasets=["microcosm_us_2024_acs_local"], years=[2024])
-dataset = datasets["microcosm_us_2024_acs_local_2024"]
+dataset = datasets["populace_us_2024_acs_local_2024"]
 ```
 
 Because this file carries PUMA-assigned district, county, and state identifiers

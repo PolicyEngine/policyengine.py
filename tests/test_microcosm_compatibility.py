@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from policyengine.provenance import dataset_materialization, manifest
 from policyengine.provenance.certification import (
     MicrocosmDataProducerCertificationStrategy,
     certification_strategy,
@@ -25,6 +26,7 @@ from policyengine.provenance.manifest import (
 from policyengine.tax_benefit_models.common.model_version import (
     build_runtime_dataset_provenance,
 )
+from policyengine.utils.hashing import sha256_file
 
 
 @pytest.mark.parametrize(
@@ -114,8 +116,6 @@ def test_current_certification_strategy_preserves_the_published_producer(
 def test_us_dataset_alias_preserves_bundle_provenance(
     monkeypatch, tmp_path, current_name, legacy_name
 ):
-    from policyengine.provenance import dataset_materialization
-
     def verified_file(spec):
         return MaterializedDataset(
             data_package_name=spec.data_package_name,
@@ -164,6 +164,49 @@ def test_previous_us_selector_resolves_when_bundle_uses_current_key():
 
     assert updated.bundled_dataset_key(legacy) == current
     assert updated.bundled_dataset_key(current) == current
+
+
+@pytest.mark.parametrize("suffix", ["us_2024", "us_2024_acs_local"])
+def test_exact_us_selectors_resolve_to_their_own_artifacts(
+    monkeypatch, tmp_path, suffix
+):
+    bundled = get_release_manifest("us")
+    original = bundled.datasets[f"populace_{suffix}"]
+    references = {}
+    for spelling in ("populace", "microcosm"):
+        path = tmp_path / f"{spelling}.h5"
+        path.write_bytes(spelling.encode())
+        references[f"{spelling}_{suffix}"] = original.model_copy(
+            update={
+                "path": path.name,
+                "sha256": sha256_file(path),
+                "metadata_sha256": None,
+            }
+        )
+    bundle = bundled.model_copy(
+        update={
+            "datasets": references,
+            "default_dataset": f"populace_{suffix}",
+            "certified_data_artifact": None,
+        }
+    )
+    for module in (manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: bundle)
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("Each source artifact is already in the local cache")
+
+    monkeypatch.setattr(dataset_materialization.requests, "get", unexpected_download)
+    for selector, reference in references.items():
+        source = materialize_dataset("us", selector, data_dir=tmp_path)
+        artifact = source.bundle_dataset
+        assert artifact is not None
+        assert artifact.path == tmp_path / reference.path
+        assert artifact.sha256 == reference.sha256
+        expected_uri = f"hf://{reference.repo_id}/{reference.path}@{reference.revision}"
+        assert source.source_uri == expected_uri
+        assert resolve_dataset_reference("us", selector) == expected_uri
+        assert resolve_managed_dataset_reference("us", selector) == expected_uri
 
 
 @pytest.mark.parametrize(

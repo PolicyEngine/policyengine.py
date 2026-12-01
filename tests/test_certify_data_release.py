@@ -1,5 +1,6 @@
 """Tests for direct data-release certification."""
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -630,7 +631,7 @@ class TestMergeUSLocalAreaReleaseManifest:
 
 
 class TestCertifyDataRelease:
-    @pytest.mark.parametrize("data_producer", ["microcosm", "populace"])
+    @pytest.mark.parametrize("data_producer", ["microcosm", "populace", None])
     def test__given_fetched_microcosm_manifest__then_updates_bundle_manifest(
         self, tmp_path, data_producer
     ):
@@ -683,15 +684,21 @@ class TestCertifyDataRelease:
         assert release["source_manifest_uri"] == UK_MANIFEST_URI
         assert written["packages"]["policyengine-uk"]["version"] == "2.89.2"
         assert result.data_producer == "populace"
-        assert "data-producer: microcosm" in result.summary()
+        assert "  data-producer: populace" in result.summary().splitlines()
         assert result.dataset_count == 3
         assert result.build_id == UK_TAG
         assert result.bundle_path == bundle_path
 
+    @pytest.mark.parametrize("data_producer", ["populace", "microcosm"])
     def test__given_us_local_area_manifest__then_certifies_shared_regional_dataset(
-        self, tmp_path
+        self, tmp_path, monkeypatch, capsys, data_producer
     ):
-        bundle_path = tmp_path / "manifest.json"
+        bundle_script = _load_bundle_script(monkeypatch)
+        import certify_data_release as certifier
+
+        monkeypatch.setattr(certifier, "REPO_ROOT", tmp_path)
+        bundle_path = tmp_path / "src/policyengine/data/bundle/manifest.json"
+        bundle_path.parent.mkdir(parents=True)
         bundle_path.write_text(json.dumps(_bundle_source_payload()) + "\n")
         primary_response = MagicMock()
         primary_response.status_code = 200
@@ -732,17 +739,46 @@ class TestCertifyDataRelease:
                 return_value="9.9.9",
             ),
         ):
-            result = certify_data_release(
-                country="us",
-                data_producer="populace",
-                manifest_uri=MANIFEST_URI,
-                regional_manifest_uri=US_LOCAL_AREA_MANIFEST_URI,
-                model_version="1.723.0",
-                bundle_path=bundle_path,
+            assert (
+                bundle_script.main(
+                    [
+                        "certify-data",
+                        "--country",
+                        "us",
+                        "--data-producer",
+                        data_producer,
+                        "--manifest-uri",
+                        MANIFEST_URI,
+                        "--regional-manifest-uri",
+                        US_LOCAL_AREA_MANIFEST_URI,
+                        "--model-version",
+                        "1.723.0",
+                        "--no-generate",
+                    ]
+                )
+                == 0
             )
 
+        fragment = tmp_path / "changelog.d" / f"certify-us-{TAG}.changed.md"
+        manifest_sha256 = hashlib.sha256(primary_response.content).hexdigest()
+        assert capsys.readouterr().out == (
+            f"certified us: populace_us_2024 (5 datasets, build {TAG})\n"
+            f"  manifest: {MANIFEST_URI}\n"
+            f"  manifest sha256: {manifest_sha256}\n"
+            "  model: policyengine-us==1.723.0\n"
+            "  data-producer: populace\n"
+            f"  wrote: {bundle_path}\n"
+            f"changelog: {fragment}\n"
+        )
+        assert fragment.read_text() == (
+            f"Certify the US populace data release `{TAG}` (populace_us_2024, "
+            "policyengine-us 1.723.0) into the PolicyEngine bundle manifest.\n"
+        )
         written = json.loads(bundle_path.read_text())
         release = written["data_releases"]["us"]
+        assert release["data_producer"] == "populace"
+        assert release["default_dataset"] == "populace_us_2024"
+        assert release["certified_data_artifact"]["dataset"] == "populace_us_2024"
         assert release["source_manifest_uri"] == MANIFEST_URI
         assert release["regional_source_manifest_uri"] == US_LOCAL_AREA_MANIFEST_URI
         assert release["region_datasets"] == {
@@ -757,7 +793,6 @@ class TestCertifyDataRelease:
             release["datasets"]["populace_us_2024_acs_local"]["repo_type"] == "dataset"
         )
         assert release["regional_release_kind"] == "local_area"
-        assert result.dataset_count == 5
 
     def test__given_us_without_data_producer__then_legacy_update_is_explicitly_unsupported(
         self, tmp_path
