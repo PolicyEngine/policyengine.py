@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Union
 
 from policyengine.provenance.trace import (
+    _validate_supplied_bundle_tro,
     build_simulation_trace_tro,
     canonical_json_bytes,
     extract_bundle_tro_reference,
@@ -260,8 +261,13 @@ def write_simulation_run_record(
                 "tax_benefit_model_version with a bundled release manifest."
             )
         bundle_tro = model.trace_tro
-    elif getattr(model, "country_code", None) == "us":
-        model.require_data_certification()
+    elif model is not None:
+        certification = (
+            model.require_data_certification()
+            if getattr(model, "country_code", None) == "us"
+            else model.data_certification
+        )
+        _validate_supplied_bundle_tro(bundle_tro, model.release_manifest, certification)
 
     # Build payloads (and surface refusals) before touching the filesystem.
     payloads = build_simulation_run_record_payloads(simulation)

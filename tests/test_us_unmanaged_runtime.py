@@ -23,9 +23,11 @@ from policyengine.provenance.manifest import (
     DataReleaseManifestUnavailableError,
     get_release_manifest,
 )
+from tests import test_us_legacy_spm_integration as legacy_spm_tests
 
 us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
 us_datasets = importlib.import_module("policyengine.tax_benefit_models.us.datasets")
+legacy_files = legacy_spm_tests.legacy_files
 
 
 def refuse_certification(*args, **kwargs):
@@ -656,6 +658,48 @@ def test_supplied_run_record_tro_requires_current_us_certification(
     assert not output.exists()
 
 
+@pytest.fixture(scope="module")
+def certified_us_run(tmp_path_factory):
+    from tests.test_us_legacy_inputs_integration import _saved_run
+
+    simulation = _saved_run(
+        tmp_path_factory.mktemp("certified"), "certified-run-record"
+    )
+    simulation.dataset.save()
+    return simulation
+
+
+@pytest.mark.parametrize("mismatch", ["country", "bundle", "build", "runtime", None])
+def test_supplied_run_record_tro_matches_certified_us_bundle(
+    certified_us_run, tmp_path, mismatch
+):
+    import json
+    from pathlib import Path
+
+    country = "uk" if mismatch == "country" else "us"
+    bundle_dir = Path(us_model.__file__).resolve().parents[2] / "data/bundle"
+    bundle_tro = json.loads((bundle_dir / f"{country}.trace.tro.jsonld").read_text())
+    node = bundle_tro["@graph"][0]
+    if mismatch == "bundle":
+        artifacts = node["trov:hasComposition"]["trov:hasArtifact"]
+        next(item for item in artifacts if item["@id"].endswith("/bundle_manifest"))[
+            "trov:sha256"
+        ] = "0" * 64
+    if mismatch == "build":
+        node["trov:hasPerformance"]["pe:dataBuildId"] = "another-build"
+    if mismatch == "runtime":
+        node["trov:hasPerformance"]["pe:certifiedForModelVersion"] = "2.3.0"
+
+    output = tmp_path / "run-record"
+    if mismatch is None:
+        record = certified_us_run.write_run_record(output, bundle_tro=bundle_tro)
+        assert json.loads(record.paths["bundle_tro"].read_text()) == bundle_tro
+    else:
+        with pytest.raises(ValueError, match="Supplied bundle TRO"):
+            certified_us_run.write_run_record(output, bundle_tro=bundle_tro)
+        assert not output.exists()
+
+
 def test_runtime_receipt_and_trace_name_the_certified_us_version(
     monkeypatch, uncertified_us_runtime
 ):
@@ -726,21 +770,42 @@ def test_local_factory_refuses_preloaded_spm_when_metadata_differs(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.fixture
+def native_hdf5_storage(tmp_path):
+    def write(storage):
+        path = tmp_path / "native.h5"
+        external = tmp_path / "external.h5"
+        with h5py.File(external, "w") as file:
+            file.create_dataset("vector", data=[20])
+        with h5py.File(path, "w") as file:
+            file.create_dataset("person_id/2017", data=[1])
+            file.create_dataset("household_weight/2017", data=[1.0])
+            for entity in us_model.US_GROUP_ENTITIES:
+                file.create_dataset(f"{entity}_id/2017", data=[1])
+                file.create_dataset(f"person_{entity}_id/2017", data=[1])
+            if storage == "external-link":
+                file["age/2017"] = h5py.ExternalLink(str(external), "/vector")
+            else:
+                if storage == "in-file-virtual":
+                    file.create_dataset("employment_income/2017", data=[20])
+                    source = h5py.VirtualSource(
+                        ".", "employment_income/2017", shape=(1,)
+                    )
+                else:
+                    source = h5py.VirtualSource(str(external), "vector", shape=(1,))
+                layout = h5py.VirtualLayout(shape=(1,), dtype="int64")
+                layout[:] = source
+                file.create_virtual_dataset("age/2017", layout)
+        return path, external
+
+    return write
+
+
 @pytest.mark.parametrize("native_input_period", [None, "2017"])
 def test_local_factory_refuses_external_hdf5_inputs(
-    monkeypatch, tmp_path, native_input_period
+    monkeypatch, native_hdf5_storage, native_input_period
 ):
-    external = tmp_path / "external.h5"
-    with h5py.File(external, "w") as file:
-        file.create_dataset("vector", data=[20])
-    path = tmp_path / "native.h5"
-    with h5py.File(path, "w") as file:
-        file.create_dataset("person_id/2017", data=[1])
-        for entity in us_model.US_GROUP_ENTITIES:
-            file.create_dataset(f"{entity}_id/2017", data=[1])
-            file.create_dataset(f"person_{entity}_id/2017", data=[1])
-        file["age/2017"] = h5py.ExternalLink(str(external), "/vector")
-
+    path, external = native_hdf5_storage("external-link")
     monkeypatch.setattr(
         us_model.PolicyEngineUSLatest,
         "require_data_certification",
@@ -757,6 +822,49 @@ def test_local_factory_refuses_external_hdf5_inputs(
                 allow_unmanaged=True,
                 native_input_period=native_input_period,
             )
+
+
+@pytest.mark.parametrize("storage", ["in-file-virtual", "external-virtual"])
+def test_native_factory_checks_virtual_hdf5_storage(native_hdf5_storage, storage):
+    path, _ = native_hdf5_storage(storage)
+    expected = (
+        nullcontext()
+        if storage == "in-file-virtual"
+        else pytest.raises(ValueError, match="must be self-contained")
+    )
+    with expected:
+        simulation = us_model.managed_microsimulation(
+            dataset=str(path), allow_unmanaged=True, native_input_period="2017"
+        )
+        assert simulation.calculate("age", "2017").values.tolist() == [20]
+
+
+@pytest.mark.parametrize(
+    "storage", ["external-link", "external-virtual", "in-file-virtual"]
+)
+def test_standalone_long_term_loader_checks_hdf5_storage(
+    monkeypatch, native_hdf5_storage, storage
+):
+    path, _ = native_hdf5_storage(storage)
+    if storage != "in-file-virtual":
+        monkeypatch.setattr(
+            us_datasets.PolicyEngineUSDataset,
+            "load",
+            lambda self: pytest.fail("Started hydrating external HDF5 data"),
+        )
+    expected = (
+        nullcontext()
+        if storage == "in-file-virtual"
+        else pytest.raises(ValueError, match="must be self-contained")
+    )
+    with expected:
+        (dataset,) = us_datasets.load_long_term_datasets(
+            years=[2017],
+            data_folder=str(path.parent),
+            dataset_template=path.name,
+            require_metadata=False,
+        ).values()
+        assert dataset.data.person["age"].tolist() == [20]
 
 
 def test_native_factory_refuses_suffix_before_hashing(monkeypatch, tmp_path):
@@ -812,6 +920,30 @@ def test_explicit_local_year_operations_bypass_unused_bundle(
                 allow_unmanaged=True,
             ).values()
     assert loaded.data.person["age"].tolist() == [30, 0, 2]
+
+
+@pytest.mark.parametrize(
+    "operation", ["create_datasets", "ensure_datasets", "load_datasets"]
+)
+def test_missing_absolute_local_year_source_skips_certification(
+    monkeypatch, tmp_path, operation
+):
+    calls = []
+
+    def certify():
+        calls.append("certify")
+        pytest.fail("Attempted bundled-data certification for a missing local path")
+
+    for module in (materialization, us_datasets):
+        monkeypatch.setattr(module, "_require_us_data_certification", certify)
+
+    options = {} if operation == "load_datasets" else {"allow_unmanaged": True}
+    path = tmp_path / "missing.h5"
+    with pytest.raises(FileNotFoundError, match="missing.h5"):
+        getattr(us_datasets, operation)(
+            datasets=[str(path)], years=[2024], data_folder=str(tmp_path), **options
+        )
+    assert calls == []
 
 
 def test_managed_year_replaces_a_same_stem_explicit_local_year(monkeypatch, tmp_path):
@@ -930,5 +1062,177 @@ def test_memory_cache_misses_same_id_and_spm_with_different_input(tmp_path):
         changed.ensure()
         assert changed.output_dataset is not initial.output_dataset
         assert changed.output_dataset.data.person["age"].tolist() == [31, 1, 3]
+    finally:
+        _cache.clear()
+
+
+@pytest.mark.parametrize("change", ["policy", "dynamic", "scope", "columns"])
+def test_us_output_cache_misses_when_the_request_changes(monkeypatch, tmp_path, change):
+    import pandas as pd
+
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+    from policyengine.core.simulation import _cache
+    from tests.test_us_legacy_inputs_integration import _frames, _in_memory_dataset
+
+    monkeypatch.setattr(us_model.us_latest, "entity_variables", {"tax_unit": ["eitc"]})
+    frames = _frames()
+    for entity, frame in frames.items():
+        second = frame.copy()
+        for column in second:
+            if column.endswith("_id"):
+                second[column] += 10
+        frames[entity] = pd.concat([frame, second], ignore_index=True)
+    frames["person"]["employment_income"] = [8_000, 0, 0, 8_000, 0, 0]
+    frames["household"]["state_code"] = ["CA", "NY"]
+    frames["household"]["scope_state"] = ["CA", "NY"]
+    frames["household"]["county_fips"] = ["06037", "36061"]
+    reform = {"gov.irs.credits.eitc.phase_in_rate[2].amount": 0.9}
+    request = {
+        "policy": {"policy": reform},
+        "dynamic": {"dynamic": reform},
+        "scope": {
+            "scoping_strategy": RowFilterStrategy(
+                variable_name="scope_state", variable_value="CA"
+            )
+        },
+        "columns": {"extra_variables": {"tax_unit": ["adjusted_gross_income"]}},
+    }[change]
+
+    def simulation(**options):
+        return Simulation(
+            id="same-id-and-request",
+            dataset=_in_memory_dataset(tmp_path, frames),
+            tax_benefit_model_version=us_model.us_latest,
+            **options,
+        )
+
+    def signature(run):
+        tables = run.output_dataset.data
+        return (
+            tables.tax_unit["eitc"].tolist(),
+            tables.household["household_id"].tolist(),
+            tables.tax_unit.get(
+                "adjusted_gross_income", pd.Series(dtype=float)
+            ).tolist(),
+        )
+
+    _cache.clear()
+    try:
+        initial = simulation()
+        initial.ensure()
+        fresh = simulation(**request)
+        fresh.run()
+        assert signature(fresh) != signature(initial)
+
+        memory = simulation(**request)
+        memory.ensure()
+        _cache.clear()
+        initial.save()
+        disk = simulation(**request)
+        disk.ensure()
+        assert {"memory": signature(memory), "disk": signature(disk)} == {
+            "memory": signature(fresh),
+            "disk": signature(fresh),
+        }
+        for result in (memory, disk):
+            tables = result.output_dataset.data.entity_data
+            for entity, expected in fresh.output_dataset.data.entity_data.items():
+                pd.testing.assert_frame_equal(
+                    pd.DataFrame(tables[entity]), pd.DataFrame(expected)
+                )
+
+        with monkeypatch.context() as m:
+            m.setattr(
+                us_model.PolicyEngineUSLatest,
+                "run",
+                lambda *args: pytest.fail("Recalculated an equivalent request"),
+            )
+            memory_hit = simulation(**request)
+            memory_hit.ensure()
+            assert memory_hit.output_dataset is disk.output_dataset
+            _cache.clear()
+            disk_hit = simulation(**request)
+            disk_hit.ensure()
+            assert signature(disk_hit) == signature(fresh)
+
+        for field in request:
+            setattr(initial, field, getattr(fresh, field))
+        with pytest.raises(ValueError, match="request, inputs or runtime changed"):
+            initial.save()
+        unchanged_on_disk = simulation(**request)
+        unchanged_on_disk.load()
+        assert signature(unchanged_on_disk) == signature(fresh)
+    finally:
+        _cache.clear()
+
+
+def test_us_memory_cache_resolves_each_raw_legacy_file(
+    tmp_path, legacy_files, monkeypatch
+):
+    import shutil
+    from pathlib import Path
+
+    import pandas as pd
+
+    from policyengine.core import Simulation
+    from policyengine.core.simulation import _cache
+
+    registered = Path(legacy_files.source)
+    with pd.HDFStore(registered, "a") as store:
+        person = store["person"]
+        # The single-person units also need an adult on the unregistered run.
+        person["age"] = person["age"].where(~person["person_id"].isin([3, 6]), 20)
+        store.put("person", person, format="table", data_columns=True)
+    unregistered = tmp_path / "unregistered.h5"
+    shutil.copyfile(registered, unregistered)
+    with h5py.File(unregistered, "r+") as file:
+        file.attrs["synthetic_marker"] = "changes bytes without changing tables"
+
+    registered_hash = legacy_spm_tests.runs.sha256_file(registered)
+    assert legacy_spm_tests.runs.sha256_file(unregistered) != registered_hash
+    monkeypatch.setattr(
+        legacy_spm_tests.runs,
+        "legacy_spm_source",
+        lambda sha256: legacy_spm_tests.BUILD_O if sha256 == registered_hash else None,
+    )
+
+    def request(path):
+        return Simulation(
+            id="same-id-and-tables-legacy-source",
+            dataset=us_datasets.PolicyEngineUSDataset(
+                name="raw-legacy-source",
+                description="Synthetic raw legacy source",
+                filepath=str(path),
+                year=2024,
+            ),
+            tax_benefit_model_version=us_model.us_latest,
+        )
+
+    _cache.clear()
+    try:
+        original = request(registered)
+        original.ensure()
+        same_source = request(registered)
+        same_source.ensure()
+        assert same_source.output_dataset is original.output_dataset
+
+        fresh = request(unregistered)
+        fresh.run()
+        assert legacy_spm_tests.RECORD_KEY in original.output_dataset.metadata
+        assert legacy_spm_tests.RECORD_KEY not in fresh.output_dataset.metadata
+        for entity, table in original.dataset.data.entity_data.items():
+            pd.testing.assert_frame_equal(
+                pd.DataFrame(table),
+                pd.DataFrame(fresh.dataset.data.entity_data[entity]),
+            )
+
+        changed = request(unregistered)
+        changed.ensure()
+        assert legacy_spm_tests.RECORD_KEY not in changed.output_dataset.metadata
+        pd.testing.assert_frame_equal(
+            legacy_spm_tests._frame(changed, "spm_unit"),
+            legacy_spm_tests._frame(fresh, "spm_unit"),
+        )
     finally:
         _cache.clear()

@@ -942,3 +942,16 @@ def test_the_run_record_binds_the_renames_applied(tmp_path):
     payloads = build_simulation_run_record_payloads(simulation)
 
     assert payloads["results"]["legacy_input_renames"] == RENAME
+
+
+def test_us_run_ignores_list_valued_annotation(tmp_path):
+    frames = _frames()
+    frames["person"]["ignored_annotation"] = [["adult"], [], ["child", "toddler"]]
+
+    annotated = _run(_in_memory_dataset(tmp_path, frames))
+    plain = _run(_in_memory_dataset(tmp_path))
+    for entity in plain.output_dataset.data.entity_data:
+        pd.testing.assert_frame_equal(
+            pd.DataFrame(annotated.output_dataset.data.entity_data[entity]),
+            pd.DataFrame(plain.output_dataset.data.entity_data[entity]),
+        )

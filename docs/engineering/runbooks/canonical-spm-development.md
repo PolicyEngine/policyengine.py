@@ -1,11 +1,10 @@
 # Canonical SPM wrapper development and remaining release gates
 
-The canonical SPM wrapper integration is **pending promotion**. The packaged
-5.3.0 manifest still pins US 1.764.6 and its existing certified Build P release.
-Only `measurements.spm` has been staged: forecast content SHA-256
-`3d86d5c4c0423480e6b69b75d222ffa4a7a2639e4094df5ba2504af01be17173`, scenario
-`ce_trend`, county geography, vintage `2020`. This measurement pin does not
-certify the new country package or the enriched data.
+This runbook records the historical SPM development procedure. The checked-in
+6.20.2 bundle pins US 2.2.2, Core 3.34.10, UK 2.177.7 and spm-calculator 1.1.0.
+The US certificate covers `populace-us-2024-spm-20260915`. The `ce_trend` county
+forecast for vintage 2020 has SHA-256
+`335e6755dc8e0bd883e09b76c2bd53a5315683773e44d50085c7d6b8832b6291`.
 
 The configuration accepts exactly `forecast_content_sha256`, `scenario`,
 `geography_kind`, `geography_id`, `county_vintage` and `as_of`. The hash and
@@ -15,7 +14,7 @@ date. Unknown fields, paths, provider overrides and fallback settings fail
 validation. Country runtime validation resolves scenario, year and location
 against the pinned artifact when the calculation needs SPM.
 
-## Reproduce the local development fixture
+## Historical local development fixture
 
 Use a fresh isolated environment containing the exact qualified local country,
 calculator and Core wheels. Preserve all earlier qualification environments. Set
@@ -33,13 +32,15 @@ UV_CACHE_DIR=/tmp/wrapper-spm-uv-cache \
   --output /tmp/wrapper-spm-development-manifest.json
 ```
 
-The most recently qualified development country wheel is version 1.824.7, SHA-256
+### Historical wheel inventory
+
+The development worker recorded country wheel version 1.824.7 with SHA-256
 `7644819916a4f8ca2aa37a4a9d992fa834bfa66ab2d441326a9686baa5c1a688`.
-The observed local calculator wheel is version 1.0.0, SHA-256
+The worker recorded calculator wheel version 1.0.0 with SHA-256
 `c49c41da5fd482e563eaea956e205a3ba6841cadd4dd32bef4c0c3dbce17ffba`.
-These are local development artifacts, not published package identities.
 The calculator wheel uses the canonical source commit
-`fd7de4b3b670a10acd72567904ccea800252c9a5`. Core remains 3.30.1 and UK 2.90.2.
+`fd7de4b3b670a10acd72567904ccea800252c9a5`. The worker used Core 3.30.1 and UK
+2.90.2.
 
 The fixture records `development.data_certification: not_certified` and
 `development.promotion_status: pending`. It removes the inherited US
@@ -48,8 +49,8 @@ reference-only. It records the real local wheel names, versions, file URIs and
 SHA-256 hashes. UK release metadata is retained unchanged. It refuses to
 overwrite the packaged manifest.
 
-US initialization defers data certification until code requests certification
-or uses bundled data. UK initialization continues to require a compatibility
+US initialisation defers data certification until code requests certification
+or uses bundled data. UK initialisation continues to require a compatibility
 receipt. An explicitly enabled pytest plugin supplies the
 `unverified_development_fixture` receipt when those US entrypoints request
 certification and disables remote data-manifest fetches for that test process.
@@ -75,11 +76,10 @@ shadowing from `PYTHONPATH` or previously loaded modules, and repeats these
 checks after bootstrap. Core wheel bytes are checked by the separate four-wheel
 native probe. Only focused household
 and synthetic small-dataset tests belong in this command. The final acceptance
-worker owns the heavy population process. Local enriched H5 experiments require
-an explicit path with `allow_unmanaged=True` and remain development runs while
-certification is pending.
+worker owns the heavy population process. Local enriched H5 experiments use an
+explicit path with `allow_unmanaged=True` and record unverified local provenance.
 
-An explicitly labeled development script can use the same bootstrap before
+An explicitly labelled development script can use the same bootstrap before
 importing country models. This helper lives under `tests/fixtures` and is not a
 production environment override:
 
@@ -113,11 +113,11 @@ UV_CACHE_DIR=/tmp/wrapper-spm-uv-cache POLICYENGINE_SKIP_COUNTRY_IMPORTS=1 \
   tests/test_bundle.py -q
 ```
 
-## Stage and later verify published measurement pins
+## Stage and verify published measurement pins
 
 The operator command validates all settings before writing. Omitting
 `--calculator-version` stages only configuration and preserves package pins
-and data certification:
+and data certification. This example shows the historical staging command:
 
 ```bash
 uv run --python "$SPM_PYTHON" --no-sync python scripts/bundle.py set-spm \
@@ -126,7 +126,7 @@ uv run --python "$SPM_PYTHON" --no-sync python scripts/bundle.py set-spm \
 uv run --python "$SPM_PYTHON" --no-sync python scripts/bundle.py check
 ```
 
-After the calculator's actual registry release is authorized and published,
+After the calculator's actual registry release is authorised and published,
 repeat `set-spm` with `--calculator-version "$PUBLISHED_CALCULATOR_VERSION"`.
 The command fetches that exact version's authoritative PyPI metadata, requires
 one non-yanked universal wheel on `files.pythonhosted.org`, downloads its bytes,
@@ -135,13 +135,11 @@ hashed `runtime_dependency` scoped to the US, adds it to US/models/dev extras,
 and preserves UK requirements. The version must come from the real release;
 local wheel metadata is not proof of registry publication.
 
-`scripts/bundle.py check --published-spm` checks the measurement pin and
-published calculator dependency metadata. **It does not establish country/data
-compatibility or whole-release readiness.** It rejects development fixtures and
-currently exits 2 with `SPM promotion pending: no published spm-calculator pin`.
-Ordinary `check` passes for the staged draft; this is metadata consistency only.
+Both `bundle.py check` and `bundle.py check --published-spm` pass on the
+checked-in bundle. The published check verifies the measurement pin and
+calculator dependency metadata and rejects development fixtures.
 
-## Exact work remaining before a production bundle
+## Historical pre-promotion checklist
 
 1. Complete the coordinator's canonical numerical acceptance and source/review
    gates. Deploy the separately owned protections for old bundle images before
@@ -157,7 +155,7 @@ Ordinary `check` passes for the staged draft; this is metadata consistency only.
    county inputs and weights are preserved. This is source enrichment, not
    recalibration. The inherited diagnostics remain schema 5, SHA-256
    `870449b44e86b13b25bcea1a57f0e7af37f4d4db18be815eea3acdf9fe6eb40e`;
-   relabeling those diagnostics as schema 6 is invalid.
+   relabelling those diagnostics as schema 6 is invalid.
 3. In the producer checkout, run its real `python -m
    microcosm.data.source_enrichment --certify` contract with the new candidate,
    exact parent H5 and actual country/Core/wrapper compatibility wheels. That
@@ -186,11 +184,5 @@ Ordinary `check` passes for the staged draft; this is metadata consistency only.
 No release, publication, deployment, full population run or data certification
 was performed by this wrapper tooling work.
 
-The bundled TRACE sidecars are regenerated against the current manifest, so
-`TestVendoredSidecarBinding` passes: both `us.trace.tro.jsonld` and
-`uk.trace.tro.jsonld` bind manifest SHA-256
-`d430b8e561d76e5836a17bf506b06b9cd16560eb77f15718dd46f4e78513de85`, which is
-the hash of `src/policyengine/data/bundle/manifest.json` in this tree. That
-binding covers the staged measurement bytes only; it is metadata provenance,
-not data certification, and the sidecars must be regenerated and reviewed again
-at the real bundle promotion step against published artifacts.
+Both vendored TRACE sidecars bind the checked-in manifest SHA-256
+`07da3cc8567ce06d61b1dddbcb038e484865231827d6ec4bd0d40046aed96e3b`.

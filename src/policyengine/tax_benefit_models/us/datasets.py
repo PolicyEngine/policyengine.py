@@ -19,6 +19,7 @@ from policyengine.provenance.dataset_materialization import (
     DatasetSource,
     MaterializedDataset,
     _require_us_data_certification,
+    _us_local_dataset_path,
     materialize_dataset,
 )
 from policyengine.provenance.manifest import (
@@ -406,7 +407,7 @@ def _load_policyengine_core_h5(path: Path, year: int) -> USYearData:
     )
 
 
-def _require_self_contained_hdf5(path: str) -> None:
+def _require_self_contained_hdf5(path: str | Path) -> None:
     """Refuse HDF5 links or storage that refer to bytes outside the file."""
 
     def check_node(_name, node):
@@ -750,11 +751,8 @@ def _year_file_request(
     from policyengine.tax_benefit_models.us.model import _us_runtime_versions
 
     managed_name = _managed_source_name(dataset)
-    if (
-        managed_name is not None
-        or "://" in dataset
-        or not Path(dataset).expanduser().exists()
-    ):
+    path = _us_local_dataset_path(dataset) if managed_name is None else None
+    if path is None:
         _require_us_data_certification()
         uri = resolve_dataset_reference("us", dataset)
         sha256 = _managed_source_sha256(dataset)
@@ -772,7 +770,6 @@ def _year_file_request(
             raise ValueError(
                 "Pass allow_unmanaged=True to use an explicit local dataset"
             )
-        path = Path(dataset).expanduser()
         if not path.is_file():
             raise ValueError(f"Explicit local US dataset must be a file: {dataset!r}")
         uri = str(path)
@@ -1354,6 +1351,7 @@ def load_long_term_datasets(
             require_runtime_policyengine_us_match=require_runtime_policyengine_us_match,
         )
 
+        _require_self_contained_hdf5(path)
         dataset = _build_long_term_dataset(
             path=path,
             year=year,

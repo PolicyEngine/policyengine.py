@@ -424,9 +424,9 @@ sim = managed_microsimulation()
 ```
 
 Pass `allow_unmanaged=True` with an explicit local file to bypass bundled-data
-certification in `managed_microsimulation()`. Explicit Hugging Face URIs also
-require `allow_unmanaged=True`, and the wrapper checks US bundled-data
-certification before fetching them. GCS dataset URIs are unsupported.
+certification in `managed_microsimulation()`. Pass `allow_unmanaged=True` for a
+Hugging Face URI outside the bundled default. The wrapper checks US bundled-data
+certification before fetching either kind of URI. GCS dataset URIs are unsupported.
 
 An explicit local US file records its SHA-256 and the installed wrapper, country,
 Core and SPM versions in `sim.policyengine_bundle`. Its `compatibility_basis`
@@ -437,17 +437,21 @@ accessed. Accessing the UK namespace still certifies data during initialisation.
 US managed materialisation, managed year-file helpers and the US model’s run,
 output-load, cache-reuse, bundle-receipt and TRACE entry points check runtime
 compatibility on each call. Run-record export checks the attached US runtime
-whether it builds the bundle TRO or receives one from the caller. Direct URI
-selection applies the bundle’s selection rules. The compatibility check runs
+whether it builds the bundle TRO or receives one from the caller. A supplied
+TRO must match the attached model’s country, bundle, data build and certified
+runtime. Direct URI selection applies the bundle’s selection rules. The compatibility check runs
 during managed materialisation.
 
 `create_datasets()` and `ensure_datasets()` also accept an explicit local source
-with `allow_unmanaged=True`. The standalone `load_long_term_datasets()` reads
-local files and checks their metadata. `load_managed_long_term_datasets()`
-checks bundled-data certification. Year files record the source and runtime
-that produced them. Saved US simulation outputs record the input tables and
-runtime. Reuse requires matching identities, and `ensure_datasets()` or
-`Simulation.ensure()` regenerates older files that lack a matching identity.
+with `allow_unmanaged=True`. A missing absolute local path raises
+`FileNotFoundError` before bundled-data certification. The standalone
+`load_long_term_datasets()` checks local files for self-contained HDF5 storage
+and validates their metadata. `load_managed_long_term_datasets()` checks
+bundled-data certification. Year files record the source and runtime that
+produced them. Cached US simulation outputs bind the calculation inputs,
+resolved legacy SPM profile, policy and dynamic reforms, effective scope,
+requested output columns and runtime. `ensure_datasets()` and
+`Simulation.ensure()` regenerate files that lack a matching identity.
 
 For a local `.h5` TIME_PERIOD_ARRAYS file, pass `native_input_period="2017"` to
 set the Core Dataset descriptor's annual clock and both default input and

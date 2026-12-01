@@ -23,6 +23,7 @@ from policyengine.tax_benefit_models.common.model_version import (
 )
 
 from .datasets import (
+    US_ENTITY_ID_COLUMNS,
     PolicyEngineUSDataset,
     USYearData,
     _require_self_contained_hdf5,
@@ -32,17 +33,21 @@ from .legacy_inputs import (
     RENAMES_RECORD_KEY,
     apply_legacy_input_renames,
     apply_legacy_input_renames_to_microsimulation,
+    pending_legacy_input_renames,
 )
 from .legacy_spm import (
     RECORD_KEY as LEGACY_SPM_RECORD_KEY,
 )
 from .legacy_spm import (
     derive_from_stored_tables,
+    expected_profile_for_dataset,
     legacy_spm_for_run,
     legacy_spm_source,
     prepare_microsimulation,
     set_declarations,
 )
+from .legacy_spm.independence import INDEPENDENCE_ROLE
+from .legacy_spm.model_adapter import UNIVERSE_VARIABLE
 from .spm import (
     SPMProvenance,
     SPMSelection,
@@ -60,6 +65,14 @@ US_GROUP_ENTITIES = [
     "family",
     "marital_unit",
 ]
+
+
+def _hash_input_table(digest, entity, frame):
+    schema = [(str(name), str(dtype)) for name, dtype in frame.dtypes.items()]
+    digest.update(json.dumps([entity, len(frame), schema]).encode())
+    if len(frame.columns):
+        hashes = pd.util.hash_pandas_object(frame, index=False)
+        digest.update(hashes.to_numpy(dtype="<u8", copy=False).tobytes())
 
 
 class PolicyEngineUS(TaxBenefitModel):
@@ -196,31 +209,131 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
     def _validate_cached_output(self) -> None:
         self.require_data_certification()
 
-    def _output_cache_identity(self, simulation: "Simulation") -> dict:
-        """Bind an output to the runtime and the tables consumed by the model."""
+    def _scoped_input_tables(self, simulation: "Simulation") -> dict:
+        from spm_calculator.policyengine_adapter import validate_policyengine_inputs
+
         dataset = simulation.dataset
         if dataset.data is None:
             dataset.load()
+        tables = dataset.data.entity_data
+        validate_policyengine_inputs(tables)
+        if simulation.scoping_strategy is None:
+            return tables
+        return simulation.scoping_strategy.apply(
+            entity_data=tables, group_entities=US_GROUP_ENTITIES, year=dataset.year
+        )
+
+    def _output_cache_identity(
+        self,
+        simulation: "Simulation",
+        recorded: Optional[dict] = None,
+        *,
+        scoped_tables: Optional[dict] = None,
+        input_variables: Optional[set[str]] = None,
+        runtime_packages: Optional[dict[str, str]] = None,
+    ) -> dict:
+        """Bind an output to the resolved request, consumed inputs and runtime."""
+        from policyengine.utils.parametric_reforms import build_reform_dict
+
+        dataset = simulation.dataset
+        if scoped_tables is None:
+            scoped_tables = self._scoped_input_tables(simulation)
+
+        # Keep the structural reforms' variable changes with the output so a
+        # cache lookup can recognise their inputs without building a country sim.
+        base_variables = self.variables_by_name.keys()
+        if input_variables is not None:
+            added = sorted(input_variables - base_variables)
+            removed = sorted(base_variables - input_variables)
+        else:
+            variable_changes = (
+                recorded.get("variable_changes", {})
+                if isinstance(recorded, dict)
+                else {}
+            )
+            added = variable_changes.get("added", [])
+            removed = variable_changes.get("removed", [])
+            input_variables = (base_variables | set(added)) - set(removed)
+
+        scope = simulation.scoping_strategy
+        legacy_profile = expected_profile_for_dataset(dataset)
+        stored_legacy = dataset.metadata.get(LEGACY_SPM_RECORD_KEY)
+        reforms = []
+        for reform in (simulation.policy, simulation.dynamic):
+            changes = build_reform_dict(reform) or {}
+            # Core uses period order to break ties with the same start date.
+            reforms.append(
+                {name: list(periods.items()) for name, periods in changes.items()}
+            )
         digest = hashlib.sha256()
         digest.update(
             json.dumps(
-                [dataset.year, dataset.metadata.get(LEGACY_SPM_RECORD_KEY)],
+                [
+                    dataset.year,
+                    reforms,
+                    scope.model_dump(mode="json") if scope is not None else None,
+                    list(self.resolve_entity_variables(simulation).items()),
+                    dataset.metadata.get(RENAMES_RECORD_KEY),
+                    stored_legacy,
+                    legacy_profile.model_dump(mode="json") if legacy_profile else None,
+                ],
                 sort_keys=True,
             ).encode()
         )
-        for entity, table in dataset.data.entity_data.items():
+
+        # Legacy SPM validates or derives its declarations before scoping.
+        if legacy_profile is not None:
+            tables = dataset.data.entity_data
+            legacy_columns = (
+                {
+                    "person": [
+                        "person_id",
+                        "person_spm_unit_id",
+                        "spm_unit_id",
+                        "person_household_id",
+                        "household_id",
+                        "person_support_channel",
+                        "RELSHIPP",
+                        "is_household_head",
+                        "is_household_spouse",
+                        INDEPENDENCE_ROLE,
+                    ],
+                    "household": ["household_id", "TYPEHUGQ"],
+                }
+                if stored_legacy is None
+                else {"person": [INDEPENDENCE_ROLE], "spm_unit": [UNIVERSE_VARIABLE]}
+            )
+            for entity, columns in legacy_columns.items():
+                frame = pd.DataFrame(tables[entity])
+                _hash_input_table(
+                    digest, entity, frame.loc[:, frame.columns.isin(columns)]
+                )
+
+        pending_renames = pending_legacy_input_renames(dict.fromkeys(input_variables))
+        for entity, table in scoped_tables.items():
             frame = pd.DataFrame(table)
-            schema = [
-                (str(name), str(dtype))
-                for name, dtype in zip(frame.columns, frame.dtypes)
-            ]
-            digest.update(json.dumps([entity, len(frame), schema]).encode())
-            hashes = pd.util.hash_pandas_object(frame, index=False)
-            digest.update(hashes.to_numpy(dtype="<u8", copy=False).tobytes())
+            columns = input_variables | {
+                US_ENTITY_ID_COLUMNS[entity],
+                f"{entity}_weight",
+            }
+            if entity == "person":
+                for group in US_GROUP_ENTITIES:
+                    link = US_ENTITY_ID_COLUMNS[group]
+                    columns.add(f"person_{link}" if f"person_{link}" in frame else link)
+                if "would_claim_wic" in pending_renames and (
+                    "would_claim_wic" in frame
+                    and "takes_up_wic_if_eligible" not in frame
+                ):
+                    columns.add("person_support_channel")
+            columns.update(
+                legacy for legacy, live in pending_renames.items() if live not in frame
+            )
+            _hash_input_table(digest, entity, frame.loc[:, frame.columns.isin(columns)])
 
         return {
             "input_sha256": digest.hexdigest(),
-            "runtime_packages": _us_runtime_versions(),
+            "runtime_packages": runtime_packages or _us_runtime_versions(),
+            "variable_changes": {"added": added, "removed": removed},
         }
 
     def _matches_cached_output(
@@ -228,9 +341,8 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
     ) -> bool:
         if cached.output_dataset is None:
             return False
-        return cached.output_dataset.metadata.get(
-            "output_identity"
-        ) == self._output_cache_identity(simulation)
+        identity = cached.output_dataset.metadata.get("output_identity")
+        return identity == self._output_cache_identity(simulation, identity)
 
     def load(self, simulation):
         self._validate_cached_output()
@@ -248,33 +360,16 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         assert isinstance(simulation.dataset, PolicyEngineUSDataset)
 
+        runtime_packages = _us_runtime_versions()
         dataset = simulation.dataset
-        # Load from disk only when the caller did not already supply data.
-        # An unconditional reload discards caller-provided in-memory data
-        # and forced construction to persist datasets to disk (see the
-        # autosave removal in datasets.py).
-        if dataset.data is None:
-            dataset.load()
-        output_identity = self._output_cache_identity(simulation)
-
-        # Validate every entity before constructing either the reform or its
-        # baseline, so no set_input can suppress a canonical SPM formula.
-        from spm_calculator.policyengine_adapter import validate_policyengine_inputs
-
-        validate_policyengine_inputs(dataset.data.entity_data)
+        scoped_data = self._scoped_input_tables(simulation)
 
         # BACKWARD COMPATIBILITY (#597, #598): a legacy certified source
         # carries no SPM declarations. A year file cut from one stores them;
         # a run straight over one derives them now (see ``legacy_spm``).
         legacy_spm = legacy_spm_for_run(dataset)
 
-        # Apply regional scoping if specified
-        if simulation.scoping_strategy:
-            scoped_data = simulation.scoping_strategy.apply(
-                entity_data=dataset.data.entity_data,
-                group_entities=US_GROUP_ENTITIES,
-                year=dataset.year,
-            )
+        if simulation.scoping_strategy is not None:
             dataset = PolicyEngineUSDataset(
                 id=dataset.id + "_scoped",
                 name=dataset.name,
@@ -349,6 +444,16 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             # BACKWARD COMPATIBILITY (#597, #598): declarations derived from a
             # raw legacy source are set on the simulation and its baseline.
             set_declarations(microsim, legacy_spm.in_memory, [dataset.year])
+
+        input_variables = set(microsim.tax_benefit_system.variables)
+        if microsim.baseline is not None:
+            input_variables.update(microsim.baseline.tax_benefit_system.variables)
+        output_identity = self._output_cache_identity(
+            simulation,
+            scoped_tables=scoped_data,
+            input_variables=input_variables,
+            runtime_packages=runtime_packages,
+        )
 
         data = {
             "person": pd.DataFrame(),

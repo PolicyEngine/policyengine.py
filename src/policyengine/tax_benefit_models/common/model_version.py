@@ -440,7 +440,9 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             resolved[entity] = merged
         return resolved
 
-    def _output_cache_identity(self, simulation: Simulation) -> dict:
+    def _output_cache_identity(
+        self, simulation: Simulation, recorded: Optional[dict] = None
+    ) -> dict:
         raise NotImplementedError
 
     def save(self, simulation: Simulation) -> None:
@@ -478,9 +480,9 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     "before saving"
                 )
             identity = simulation.output_dataset.metadata.get("output_identity")
-            if identity != self._output_cache_identity(simulation):
+            if identity != self._output_cache_identity(simulation, identity):
                 raise ValueError(
-                    "US simulation inputs or runtime changed; run again before saving"
+                    "US simulation request, inputs or runtime changed; run again before saving"
                 )
             serialized_spm = json.dumps(
                 {
@@ -597,9 +599,8 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     "run it again"
                 )
 
-            if recorded.get("output_identity") != self._output_cache_identity(
-                simulation
-            ):
+            identity = recorded.get("output_identity")
+            if identity != self._output_cache_identity(simulation, identity):
                 raise StaleOutputError(
                     "Saved US simulation has a missing or different input or runtime identity"
                 )
