@@ -20,6 +20,8 @@ source's identity by patching the materialiser, so nothing is downloaded.
 from __future__ import annotations
 
 import importlib
+import shutil
+from functools import partial
 from pathlib import Path
 
 import h5py
@@ -524,9 +526,11 @@ def test_saved_outputs_are_reused_only_under_the_same_declarations(tmp_path):
 # --- Legacy source files: year files, raw runs, managed simulations -------
 
 
-def _write_source(path) -> str:
+def _write_source(path, household_weight=1.0) -> str:
+    frames = _source_frames()
+    frames["household"]["household_weight"] = household_weight
     with pd.HDFStore(path, mode="w") as store:
-        for entity, frame in _source_frames().items():
+        for entity, frame in frames.items():
             store.put(entity, frame, format="table", data_columns=True)
         store.put("_time_period", pd.Series([2024]), format="table")
     return str(path)
@@ -632,6 +636,104 @@ def bundle_with_renamed_artifact(request, tmp_path, monkeypatch):
 
     monkeypatch.setattr(dataset_materialization.requests, "get", unexpected_download)
     return suffix, stem
+
+
+@pytest.fixture(params=["us_2024", "us_2024_acs_local"], ids=["national", "local-area"])
+def bundle_with_same_stem_sources(request, tmp_path, monkeypatch):
+    """Cache two distinct verified files whose paths have the same stem."""
+    from policyengine_us.data import economic_assumptions
+
+    monkeypatch.setattr(
+        economic_assumptions,
+        "extend_single_year_dataset",
+        partial(economic_assumptions.extend_single_year_dataset, end_year=2024),
+    )
+    monkeypatch.chdir(tmp_path)
+    bundled = manifest.get_release_manifest("us")
+    old, new = (f"{spelling}_{request.param}" for spelling in ("populace", "microcosm"))
+    references = {}
+    for key, folder, weight in [(old, "old", 1.0), (new, "new", 3.0)]:
+        relative = Path(folder) / "source.h5"
+        path = tmp_path / "data" / relative
+        path.parent.mkdir(parents=True)
+        _write_source(path, household_weight=weight)
+        references[key] = bundled.datasets[old].model_copy(
+            update={
+                "path": relative.as_posix(),
+                "sha256": sha256_file(path),
+                "metadata_sha256": None,
+            }
+        )
+    bundle = bundled.model_copy(
+        update={
+            "datasets": references,
+            "default_dataset": old,
+            "certified_data_artifact": None,
+        }
+    )
+    for module in (manifest, dataset_materialization, us_datasets):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: bundle)
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("Both verified sources are already in the local cache")
+
+    monkeypatch.setattr(dataset_materialization.requests, "get", unexpected_download)
+    return old, new, references
+
+
+def test_same_stem_year_files_retain_their_source(bundle_with_same_stem_sources):
+    old, new, _ = bundle_with_same_stem_sources
+    key = "source_2024"
+    old_dataset = create_datasets(datasets=[old], years=[2024])[key]
+    new_dataset = ensure_datasets(datasets=[new], years=[2024])[key]
+
+    assert pd.DataFrame(old_dataset.data.household)["household_weight"].sum() == 4
+    assert pd.DataFrame(new_dataset.data.household)["household_weight"].sum() == 12
+    assert old_dataset.filepath != new_dataset.filepath
+    for selector, expected in [(old, 4), (new, 12)]:
+        reopened = load_datasets(datasets=[selector], years=[2024])[key]
+        assert (
+            pd.DataFrame(reopened.data.household)["household_weight"].sum() == expected
+        )
+
+
+def test_load_requires_the_requested_same_stem_year_file(bundle_with_same_stem_sources):
+    old, new, _ = bundle_with_same_stem_sources
+    (created,) = create_datasets(datasets=[old], years=[2024]).values()
+    legacy_path = Path("data/source_year_2024.h5")
+    if Path(created.filepath) != legacy_path:
+        shutil.copyfile(created.filepath, legacy_path)
+
+    with pytest.raises(FileNotFoundError):
+        load_datasets(datasets=[new], years=[2024])
+
+
+def test_same_stem_batch_refuses_distinct_sources_before_writing(
+    bundle_with_same_stem_sources,
+):
+    old, new, _ = bundle_with_same_stem_sources
+
+    with pytest.raises(ValueError, match="share the year-file result stem 'source'"):
+        create_datasets(datasets=[old, new], years=[2024])
+
+    assert not list(Path("./data").rglob("*_year_*.h5"))
+
+
+def test_managed_microsimulation_uses_each_exact_same_stem_source(
+    bundle_with_same_stem_sources,
+):
+    old, new, references = bundle_with_same_stem_sources
+    for selector, weight in [(old, 4), (new, 12)]:
+        simulation = pe.us.managed_microsimulation(dataset=selector)
+
+        assert simulation.calculate("household_weight", 2024).values.sum() == weight
+        assert simulation.policyengine_bundle["runtime_dataset"] == "source"
+        assert simulation.policyengine_bundle["runtime_dataset_uri"] == (
+            manifest.resolve_dataset_reference("us", selector)
+        )
+        assert simulation.policyengine_bundle["runtime_dataset_sha256"] == (
+            references[selector].sha256
+        )
 
 
 @pytest.mark.parametrize("operation", [create_datasets, load_datasets])

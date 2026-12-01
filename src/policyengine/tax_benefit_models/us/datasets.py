@@ -410,11 +410,11 @@ def create_datasets(
 ) -> dict[str, PolicyEngineUSDataset]:
     """Create PolicyEngineUSDataset instances from logical dataset names or URLs.
 
-    Each year file is written to ``{data_folder}/{dataset_stem}_year_{year}.h5``
-    and stamped last with the register of renamed stored inputs it was cut
-    under and the year-file format revision (see
-    ``legacy_inputs.YEAR_FILE_STAMP_H5_DATASET``), which ``ensure_datasets``
-    and ``load_datasets`` check.
+    Write each ``{dataset_stem}_year_{year}.h5`` file under the data folder.
+    Distinct bundle artefacts with the same stem use separate subdirectories.
+    Stamp each file last with the register of renamed stored inputs and the
+    year-file format revision (see ``legacy_inputs.YEAR_FILE_STAMP_H5_DATASET``).
+    Both ``ensure_datasets`` and ``load_datasets`` check the stamp.
 
     Args:
         datasets: List of logical dataset names or HuggingFace dataset URLs
@@ -429,15 +429,40 @@ def create_datasets(
     from policyengine.tax_benefit_models.us.spm import resolve_spm_selection
 
     dataset_requests: list[Optional[str]] = datasets or [None]
-    result = {}
-    for dataset in dataset_requests:
-        source = materialize_dataset(
+    sources = [
+        materialize_dataset(
             "us",
             dataset,
             allow_unmanaged=allow_unmanaged,
             data_dir=Path(data_folder),
         )
-        dataset_stem = source.name
+        for dataset in dataset_requests
+    ]
+    source_references = [
+        (
+            source.source_uri,
+            source.bundle_dataset.sha256
+            if source.bundle_dataset is not None
+            else _managed_source_sha256(source.source_uri),
+        )
+        for source in sources
+    ]
+    locations = _year_file_locations(source_references, data_folder)
+    result = {}
+    for source, (_, digest), (dataset_stem, year_folder) in zip(
+        sources, source_references, locations, strict=True
+    ):
+        # An explicit URI can name a bundle artefact without using the verified
+        # materialiser. Check it before writing to that artefact's subdirectory.
+        if (
+            year_folder != data_folder
+            and source.bundle_dataset is None
+            and digest is not None
+            and sha256_file(source.path) != digest
+        ):
+            raise ValueError(
+                f"US dataset {source.source_uri!r} does not match its bundle SHA-256."
+            )
         sim = Microsimulation(dataset=source.path, spm=resolve_spm_selection())
         # The register the mapping below uses, stamped into each year file.
         stamp = year_file_stamp()
@@ -602,7 +627,7 @@ def create_datasets(
                 id=f"{dataset_stem}_year_{year}",
                 name=f"{dataset_stem}-year-{year}",
                 description=f"US Dataset for year {year} based on {dataset_stem}",
-                filepath=f"{data_folder}/{dataset_stem}_year_{year}.h5",
+                filepath=f"{year_folder}/{dataset_stem}_year_{year}.h5",
                 year=int(year),
                 metadata=metadata,
                 data=USYearData(
@@ -678,6 +703,47 @@ def _expected_legacy_spm_profile(dataset: Optional[str]) -> Optional[LegacySPMPr
     return expected_profile(source) if source is not None else None
 
 
+def _year_file_locations(
+    sources: list[tuple[str, Optional[str]]], data_folder: str
+) -> list[tuple[str, str]]:
+    """Return the result stem and cache folder for each source in a batch."""
+    bundled_digests: dict[str, set[Optional[str]]] = {}
+    for reference in get_release_manifest("us").datasets.values():
+        bundled_digests.setdefault(Path(reference.path).stem, set()).add(
+            reference.sha256
+        )
+
+    locations = []
+    selected: dict[str, str] = {}
+    for uri, digest in sources:
+        stem = dataset_logical_name(uri)
+        identity = digest or uri
+        if selected.setdefault(stem, identity) != identity:
+            raise ValueError(
+                f"Distinct US datasets share the year-file result stem {stem!r}. "
+                "Request them separately."
+            )
+        folder = data_folder
+        if len(bundled_digests.get(stem, ())) > 1:
+            # Use a directory per source once the stem becomes ambiguous.
+            directory = hashlib.sha256(identity.encode()).hexdigest()
+            folder = f"{data_folder}/.policyengine-us-year-files/{directory}"
+        locations.append((stem, folder))
+    return locations
+
+
+def _resolve_year_file_locations(
+    datasets: list[str], data_folder: str
+) -> list[tuple[str, str]]:
+    return _year_file_locations(
+        [
+            (resolve_dataset_reference("us", dataset), _managed_source_sha256(dataset))
+            for dataset in datasets
+        ],
+        data_folder,
+    )
+
+
 def load_datasets(
     datasets: Optional[list[str]] = None,
     years: list[int] = [2024, 2025, 2026, 2027, 2028],
@@ -703,11 +769,10 @@ def load_datasets(
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
     result = {}
-    for dataset in datasets:
-        resolved_dataset = resolve_dataset_reference("us", dataset)
-        dataset_stem = dataset_logical_name(resolved_dataset)
+    locations = _resolve_year_file_locations(datasets, data_folder)
+    for dataset, (dataset_stem, year_folder) in zip(datasets, locations, strict=True):
         for year in years:
-            filepath = f"{data_folder}/{dataset_stem}_year_{year}.h5"
+            filepath = f"{year_folder}/{dataset_stem}_year_{year}.h5"
             if Path(filepath).exists():
                 problem = year_file_stamp_problem(filepath)
                 if problem is not None:
@@ -1372,13 +1437,11 @@ def ensure_datasets(
 ) -> dict[str, PolicyEngineUSDataset]:
     """Ensure datasets exist, loading if available or creating if not.
 
-    Existing year files are reused only when ``create_datasets`` stamped them
-    with this release's register of renamed stored inputs and year-file format
-    revision (see ``legacy_inputs.year_file_stamp_problem``). Only each file's
-    stamp and renames record are read to decide, never its tables or the
-    source dataset. If any year file is missing or out of date, every
-    year file is created again from the source dataset, and each out-of-date
-    file is logged with the reason.
+    Reuse year files that carry this release's register of renamed stored
+    inputs, year-file format revision and any required legacy SPM declarations.
+    Inspect file metadata to make this decision. If any year file is missing
+    or out of date, recreate all requested year files from their sources and
+    log a reason for each out-of-date file.
 
     Args:
         datasets: List of HuggingFace dataset paths
@@ -1394,11 +1457,10 @@ def ensure_datasets(
     # under another register of renamed stored inputs may have lost one, so
     # it is created again rather than reused.
     all_current = True
-    for dataset in datasets:
-        resolved_dataset = resolve_dataset_reference("us", dataset)
-        dataset_stem = dataset_logical_name(resolved_dataset)
+    locations = _resolve_year_file_locations(datasets, data_folder)
+    for dataset, (dataset_stem, year_folder) in zip(datasets, locations, strict=True):
         for year in years:
-            filepath = Path(f"{data_folder}/{dataset_stem}_year_{year}.h5")
+            filepath = Path(f"{year_folder}/{dataset_stem}_year_{year}.h5")
             if not filepath.exists():
                 all_current = False
                 continue
