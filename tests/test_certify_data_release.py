@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from policyengine.provenance import manifest as provenance_manifest
 from policyengine.provenance.certification import (
     US_STATE_CODES,
     CertificationError,
@@ -793,6 +794,77 @@ class TestCertifyDataRelease:
             release["datasets"]["populace_us_2024_acs_local"]["repo_type"] == "dataset"
         )
         assert release["regional_release_kind"] == "local_area"
+
+    @pytest.mark.parametrize("keep_local_as_overlay", [False, True])
+    def test_recertification_warns_only_about_us_selectors_that_stop_resolving(
+        self, tmp_path, monkeypatch, keep_local_as_overlay
+    ):
+        old_national = "populace_us_2024"
+        old_local = "populace_us_2024_acs_local"
+        new_national = "microcosm_us_2024"
+        new_local = "microcosm_us_2024_acs_local"
+        unrelated = "retired_us_dataset"
+        bundle_path = tmp_path / "manifest.json"
+        bundle_path.write_text(json.dumps(_bundle_source_payload()))
+        national = _microcosm_manifest_payload_without_regions()
+        local = _local_area_release_manifest_payload()
+
+        def certify(primary, regional=None):
+            responses = [_response(primary)]
+            if regional is not None:
+                responses.append(_response(regional))
+            with patch(
+                "policyengine.provenance.certification.requests.get",
+                side_effect=_without_releases_record(responses),
+            ):
+                return certify_data_release(
+                    country="us",
+                    data_producer="microcosm",
+                    manifest_uri=MANIFEST_URI,
+                    regional_manifest_uri=(
+                        US_LOCAL_AREA_MANIFEST_URI if regional is not None else None
+                    ),
+                    drop_regional_release=regional is None,
+                    model_version="1.723.0",
+                    bundle_path=bundle_path,
+                    check_artifacts=False,
+                )
+
+        certify(national, local)
+        previous = json.loads(bundle_path.read_text())
+        previous_datasets = previous["data_releases"]["us"]["datasets"]
+        previous_datasets[unrelated] = {
+            **previous_datasets[old_national],
+            "path": f"{unrelated}.h5",
+        }
+        if keep_local_as_overlay:
+            previous["dataset_overlays"] = {
+                "us": {new_local: previous_datasets[old_local]}
+            }
+        bundle_path.write_text(json.dumps(previous))
+
+        national["default_datasets"]["national"] = new_national
+        national["artifacts"][new_national] = national["artifacts"].pop(old_national)
+        local["artifacts"][new_local] = local["artifacts"].pop(old_local)
+        result = certify(national, None if keep_local_as_overlay else local)
+
+        updated = json.loads(bundle_path.read_text())
+        manifest = CountryReleaseManifest.model_validate(
+            _apply_dataset_overlays("us", updated["data_releases"]["us"], updated)
+        )
+        monkeypatch.setattr(
+            provenance_manifest, "get_release_manifest", lambda _: manifest
+        )
+        for old, new in [(old_national, new_national), (old_local, new_local)]:
+            assert old not in manifest.datasets
+            assert manifest.bundled_dataset_key(old) == new
+            assert provenance_manifest.resolve_managed_dataset_reference("us", old) == (
+                provenance_manifest.resolve_managed_dataset_reference("us", new)
+            )
+        assert [w for w in result.warnings if "no longer resolve" in w] == [
+            f"These US datasets no longer resolve by name: {unrelated}. "
+            "Re-add any that must stay loadable under dataset_overlays.us."
+        ]
 
     def test__given_us_without_data_producer__then_legacy_update_is_explicitly_unsupported(
         self, tmp_path

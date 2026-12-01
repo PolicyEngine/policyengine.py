@@ -76,6 +76,7 @@ from policyengine.provenance.manifest import (
     fetch_pypi_wheel_metadata,
     read_build_folder,
     release_build_id,
+    resolve_bundled_dataset_key,
 )
 from policyengine.provenance.manifest import (
     RELEASE_SCOPED_ARTIFACT_KINDS as RELEASE_SCOPED_ARTIFACT_KINDS,
@@ -1902,12 +1903,12 @@ def certify_data_release(
             f"Removed the dataset_overlays.{country} entries this release now "
             f"certifies: {', '.join(superseded)}.",
         ]
-    # A name the previous release certified, and neither the new release nor
-    # an overlay keeps, stops resolving. Say so, so that it can be re-added.
+    # Check the names against the bundle that readers will see, including aliases.
+    available = data_release["datasets"].keys() | overlays.keys()
     dropped = sorted(
-        set(previous_release.get("datasets") or {})
-        - set(data_release["datasets"])
-        - set(overlays)
+        name
+        for name in previous_release.get("datasets") or {}
+        if resolve_bundled_dataset_key(country, name, available) not in available
     )
     if dropped:
         warnings = [

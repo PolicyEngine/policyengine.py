@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Collection
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
@@ -470,11 +471,7 @@ class CountryReleaseManifest(BaseModel):
 
     def bundled_dataset_key(self, dataset: str) -> str:
         """Resolve a public selector to the key recorded in this bundle."""
-        if self.country_id == "us" and dataset not in self.datasets:
-            alias = US_MICROCOSM_DATASET_ALIASES.get(dataset)
-            if alias is not None and alias in self.datasets:
-                return alias
-        return dataset
+        return resolve_bundled_dataset_key(self.country_id, dataset, self.datasets)
 
     @property
     def default_dataset_uri(self) -> str:
@@ -1339,6 +1336,17 @@ def _certify_available_data_release(
         "Data release manifest is not certified for the runtime model version "
         f"{runtime_model_version} in country '{country_id}'."
     )
+
+
+def resolve_bundled_dataset_key(
+    country_id: str, dataset: str, keys: Collection[str]
+) -> str:
+    """Prefer an exact key and fall back to its US alias when available."""
+    if country_id == "us" and dataset not in keys:
+        alias = US_MICROCOSM_DATASET_ALIASES.get(dataset)
+        if alias is not None and alias in keys:
+            return alias
+    return dataset
 
 
 def resolve_dataset_reference(country_id: str, dataset: str) -> str:
