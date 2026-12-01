@@ -1,3 +1,10 @@
+## [6.20.4] - 2026-12-01
+
+### Fixed
+
+- `Inequality.run` and its Gini calculation sort incomes with numpy's stable sort, so households with equal incomes are ranked in the order of their rows, and the same rows give the same Gini coefficient and income shares on every CPU. numpy's default sort isn't stable, and on x86-64 it picks its implementation from the CPU, so where tied households with different weights sat at the top 10%, top 1% or bottom 50% cutoff, the reported share could differ between hosts. Where a host's sort had put the tied households in a different order from their rows, the reported value moves. In a check of 20 UK top-share values it moved by up to 9.8e-5 relative, but the possible orders of the tied households at one cutoff gave shares up to 4.3e-4 relative apart, so other runs can move further. The Gini moves in its last bits.
+
+
 ## [6.20.3] - 2026-11-24
 
 ### Changed
