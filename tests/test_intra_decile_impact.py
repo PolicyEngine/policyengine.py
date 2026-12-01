@@ -16,6 +16,7 @@ from policyengine.outputs.decile_impact import (
     calculate_decile_impacts,
 )
 from policyengine.outputs.intra_decile_impact import (
+    IntraDecileImpact,
     compute_intra_decile_impacts,
 )
 
@@ -191,6 +192,52 @@ def test_intra_decile_ignores_unrepresentable_weights_on_excluded_rows(
         entity="household",
     )
     assert {row.decile for row in result.outputs if row.no_change == 1} == {0, 5, 10}
+
+
+def test_single_intra_decile_ignores_unrepresentable_weights_in_other_groups():
+    simulation = _make_sim(
+        {
+            "household_net_income": [10, 20],
+            "household_weight": [1, np.finfo(float).max],
+            "household_count_people": [1, 2],
+            "household_income_decile": [1, 2],
+        }
+    )
+    impact = IntraDecileImpact.model_construct(
+        baseline_simulation=simulation,
+        reform_simulation=simulation,
+        decile_variable="household_income_decile",
+        entity="household",
+        decile=1,
+        quantiles=2,
+    )
+    impact.run()
+
+    assert impact.no_change == 1
+
+
+@pytest.mark.parametrize(
+    ("reform_incomes", "no_change", "large_gain"),
+    [([10, 20], 1, 0), ([10, 40], 0.5, 0.5)],
+)
+def test_overall_intra_decile_proportions_with_large_finite_weights(
+    reform_incomes, no_change, large_gain
+):
+    weights = {
+        "household_weight": [np.finfo(float).max] * 2,
+        "household_count_people": [1, 1],
+    }
+    baseline = _make_sim({"household_net_income": [10, 20], **weights})
+    reform = _make_sim({"household_net_income": reform_incomes, **weights})
+    with np.errstate(over="raise", invalid="raise"):
+        result = compute_intra_decile_impacts(
+            baseline_simulation=baseline,
+            reform_simulation=reform,
+            entity="household",
+        )
+    overall = next(row for row in result.outputs if row.decile == 0)
+    assert overall.no_change == no_change
+    assert overall.gain_more_than_5pct == large_gain
 
 
 def test_intra_decile_rejects_unrepresentable_included_effective_weight():

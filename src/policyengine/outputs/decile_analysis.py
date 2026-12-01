@@ -151,8 +151,6 @@ def _prepare_decile_analysis(
         ),
     )
     included = groups.isin(range(1, quantiles + 1)).to_numpy(dtype=bool)
-    if require_effective_weight and not np.all(np.isfinite(effective_weight[included])):
-        raise ValueError("Included effective weights must contain only finite values")
 
     if not np.all(np.isfinite(baseline_income[included])):
         raise ValueError(
