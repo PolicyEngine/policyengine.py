@@ -558,6 +558,25 @@ def test_divide_splits_a_long_timedelta_to_the_nanosecond():
     ]
 
 
+def test_divide_preserves_timedelta_seconds_outside_nanosecond_range():
+    data = _one_tax_unit([1, 1, 2], {"value": 0})
+    data["tax_unit"]["value"] = np.array([15_000_000_000], dtype="timedelta64[s]")
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    result = mapped["value"].to_numpy()
+    assert result.dtype == np.dtype("timedelta64[s]")
+    assert result.astype(np.int64).tolist() == [10_000_000_000, 5_000_000_000]
+
+
+@pytest.mark.parametrize("unit, ticks", [("ns", 2**62 + 1), ("2s", 9)])
+def test_divide_preserves_numpy_timedeltas_in_object_columns(unit, ticks):
+    amount = np.timedelta64(ticks, unit)
+    data = _one_tax_unit([1, 1, 2], {"value": amount}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    shares = mapped["value"].tolist()
+    assert [share.dtype for share in shares] == [amount.dtype] * 2
+    assert [share.astype(np.int64) for share in shares] == [2 * ticks // 3, ticks // 3]
+
+
 def test_divide_rounds_a_timedelta_share_once_and_fills_empty_targets():
     data = _one_tax_unit([1, 1, 2], {"value": pd.Timedelta(-2, "ns")})
     data["household"].loc[2] = {"household_id": 3, "household_weight": 1.0}
@@ -598,6 +617,17 @@ def test_divide_rounds_only_the_final_decimal_share(amount, shares):
         context.traps[decimal.Inexact] = True
         mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     assert mapped["value"].tolist() == [Decimal(share) for share in shares]
+
+
+@pytest.mark.parametrize("exponent", [decimal.MIN_EMIN - 2, decimal.MAX_EMAX])
+def test_divide_keeps_decimal_shares_exact_at_exponent_limits(exponent):
+    data = _one_tax_unit([1, 1, 2], {"value": Decimal((0, (6,), exponent))})
+    with decimal.localcontext(prec=10, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN):
+        mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [
+        Decimal((0, (4,), exponent)),
+        Decimal((0, (2,), exponent)),
+    ]
 
 
 def test_divide_ignores_missing_object_values_in_split_groups():

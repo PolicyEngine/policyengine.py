@@ -1,4 +1,4 @@
-from decimal import MAX_EMAX, MIN_EMIN, Decimal, localcontext
+from decimal import MAX_EMAX, Decimal, localcontext
 from typing import Optional
 from uuid import uuid4
 
@@ -96,23 +96,51 @@ class Dataset(BaseModel):
     data: Optional[BaseModel] = None
 
 
+def _split_decimal_share(value: Decimal, pair_count: int, source_count: int) -> Decimal:
+    if not value.is_finite():
+        return value / source_count
+
+    # Multiply only the coefficient so the intermediate cannot become subnormal.
+    parts = value.as_tuple()
+    precision = len(parts.digits) + len(str(pair_count))
+    with localcontext(prec=precision, Emax=MAX_EMAX, clamp=0):
+        product = Decimal((0, parts.digits, 0)) * pair_count
+
+    digits = product.as_tuple().digits
+    exponent = int(parts.exponent)
+    # Scale both operands down equally if the numerator's adjusted exponent
+    # would be too large to represent. Only the final division uses the
+    # caller's precision, exponent limits and traps.
+    shift = max(0, exponent + len(digits) - 1 - MAX_EMAX)
+    numerator = Decimal((parts.sign, digits, exponent - shift))
+    denominator = Decimal(source_count)
+    if shift:
+        denominator = Decimal((0, denominator.as_tuple().digits, -shift))
+    return numerator / denominator
+
+
+def _split_timedelta_share(
+    value: np.timedelta64, pair_count: int, source_count: int
+) -> np.timedelta64:
+    # Python integers keep the product in range. Rebuild in the same unit so
+    # coarse-resolution values can stay outside the nanosecond range.
+    ticks = int(value.astype(np.int64))
+    share = abs(ticks) * pair_count // source_count
+    return np.array(-share if ticks < 0 else share, dtype=value.dtype)[()]
+
+
 def _split_scalar_share(value, pair_count: int, source_count: int):
     """Scale an object or timedelta value by the target's member fraction."""
     if isinstance(value, (float, np.floating)):
         return value / (source_count / pair_count)
     if isinstance(value, Decimal):
-        # Keep the intermediate product exact under a wider context. Apply
-        # the caller's precision, exponent limits and traps to the quotient.
-        precision = len(value.as_tuple().digits) + len(str(pair_count))
-        with localcontext(prec=precision, Emax=MAX_EMAX, Emin=MIN_EMIN, clamp=0):
-            numerator = value * pair_count
-        return numerator / source_count
+        return _split_decimal_share(value, pair_count, source_count)
     if isinstance(value, pd.Timedelta):
-        # Use Python integers to preserve the timedelta's resolution and
-        # truncate toward zero once, even when the product exceeds int64.
-        ticks = int(value.asm8.astype("int64"))
-        share = abs(ticks) * pair_count // source_count
-        return pd.Timedelta(-share if ticks < 0 else share, unit=value.unit)
+        return pd.Timedelta(
+            _split_timedelta_share(value.asm8, pair_count, source_count)
+        )
+    if isinstance(value, np.timedelta64):
+        return _split_timedelta_share(value, pair_count, source_count)
     if isinstance(value, np.integer) and value.dtype.kind in "iu":
         value = int(value)
     return value * pair_count / source_count
@@ -435,20 +463,17 @@ def map_to_entity(
                     if pd.api.types.is_object_dtype(
                         values.dtype
                     ) or pd.api.types.is_timedelta64_dtype(values.dtype):
-                        share = values.copy()
-                        present = split & values.notna()
-                        part = pd.Series(
-                            [
-                                _split_scalar_share(value, pair, source)
-                                for value, pair, source in zip(
-                                    values[present].tolist(),
-                                    pair_n[present].tolist(),
-                                    source_n[present].tolist(),
-                                )
-                            ],
-                            index=values.index[present],
-                            dtype=values.dtype,
-                        )
+                        present = (split & values.notna()).to_numpy()
+                        array = values.to_numpy(copy=True)
+                        array[present] = [
+                            _split_scalar_share(value, pair, source)
+                            for value, pair, source in zip(
+                                array[present],
+                                pair_n[present].tolist(),
+                                source_n[present].tolist(),
+                            )
+                        ]
+                        share = pd.Series(array, index=values.index, dtype=values.dtype)
                     else:
                         # The divisor is at least 1, so no share overflows,
                         # and it is exact when the pair count divides the
@@ -459,8 +484,7 @@ def map_to_entity(
                         share = values.astype(
                             (values.iloc[:0] / divisor.iloc[:0]).dtype
                         )
-                        part = values[split] / divisor
-                    share.loc[part.index] = part
+                        share.loc[split] = values[split] / divisor
                     shares[col] = share
 
                 aggregated = shares.groupby(
@@ -483,12 +507,19 @@ def map_to_entity(
                 result.sort_values("index").drop("index", axis=1).reset_index(drop=True)
             )
 
-            fill_values = {
-                col: pd.Timedelta(0)
-                if how == "divide" and pd.api.types.is_timedelta64_dtype(result[col])
-                else 0
-                for col in agg_cols
-            }
+            fill_values: dict[str, int | pd.Timedelta] = dict.fromkeys(agg_cols, 0)
+            if how == "divide":
+                for col in agg_cols:
+                    column = result[col]
+                    if pd.api.types.is_timedelta64_dtype(column.dtype):
+                        fill_values[col] = pd.Timedelta(0)
+                    elif pd.api.types.is_object_dtype(column.dtype) and any(
+                        isinstance(value, np.timedelta64) for value in column
+                    ):
+                        # Pandas 2 can discard a NumPy timedelta's unit
+                        # multiplier when fillna infers a timedelta dtype.
+                        result[col] = column.where(column.notna(), 0)
+                        del fill_values[col]
             result[agg_cols] = result[agg_cols].fillna(fill_values)
 
             result_df = MicroDataFrame(result, weights=target_weight)
