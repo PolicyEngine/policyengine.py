@@ -393,10 +393,11 @@ def test_narration_readme_scopes_credentials_to_the_provider():
     )
 
 
+@pytest.mark.parametrize("max_tokens", [None, 512])
 @pytest.mark.parametrize("stop_reason", ["end_turn", "refusal"])
 @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "anthropic/claude-sonnet-5-5"])
 def test_narration_litellm_provider_translation_offline(
-    monkeypatch, call_narration, narration_derivation, stop_reason, model
+    monkeypatch, call_narration, narration_derivation, stop_reason, model, max_tokens
 ):
     """Exercise the pinned wrapper through HTTPX's local mocked transport."""
     import json
@@ -427,7 +428,7 @@ def test_narration_litellm_provider_translation_offline(
         request = json.loads(http_request.content)
         requests.append(request)
         assert request["model"] == "claude-sonnet-5-5"
-        assert request["max_tokens"] == 4096
+        assert request["max_tokens"] == (4096 if max_tokens is None else max_tokens)
         assert request["output_config"] == {"effort": "low"}
         assert [message["role"] for message in request["messages"]] == ["user"]
         assert not {
@@ -484,10 +485,10 @@ def test_narration_litellm_provider_translation_offline(
     monkeypatch.setattr(litellm, "acompletion", acompletion)
     if stop_reason == "refusal":
         with pytest.raises(ValueError, match="refused"):
-            call_narration(narration_derivation, model=model)
+            call_narration(narration_derivation, model=model, max_tokens=max_tokens)
     else:
         assert (
-            call_narration(narration_derivation, model=model)
+            call_narration(narration_derivation, model=model, max_tokens=max_tokens)
             == "First sentence. Second sentence."
         )
     assert len(requests) == 1
