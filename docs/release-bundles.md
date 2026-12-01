@@ -189,19 +189,15 @@ It does not rebuild microdata artifacts.
 Certification runs in this repository:
 `src/policyengine/data/bundle/manifest.json` carries the certified
 `data_releases.{country}` entry derived directly from the country's published
-data release manifest. The entrypoint is:
-
-```bash
-python scripts/bundle.py certify-data --country us \
-  --manifest-uri "hf://dataset/policyengine/populace-us@<tag>/releases/<tag>/release_manifest.json"
-```
-
-US Microcosm certification uses the Microcosm release manifest directly:
+data release manifest. For US Microcosm certification, pin the commit that
+published each build. Choose listed, non-withdrawn builds for the national
+and ACS-local releases in the
+[public release index](https://huggingface.co/datasets/policyengine/populace-us/resolve/main/releases.json).
 
 ```bash
 python scripts/bundle.py certify-data --country us --data-producer microcosm \
-  --manifest-uri "hf://dataset/policyengine/populace-us@<tag>/releases/<tag>/release_manifest.json" \
-  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<local-area-tag>/releases/<local-area-tag>/release_manifest.json" \
+  --manifest-uri "hf://dataset/policyengine/populace-us@<national-commit>/releases/microcosm-us-2024-national/<national-build>/release_manifest.json" \
+  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<local-commit>/releases/microcosm-us-2024-local/<local-build>/release_manifest.json" \
   --model-version "<policyengine-us-version>"
 ```
 

@@ -143,16 +143,21 @@ local-authority regions use its local-area release. **Enhanced FRS 2024–25**
 (`enhanced_frs_2024_25`, policyengine-uk-data 1.58.1) and **Microcosm UK 2023**
 remain available as named, non-default bundle datasets.
 
-PolicyEngine.py obtains the repository type, immutable revision, and SHA-256
-from the installed release bundle. An existing file in the configured data
-directory is reused only after hash verification. For either US selector
-pair, `populace_us_2024` and `microcosm_us_2024` or
-`populace_us_2024_acs_local` and `microcosm_us_2024_acs_local`, the two names
-select the same artifact when the bundle lists just one of them. If the
-bundle records both spellings, each exact key selects its own artifact.
-The returned dictionary keys use the artifact filename stem and year.
+PolicyEngine.py verifies cached source artefacts against the installed bundle's
+SHA-256. It checks derived US year files against the year-file format, the
+input-renames register and any required legacy SPM declarations. When the
+bundle contains distinct artefacts with the same filename stem, PolicyEngine.py
+uses the source SHA-256 to keep their year files separate.
 
-List datasets already known to the country:
+For either US selector pair, `populace_us_2024` and `microcosm_us_2024` or
+`populace_us_2024_acs_local` and `microcosm_us_2024_acs_local`, the two names
+select the same artefact when the bundle lists just one of them. If the bundle
+records both spellings, each exact key selects its own artefact.
+`create_datasets`, `load_datasets` and `ensure_datasets` return dictionaries keyed
+by artefact filename stem and year. Request distinct artefacts with the same
+stem separately so their result keys stay unique.
+
+Load the default dataset's previously created year files with `load_datasets`.
 
 ```python
 pe.us.load_datasets()  # or pe.uk.load_datasets()
@@ -160,8 +165,8 @@ pe.us.load_datasets()  # or pe.uk.load_datasets()
 
 ### US local-area dataset
 
-Alongside the certified national default, the bundle registers a US dataset for
-finer geographic work: `microcosm_us_2024_acs_local`. It is a
+For finer geographic work, select the bundled US local-area dataset with
+`populace_us_2024_acs_local`. It is a
 Microcosm US 2024 build of roughly **1.6 million households** on an **ACS 2024
 multispine**, with each household **PUMA-assigned** to a 119th-Congress
 congressional district, county, and state, and calibrated to **state
@@ -176,13 +181,13 @@ Two-line load:
 ```python
 import policyengine as pe
 
-sim = pe.us.managed_microsimulation(dataset="microcosm_us_2024_acs_local")
+sim = pe.us.managed_microsimulation(dataset="populace_us_2024_acs_local")
 ```
 
-Or materialize it as a `PolicyEngineUSDataset` for `Simulation`:
+Use `ensure_datasets` to materialise it as a `PolicyEngineUSDataset` for `Simulation`.
 
 ```python
-datasets = pe.us.ensure_datasets(datasets=["microcosm_us_2024_acs_local"], years=[2024])
+datasets = pe.us.ensure_datasets(datasets=["populace_us_2024_acs_local"], years=[2024])
 dataset = datasets["populace_us_2024_acs_local_2024"]
 ```
 

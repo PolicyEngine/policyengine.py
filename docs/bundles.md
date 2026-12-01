@@ -203,18 +203,18 @@ To certify a new data release from a data-producer manifest, run:
 python scripts/bundle.py certify-data \
   --country uk \
   --data-producer populace \
-  --manifest-uri hf://dataset/policyengine/populace-uk-private@<release>/releases/<release>/release_manifest.json
+  --manifest-uri "hf://dataset/policyengine/populace-uk-private@<release>/releases/<release>/release_manifest.json"
 ```
 
-For US Microcosm releases, certify the Microcosm release manifest directly:
+For US Microcosm releases, use the commit that published each build.
+Choose listed, non-withdrawn builds from the
+[public release index](https://huggingface.co/datasets/policyengine/populace-us/resolve/main/releases.json).
 
 ```bash
-python scripts/bundle.py certify-data \
-  --country us \
-  --data-producer microcosm \
-  --manifest-uri hf://dataset/policyengine/populace-us@<release>/releases/<release>/release_manifest.json \
-  --regional-manifest-uri hf://dataset/policyengine/populace-us@<local-area-release>/releases/<local-area-release>/release_manifest.json \
-  --model-version <policyengine-us-version>
+python scripts/bundle.py certify-data --country us --data-producer microcosm \
+  --manifest-uri "hf://dataset/policyengine/populace-us@<national-commit>/releases/microcosm-us-2024-national/<national-build>/release_manifest.json" \
+  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<local-commit>/releases/microcosm-us-2024-local/<local-build>/release_manifest.json" \
+  --model-version "<policyengine-us-version>"
 ```
 
 US state and congressional-district regions scope one certified ACS-local
