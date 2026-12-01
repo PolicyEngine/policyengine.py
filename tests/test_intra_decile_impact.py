@@ -169,6 +169,48 @@ def test_intra_decile_overall_uses_included_population_weights():
     assert overall.lose_more_than_5pct == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize(
+    ("decile_variable", "excluded_income"),
+    [(None, np.nan), ("household_income_decile", 0)],
+)
+def test_intra_decile_ignores_unrepresentable_weights_on_excluded_rows(
+    decile_variable, excluded_income
+):
+    simulation = _make_sim(
+        {
+            "household_net_income": [excluded_income, 10, 20],
+            "household_weight": [np.finfo(float).max, 1, 1],
+            "household_count_people": [2, 1, 1],
+            "household_income_decile": [-1, 5, 10],
+        }
+    )
+    result = compute_intra_decile_impacts(
+        baseline_simulation=simulation,
+        reform_simulation=simulation,
+        decile_variable=decile_variable,
+        entity="household",
+    )
+    assert {row.decile for row in result.outputs if row.no_change == 1} == {0, 5, 10}
+
+
+def test_intra_decile_rejects_unrepresentable_included_effective_weight():
+    simulation = _make_sim(
+        {
+            "household_net_income": [10],
+            "household_weight": [np.finfo(float).max],
+            "household_count_people": [2],
+        }
+    )
+    with pytest.raises(
+        ValueError, match="Included effective weights must contain only finite values"
+    ):
+        compute_intra_decile_impacts(
+            baseline_simulation=simulation,
+            reform_simulation=simulation,
+            entity="household",
+        )
+
+
 def test_intra_decile_category_boundaries_are_inclusive_on_the_upper_bound():
     baseline = _make_sim(
         {

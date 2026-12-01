@@ -141,6 +141,20 @@ def test_large_equal_weights_fill_every_decile():
         assert _groups(rows, 10).tolist() == np.repeat(range(1, 11), 2).tolist()
 
 
+def test_household_grouping_can_rank_products_above_float_maximum():
+    frame = pd.DataFrame(
+        {
+            "household_weight": [np.finfo(float).max] * 2,
+            "household_count_people": [2, 2],
+        }
+    )
+    with np.errstate(over="raise"):
+        groups = calculate_decile_groups(
+            frame, [0, 1], decile_variable=None, entity="household", quantiles=10
+        )
+    assert groups.tolist() == [5, 10]
+
+
 @pytest.mark.parametrize("quantiles", (5, 10, 20, 100))
 @given(exponent=st.integers(-20, 20))
 def test_cumulative_weight_just_above_a_boundary(quantiles, exponent):
@@ -205,7 +219,6 @@ def test_entity_effective_weights_determine_groups(quantiles, entity, rows, data
     [
         ([0], [1], "positive total"),
         ([1], [0], "positive total"),
-        ([np.finfo(float).max], [2], "must contain only finite values"),
         (None, [1], "household_weight"),
         ([1], None, "household_count_people"),
     ],

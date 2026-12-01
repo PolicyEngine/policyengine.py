@@ -41,19 +41,7 @@ def _get_analysis_weight(
     return analysis_weight
 
 
-def _get_decile_weights(
-    baseline_data: Any,
-    *,
-    entity: str,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return entity survey weights and effective population weights."""
-    analysis_weight = _get_analysis_weight(
-        baseline_data,
-        entity=entity,
-    )
-    if entity != "household":
-        return analysis_weight, analysis_weight.copy()
-
+def _get_household_sizes(baseline_data: Any) -> np.ndarray:
     multiplier_variable = "household_count_people"
     if multiplier_variable not in baseline_data.columns:
         raise ValueError(
@@ -69,11 +57,25 @@ def _get_decile_weights(
         people_count,
         name=multiplier_variable,
     )
+    return people_count
+
+
+def _get_decile_weights(
+    baseline_data: Any,
+    *,
+    entity: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return entity survey weights and effective population weights."""
+    analysis_weight = _get_analysis_weight(
+        baseline_data,
+        entity=entity,
+    )
+    if entity != "household":
+        return analysis_weight, analysis_weight.copy()
+
+    people_count = _get_household_sizes(baseline_data)
     with np.errstate(over="ignore"):
-        effective_weight = analysis_weight * people_count
-    if not np.all(np.isfinite(effective_weight)):
-        raise ValueError("Effective grouping weights must contain only finite values")
-    return analysis_weight, effective_weight
+        return analysis_weight, analysis_weight * people_count
 
 
 def _integer_weight_units(weights: np.ndarray) -> Iterator[int]:
@@ -153,25 +155,21 @@ def calculate_decile_groups(
 
     household_sizes = None
     if validated_effective_weight is None:
-        ranking_weight, effective_weight = _get_decile_weights(
-            baseline_data,
-            entity=entity,
-        )
+        ranking_weight = _get_analysis_weight(baseline_data, entity=entity)
         if entity == "household":
-            household_sizes = np.asarray(
-                baseline_data["household_count_people"], dtype=float
-            )
+            household_sizes = _get_household_sizes(baseline_data)
     else:
-        effective_weight = np.asarray(
-            validated_effective_weight,
-            dtype=float,
-        )
-        if len(effective_weight) != len(baseline_data):
+        ranking_weight = np.asarray(validated_effective_weight, dtype=float)
+        if len(ranking_weight) != len(baseline_data):
             raise ValueError(
                 "Effective grouping weights must align with baseline output data"
             )
-        ranking_weight = effective_weight
-    if not np.any(effective_weight > 0):
+        _validate_nonnegative_finite(ranking_weight, name="Effective grouping weights")
+
+    positive_weight = ranking_weight > 0
+    if household_sizes is not None:
+        positive_weight &= household_sizes > 0
+    if not np.any(positive_weight):
         raise ValueError("Effective grouping weights must have a positive total")
 
     ranking_array = np.asarray(ranking_values, dtype=float)
@@ -186,9 +184,8 @@ def calculate_decile_groups(
     if not np.any(finite):
         return groups
 
-    finite_weights = effective_weight[finite]
     finite_values = ranking_array[finite]
-    if np.any(finite_weights > 0):
+    if np.any(positive_weight[finite]):
         finite_groups = _weighted_quantile_groups(
             finite_values,
             ranking_weight[finite],
@@ -198,7 +195,7 @@ def calculate_decile_groups(
             else None,
         )
     else:
-        finite_groups = np.ones(len(finite_weights), dtype=int)
+        finite_groups = np.ones(len(finite_values), dtype=int)
     finite_groups[finite_values < 0] = -1
     groups.loc[finite] = finite_groups
     return groups
