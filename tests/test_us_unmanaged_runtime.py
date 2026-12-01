@@ -713,12 +713,15 @@ def test_local_factory_refuses_preloaded_spm_when_metadata_differs(tmp_path):
             constructor.assert_not_called()
         """
     )
+    env = os.environ.copy()
+    env.pop("POLICYENGINE_SKIP_COUNTRY_IMPORTS", None)
     result = subprocess.run(
         [sys.executable, "-c", script, str(path)],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
+        env=env,
     )
     assert result.returncode == 0, result.stderr
 
