@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import types
+from pathlib import Path
 
 import pytest
 
@@ -322,6 +323,16 @@ def test_narration_rejects_global_anthropic_sampling(
     assert litellm.AnthropicConfig.get_config() == config_before
 
 
+def test_narration_preserves_custom_model_defaults(
+    call_narration, narration_derivation, fake_narration_client
+):
+    model = "custom-provider/custom-model"
+    assert call_narration(narration_derivation, model=model) == "Narrative."
+    kwargs = fake_narration_client.kwargs.copy()
+    assert [message["role"] for message in kwargs.pop("messages")] == ["user"]
+    assert kwargs == {"model": model, "max_tokens": 500, "temperature": 0.0}
+
+
 def test_narration_preserves_custom_model_options(
     call_narration, narration_derivation, fake_narration_client
 ):
@@ -362,6 +373,24 @@ def test_narration_raises_when_response_has_no_text(
     fake_narration_client.response.choices[0].message.content = content
     with pytest.raises(ValueError, match="no text"):
         call_narration(narration_derivation)
+
+
+def test_narration_raises_when_response_has_no_choices(
+    call_narration, narration_derivation, fake_narration_client
+):
+    fake_narration_client.response.choices = []
+    with pytest.raises(ValueError, match="^The narration model returned no text[.]$"):
+        call_narration(narration_derivation)
+
+
+def test_narration_readme_scopes_credentials_to_the_provider():
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+    assert "The default route requires Anthropic credentials." in text
+    assert (
+        "When you select another model with `model=`, use that provider's credentials."
+        in text
+    )
 
 
 @pytest.mark.parametrize("stop_reason", ["end_turn", "refusal"])
