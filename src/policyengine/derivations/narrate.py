@@ -27,7 +27,7 @@ def _model_options(
             raise ValueError("Sonnet 5.5 narration does not support temperature.")
         if getattr(litellm, "drop_params", False):
             raise ValueError(
-                "LiteLLM would drop Sonnet 5.5's low-effort output_config. "
+                "LiteLLM can drop Sonnet 5.5's low-effort output_config. "
                 "Disable LITELLM_DROP_PARAMS and set litellm.drop_params=False "
                 "before requesting narration."
             )
@@ -126,10 +126,11 @@ def narrate(
     Imports LiteLLM lazily so that ``import policyengine.derivations`` has no
     LLM dependency. Install ``policyengine[narration]`` to enable this feature.
     Sonnet 5.5 uses low effort and a 4,096-token total budget by default.
-    Other models default to 500 tokens and a temperature of 0.0. You can
-    override the token budget for any model and set a temperature for other
-    models. For Sonnet 5.5, keep global LiteLLM AnthropicConfig sampling
-    settings unset and ``drop_params`` false.
+    You can override that budget. Keep global LiteLLM AnthropicConfig sampling
+    settings unset and ``drop_params`` false for Sonnet 5.5.
+    For other models, narration passes ``max_tokens=500`` and ``temperature=0.0``
+    to LiteLLM by default and passes explicit overrides when supplied. LiteLLM
+    and the selected model must support the supplied values.
     Returns the model's response text. Raises ``ValueError`` on refusal, an
     empty response, or incompatible Sonnet options.
     """
@@ -161,7 +162,13 @@ async def narrate_async(
     temperature: float | None = None,
     trace_max_depth: int = 8,
 ) -> str:
-    """Async variant of :func:`narrate` — same interface, awaitable result."""
+    """Asynchronously ask an LLM to narrate this derivation.
+
+    See :func:`narrate` for Sonnet 5.5 options and response handling.
+    For other models, narration passes ``max_tokens=500`` and ``temperature=0.0``
+    to LiteLLM by default and passes explicit overrides when supplied. LiteLLM
+    and the selected model must support the supplied values.
+    """
     import litellm  # noqa: PLC0415 — lazy import keeps the base module light
 
     prompt = _build_prompt(
