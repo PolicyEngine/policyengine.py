@@ -252,13 +252,16 @@ def write_simulation_run_record(
     ``created_at`` defaults to the simulation's creation time; pass an
     explicit ISO 8601 string to make record bytes reproducible.
     """
+    model = simulation.tax_benefit_model_version
     if bundle_tro is None:
-        if simulation.tax_benefit_model_version is None:
+        if model is None:
             raise ValueError(
                 "No bundle TRO available: pass bundle_tro= or attach a "
                 "tax_benefit_model_version with a bundled release manifest."
             )
-        bundle_tro = simulation.tax_benefit_model_version.trace_tro
+        bundle_tro = model.trace_tro
+    elif getattr(model, "country_code", None) == "us":
+        model.require_data_certification()
 
     # Build payloads (and surface refusals) before touching the filesystem.
     payloads = build_simulation_run_record_payloads(simulation)

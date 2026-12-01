@@ -196,6 +196,9 @@ class Simulation(BaseModel):
         cached_result = _cache.get(cache_key)
         if cached_result:
             self.tax_benefit_model_version._validate_cached_output()
+        if cached_result and self.tax_benefit_model_version._matches_cached_output(
+            self, cached_result
+        ):
             self.output_dataset = cached_result.output_dataset
             self.spm = cached_result.spm
             self.spm_receipt = (

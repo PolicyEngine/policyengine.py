@@ -1,4 +1,6 @@
 import datetime
+import hashlib
+import json
 from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Optional
@@ -20,7 +22,12 @@ from policyengine.tax_benefit_models.common.model_version import (
     output_dataset_filepath as _output_dataset_filepath,
 )
 
-from .datasets import PolicyEngineUSDataset, USYearData, _validate_entity_ids
+from .datasets import (
+    PolicyEngineUSDataset,
+    USYearData,
+    _require_self_contained_hdf5,
+    _validate_entity_ids,
+)
 from .legacy_inputs import (
     RENAMES_RECORD_KEY,
     apply_legacy_input_renames,
@@ -181,13 +188,49 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
     @property
     def release_bundle(self):
-        # A bundle receipt must never borrow the configured certificate when
-        # this runtime has not been checked against its bundled data.
-        self.require_data_certification()
-        return super().release_bundle
+        certification = self.require_data_certification()
+        bundle = super().release_bundle
+        bundle["model_version"] = certification.certified_for_model_version
+        return bundle
 
     def _validate_cached_output(self) -> None:
         self.require_data_certification()
+
+    def _output_cache_identity(self, simulation: "Simulation") -> dict:
+        """Bind an output to the runtime and the tables consumed by the model."""
+        dataset = simulation.dataset
+        if dataset.data is None:
+            dataset.load()
+        digest = hashlib.sha256()
+        digest.update(
+            json.dumps(
+                [dataset.year, dataset.metadata.get(LEGACY_SPM_RECORD_KEY)],
+                sort_keys=True,
+            ).encode()
+        )
+        for entity, table in dataset.data.entity_data.items():
+            frame = pd.DataFrame(table)
+            schema = [
+                (str(name), str(dtype))
+                for name, dtype in zip(frame.columns, frame.dtypes)
+            ]
+            digest.update(json.dumps([entity, len(frame), schema]).encode())
+            hashes = pd.util.hash_pandas_object(frame, index=False)
+            digest.update(hashes.to_numpy(dtype="<u8", copy=False).tobytes())
+
+        return {
+            "input_sha256": digest.hexdigest(),
+            "runtime_packages": _us_runtime_versions(),
+        }
+
+    def _matches_cached_output(
+        self, simulation: "Simulation", cached: "Simulation"
+    ) -> bool:
+        if cached.output_dataset is None:
+            return False
+        return cached.output_dataset.metadata.get(
+            "output_identity"
+        ) == self._output_cache_identity(simulation)
 
     def load(self, simulation):
         self._validate_cached_output()
@@ -212,6 +255,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         # autosave removal in datasets.py).
         if dataset.data is None:
             dataset.load()
+        output_identity = self._output_cache_identity(simulation)
 
         # Validate every entity before constructing either the reform or its
         # baseline, so no set_input can suppress a canonical SPM formula.
@@ -387,6 +431,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         )
 
         output_metadata = {
+            "output_identity": output_identity,
             "spm_config": dict(microsim.spm_config),
             RENAMES_RECORD_KEY: dict(sorted(legacy_input_renames.items())),
         }
@@ -586,18 +631,27 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         return apply_legacy_input_renames(microsim, {dataset.year: stored_tables})
 
 
-def _unmanaged_local_runtime_provenance(source):
-    """Bind local data and actual runtime; assert no bundle certification."""
+def _us_runtime_versions() -> dict[str, str]:
+    """Return package versions after checking them against the loaded runtime."""
+    import spm_calculator
+
     from policyengine.provenance.loaded import loaded_versions
-    from policyengine.utils.hashing import sha256_file
 
     names = ("policyengine", "policyengine-us", "policyengine-core", "spm-calculator")
     versions = {name: metadata.version(name) for name in names}
     loaded = loaded_versions()
-    if any(
+    if spm_calculator.__version__ != versions["spm-calculator"] or any(
         name in loaded and loaded[name] != version for name, version in versions.items()
     ):
         raise ValueError("Installed runtime changed after import")
+    return versions
+
+
+def _unmanaged_local_runtime_provenance(source):
+    """Record the local file hash and the versions of the loaded packages."""
+    from policyengine.utils.hashing import sha256_file
+
+    versions = _us_runtime_versions()
     provenance = build_runtime_dataset_provenance(source.source_uri, source.path, None)
     provenance.update(
         data_selection="explicit_local_unmanaged",
@@ -620,6 +674,7 @@ def _native_local_dataset(source, native_input_period):
 
     if Path(source.path).suffix != ".h5":
         raise ValueError("native_input_period requires a .h5 TIME_PERIOD_ARRAYS file")
+    _require_self_contained_hdf5(source.path)
     try:
         descriptor = CoreDataset.from_file(source.path)
     except IndexError as error:
@@ -705,6 +760,10 @@ def managed_microsimulation(
             raise ValueError(
                 "native_input_period requires an explicit local unmanaged file"
             )
+        if Path(dataset).suffix != ".h5":
+            raise ValueError(
+                "native_input_period requires a .h5 TIME_PERIOD_ARRAYS file"
+            )
         if scoping_strategy is not None or "dataset_end_year" in kwargs:
             raise ValueError(
                 "native_input_period cannot project or scope its input data"
@@ -713,6 +772,10 @@ def managed_microsimulation(
             if option in kwargs and kwargs[option] != native_input_period:
                 raise ValueError(f"{option} must match native_input_period")
             kwargs[option] = native_input_period
+        if Path(dataset).suffix != ".h5":
+            raise ValueError(
+                "native_input_period requires a .h5 TIME_PERIOD_ARRAYS file"
+            )
 
     selection = resolve_spm_selection(spm)
     source = materialize_dataset(
@@ -754,6 +817,8 @@ def managed_microsimulation(
             )
         constructor_dataset = _native_local_dataset(source, native_input_period)
         local_provenance["native_input_period"] = native_input_period
+    if explicit_local and native_input_period is None:
+        _require_self_contained_hdf5(source.path)
     microsim = Microsimulation(dataset=constructor_dataset, spm=selection, **kwargs)
     scoping_record = None
     if scoping_strategy is not None:

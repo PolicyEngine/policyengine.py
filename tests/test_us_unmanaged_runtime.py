@@ -142,14 +142,15 @@ def test_local_source_requires_opt_in_and_avoids_unused_bundle(monkeypatch, tmp_
     [
         "create_datasets",
         "load_datasets",
-        "load_long_term_datasets",
         "load_managed_long_term_datasets",
         "ensure_datasets",
     ],
 )
 def test_year_helpers_certify_before_cached_data(monkeypatch, name):
     monkeypatch.setattr(
-        us_datasets, "_require_us_data_certification", refuse_certification
+        us_model.PolicyEngineUSLatest,
+        "require_data_certification",
+        refuse_certification,
     )
     with pytest.raises(ValueError, match="incompatible bundled data"):
         getattr(us_datasets, name)(years=[2017])
@@ -286,7 +287,12 @@ def test_local_factory_records_actual_runtime_without_certificate(
 
 
 def test_local_factory_refuses_directory_before_construction(monkeypatch, tmp_path):
-    local_factory_fixture(monkeypatch, tmp_path)
+    import policyengine_us
+
+    def unexpected_constructor(**kwargs):
+        pytest.fail("An explicit directory reached the country constructor")
+
+    monkeypatch.setattr(policyengine_us, "Microsimulation", unexpected_constructor)
     with pytest.raises(ValueError, match="Explicit local US dataset must be a file"):
         us_model.managed_microsimulation(dataset=str(tmp_path), allow_unmanaged=True)
 
@@ -580,3 +586,346 @@ def test_native_descriptor_preserves_unrelated_core_io_failure(monkeypatch):
     with pytest.raises(OSError) as caught:
         us_model._native_local_dataset(SimpleNamespace(path="inert-fixture.h5"), "2017")
     assert caught.value is original
+
+
+@pytest.fixture
+def uncertified_us_runtime(monkeypatch):
+    from policyengine.core import tax_benefit_model_version as core_model
+    from policyengine.provenance import manifest
+
+    version = metadata.version
+
+    def offline(country):
+        raise DataReleaseManifestUnavailableError("test offline manifest")
+
+    monkeypatch.setattr(manifest, "get_data_release_manifest", offline)
+    monkeypatch.setattr(core_model, "get_data_release_manifest", offline)
+    monkeypatch.setattr(
+        metadata,
+        "version",
+        lambda name: "2.3.0" if name == "policyengine-us" else version(name),
+    )
+    monkeypatch.setattr(loaded, "loaded_versions", lambda: {"policyengine-us": "2.3.0"})
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "_get_runtime_data_build_metadata",
+        lambda self: {},
+    )
+
+
+def test_static_managed_selection_leaves_certification_to_materialization(
+    uncertified_us_runtime, tmp_path
+):
+    from policyengine.provenance.manifest import resolve_managed_dataset_reference
+
+    assert "Runtime compatibility is checked when managed data is materialised" in (
+        resolve_managed_dataset_reference.__doc__
+    )
+    assert (
+        resolve_managed_dataset_reference("us")
+        == get_release_manifest("us").default_dataset_uri
+    )
+    with pytest.raises(ValueError, match="Cannot certify the bundled US data"):
+        materialization.materialize_dataset("us", data_dir=tmp_path)
+
+
+def test_supplied_run_record_tro_requires_current_us_certification(
+    monkeypatch, tmp_path
+):
+    import json
+    from pathlib import Path
+
+    from tests.test_us_legacy_inputs_integration import _saved_run
+
+    simulation = _saved_run(tmp_path, "uncertified-run-record")
+    simulation.dataset.save()
+    bundled_tro = json.loads(
+        (
+            Path(us_model.__file__).resolve().parents[2]
+            / "data/bundle/us.trace.tro.jsonld"
+        ).read_text()
+    )
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "require_data_certification",
+        refuse_certification,
+    )
+    output = tmp_path / "must-not-be-created"
+    with pytest.raises(ValueError, match="incompatible bundled data"):
+        simulation.write_run_record(output, bundle_tro=bundled_tro)
+    assert not output.exists()
+
+
+def test_runtime_receipt_and_trace_name_the_certified_us_version(
+    monkeypatch, uncertified_us_runtime
+):
+    manifest = get_release_manifest("us")
+    certificate = manifest.certification.model_copy(
+        update={"certified_for_model_version": "2.3.0"}
+    )
+    monkeypatch.setattr(
+        common, "certify_data_release_compatibility", lambda *a, **kw: certificate
+    )
+    model = us_model.PolicyEngineUSLatest.model_construct(
+        release_manifest=manifest,
+        model_package=manifest.model_package,
+        data_certification=None,
+    )
+
+    performance = model.trace_tro["@graph"][0]["trov:hasPerformance"]
+    assert performance["pe:certifiedForModelVersion"] == "2.3.0"
+    assert performance["rdfs:comment"].endswith("for policyengine-us 2.3.0.")
+    assert model.release_bundle["model_version"] == "2.3.0"
+    assert manifest.model_package.version != certificate.certified_for_model_version
+
+
+def test_local_factory_refuses_preloaded_spm_when_metadata_differs(tmp_path):
+    path = tmp_path / "local.h5"
+    path.touch()
+    script = textwrap.dedent(
+        """
+        import sys
+        from importlib import metadata
+
+        import spm_calculator
+
+        def offline(event, args):
+            if event in {"socket.connect", "socket.getaddrinfo", "socket.gethostbyname"}:
+                raise OSError("network blocked")
+
+        sys.addaudithook(offline)
+        version = metadata.version
+        different_version = spm_calculator.__version__ + ".post1"
+        metadata.version = lambda name: (
+            different_version if name == "spm-calculator" else version(name)
+        )
+
+        import policyengine as pe
+        from unittest.mock import patch
+
+        with patch("policyengine_us.Microsimulation") as constructor:
+            try:
+                pe.us.managed_microsimulation(dataset=sys.argv[1], allow_unmanaged=True)
+            except ValueError as error:
+                assert "Installed runtime changed after import" in str(error)
+            else:
+                raise AssertionError("Local provenance accepted preloaded SPM drift")
+            constructor.assert_not_called()
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("native_input_period", [None, "2017"])
+def test_local_factory_refuses_external_hdf5_inputs(
+    monkeypatch, tmp_path, native_input_period
+):
+    external = tmp_path / "external.h5"
+    with h5py.File(external, "w") as file:
+        file.create_dataset("vector", data=[20])
+    path = tmp_path / "native.h5"
+    with h5py.File(path, "w") as file:
+        file.create_dataset("person_id/2017", data=[1])
+        for entity in us_model.US_GROUP_ENTITIES:
+            file.create_dataset(f"{entity}_id/2017", data=[1])
+            file.create_dataset(f"person_{entity}_id/2017", data=[1])
+        file["age/2017"] = h5py.ExternalLink(str(external), "/vector")
+
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "require_data_certification",
+        refuse_certification,
+    )
+    for value in (20, 21):
+        with h5py.File(external, "r+") as file:
+            file["vector"][0] = value
+        with pytest.raises(
+            ValueError, match="Native local HDF5 must be self-contained"
+        ):
+            us_model.managed_microsimulation(
+                dataset=str(path),
+                allow_unmanaged=True,
+                native_input_period=native_input_period,
+            )
+
+
+def test_native_factory_refuses_suffix_before_hashing(monkeypatch, tmp_path):
+    from policyengine.utils import hashing
+
+    path = tmp_path / "local.bin"
+    path.write_bytes(b"test source plumbing only")
+
+    def hash_read(path):
+        raise PermissionError("Attempted to hash a non-HDF5 file")
+
+    monkeypatch.setattr(hashing, "sha256_file", hash_read)
+    with pytest.raises(ValueError, match=r"requires a \.h5 TIME_PERIOD_ARRAYS file"):
+        us_model.managed_microsimulation(
+            dataset=str(path), allow_unmanaged=True, native_input_period="2017"
+        )
+
+
+@pytest.mark.parametrize(
+    "operation", ["create_datasets", "ensure_datasets", "long_term"]
+)
+def test_explicit_local_year_operations_bypass_unused_bundle(
+    uncertified_us_runtime, tmp_path, operation
+):
+    from tests.test_us_legacy_inputs_integration import (
+        YEAR,
+        _in_memory_dataset,
+        _write_entity_tables,
+    )
+
+    if operation == "long_term":
+        dataset = _in_memory_dataset(tmp_path)
+        dataset.save()
+        (loaded,) = us_datasets.load_long_term_datasets(
+            years=[YEAR],
+            data_folder=str(tmp_path),
+            dataset_template="input.h5",
+            require_metadata=False,
+        ).values()
+    else:
+        path = _write_entity_tables(tmp_path / "native.h5")
+        (loaded,) = getattr(us_datasets, operation)(
+            datasets=[path],
+            years=[YEAR],
+            data_folder=str(tmp_path / "years"),
+            allow_unmanaged=True,
+        ).values()
+        if operation == "ensure_datasets":
+            (loaded,) = us_datasets.ensure_datasets(
+                datasets=[path],
+                years=[YEAR],
+                data_folder=str(tmp_path / "years"),
+                allow_unmanaged=True,
+            ).values()
+    assert loaded.data.person["age"].tolist() == [30, 0, 2]
+
+
+def test_managed_year_replaces_a_same_stem_explicit_local_year(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    import pandas as pd
+
+    from policyengine.provenance.dataset_materialization import (
+        DatasetSource,
+        MaterializedDataset,
+    )
+    from policyengine.utils.hashing import sha256_file
+    from tests.test_us_legacy_inputs_integration import YEAR, _write_entity_tables
+
+    manifest = get_release_manifest("us")
+    name = manifest.default_dataset
+    local = _write_entity_tables(tmp_path / f"{name}.h5")
+    managed = Path(_write_entity_tables(tmp_path / "managed.h5"))
+    with pd.HDFStore(managed, "a") as store:
+        person = store["person"]
+        person["age"] += 1
+        store.put("person", person, format="table", data_columns=True)
+
+    year_dir = str(tmp_path / "years")
+    (local_year,) = us_datasets.create_datasets(
+        datasets=[local], years=[YEAR], data_folder=year_dir, allow_unmanaged=True
+    ).values()
+    assert local_year.data.person["age"].tolist() == [30, 0, 2]
+
+    uri = manifest.default_dataset_uri
+    digest = sha256_file(managed)
+    source = MaterializedDataset(
+        data_package_name=manifest.data_package.name,
+        repo_type=manifest.data_package.repo_type,
+        revision="synthetic",
+        source_uri=uri,
+        sha256=digest,
+        path=managed,
+    )
+    calls = []
+
+    def materialize(country, selection, **kwargs):
+        calls.append(selection)
+        return DatasetSource(source_uri=uri, path=str(managed), bundle_dataset=source)
+
+    monkeypatch.setattr(us_datasets, "materialize_dataset", materialize)
+    monkeypatch.setattr(us_datasets, "_managed_source_sha256", lambda selection: digest)
+    for _ in range(2):
+        (year,) = us_datasets.ensure_datasets(
+            years=[YEAR], data_folder=year_dir
+        ).values()
+        assert year.filepath == local_year.filepath
+        assert year.data.person["age"].tolist() == [31, 1, 3]
+    assert len(calls) == 1
+
+
+def test_saved_us_output_refuses_a_different_runtime(monkeypatch, tmp_path):
+    from policyengine.core import Simulation
+    from policyengine.core.tax_benefit_model_version import StaleOutputError
+    from tests.test_us_legacy_inputs_integration import _saved_run
+
+    original = _saved_run(tmp_path, "different-runtime")
+    certificate = get_release_manifest("us").certification.model_copy(
+        update={"certified_for_model_version": "2.3.0"}
+    )
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "require_data_certification",
+        lambda self: certificate,
+    )
+    version = metadata.version
+    monkeypatch.setattr(
+        metadata,
+        "version",
+        lambda name: "2.3.0" if name == "policyengine-us" else version(name),
+    )
+    monkeypatch.setattr(loaded, "loaded_versions", lambda: {"policyengine-us": "2.3.0"})
+    retry = Simulation(
+        id=original.id,
+        dataset=original.dataset,
+        tax_benefit_model_version=us_model.us_latest,
+    )
+    assert original.storage_id == retry.storage_id
+    with pytest.raises(StaleOutputError, match="input or runtime identity"):
+        retry.load()
+    assert retry.output_dataset is None
+
+
+def test_memory_cache_misses_same_id_and_spm_with_different_input(tmp_path):
+    from policyengine.core import Simulation
+    from policyengine.core.simulation import _cache
+    from tests.test_us_legacy_inputs_integration import _frames, _in_memory_dataset
+
+    def new_request(dataset):
+        return Simulation(
+            id="same-id-and-spm",
+            dataset=dataset,
+            tax_benefit_model_version=us_model.us_latest,
+            extra_variables={"person": ["age"]},
+        )
+
+    _cache.clear()
+    try:
+        initial = new_request(_in_memory_dataset(tmp_path))
+        initial.ensure()
+        equivalent = new_request(_in_memory_dataset(tmp_path))
+        equivalent.ensure()
+        assert equivalent.output_dataset is initial.output_dataset
+
+        frames = _frames()
+        frames["person"]["age"] += 1
+        data = _in_memory_dataset(tmp_path, frames)
+        data.id = initial.dataset.id
+        changed = new_request(data)
+        assert changed.storage_id == initial.storage_id
+        changed.ensure()
+        assert changed.output_dataset is not initial.output_dataset
+        assert changed.output_dataset.data.person["age"].tolist() == [31, 1, 3]
+    finally:
+        _cache.clear()

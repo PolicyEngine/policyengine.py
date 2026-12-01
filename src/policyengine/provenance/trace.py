@@ -514,13 +514,18 @@ def _build_bundle_performance(
     started_at: Optional[str],
     ended_at: Optional[str],
 ) -> dict[str, Any]:
+    certified_model_version = (
+        certification.certified_for_model_version
+        if certification is not None
+        else country_manifest.model_package.version
+    )
     performance: dict[str, Any] = {
         "@id": "trp/1",
         "@type": "trov:TransparentResearchPerformance",
         "rdfs:comment": (
             f"Certification of build {certified_data_build_id} for "
             f"{country_manifest.model_package.name} "
-            f"{country_manifest.model_package.version}."
+            f"{certified_model_version}."
         ),
         "trov:wasConductedBy": {"@id": "trs"},
         "trov:accessedArrangement": {"@id": "arrangement/1"},

@@ -434,17 +434,28 @@ records `unverified_explicit_local_unmanaged`, and `certified_by` records `None`
 The `managed_by` field names the wrapper that constructed the simulation.
 A bare `import policyengine` defers both country namespaces until they are
 accessed. Accessing the UK namespace still certifies data during initialisation.
-The US wrapper certifies at first managed use, including bundled and named data,
-year-file caches, managed simulation runs, cached outputs, bundle receipts and
-TRACE exports. Constructing an explicit local US simulation bypasses that
-certification.
+US managed materialisation, managed year-file helpers and the US model’s run,
+output-load, cache-reuse, bundle-receipt and TRACE entry points check runtime
+compatibility on each call. Run-record export checks the attached US runtime
+whether it builds the bundle TRO or receives one from the caller. Direct URI
+selection applies the bundle’s selection rules. The compatibility check runs
+during managed materialisation.
+
+`create_datasets()` and `ensure_datasets()` also accept an explicit local source
+with `allow_unmanaged=True`. The standalone `load_long_term_datasets()` reads
+local files and checks their metadata. `load_managed_long_term_datasets()`
+checks bundled-data certification. Year files record the source and runtime
+that produced them. Saved US simulation outputs record the input tables and
+runtime. Reuse requires matching identities, and `ensure_datasets()` or
+`Simulation.ensure()` regenerates older files that lack a matching identity.
 
 For a local `.h5` TIME_PERIOD_ARRAYS file, pass `native_input_period="2017"` to
 set the Core Dataset descriptor's annual clock and both default input and
 calculation periods before the first country constructor. The wrapper preserves
 stored period keys, including monthly inputs and earlier lookbacks. This option
 requires `allow_unmanaged=True`, an existing nonempty file with the `.h5` suffix
-and a four-digit year string. It rejects scoping, `dataset_end_year` and
+and a four-digit year string. Explicit local HDF5 inputs must be self-contained.
+The native clock option rejects scoping, `dataset_end_year` and
 conflicting default input or calculation periods. The caller still selects the
 tax-benefit system and structural start date.
 
