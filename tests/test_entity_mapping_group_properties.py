@@ -16,6 +16,7 @@ without a country model under ``pytest --noconftest``.
 import decimal
 import math
 from collections import Counter, namedtuple
+from datetime import timedelta
 from decimal import Decimal
 from itertools import permutations
 
@@ -184,7 +185,7 @@ def _expected_divide(case: Case, column, source, target) -> dict:
 @settings(max_examples=200, deadline=None)
 @given(entity_data(nested=False))
 def test_divide_keeps_each_total(case):
-    """A source's shares add up to its amount, so column totals match.
+    """Column totals agree within tolerance when every member has a target link.
 
     A group with no members has nobody to pass its amount to, so it adds
     nothing.
@@ -201,7 +202,7 @@ def test_divide_keeps_each_total(case):
 @settings(max_examples=200, deadline=None)
 @given(entity_data(nested=False))
 def test_divide_keeps_each_weighted_total(case):
-    """The result carries the target weights, so weighted totals match too.
+    """Weighted totals agree within tolerance for these shared weights.
 
     People and groups in a household share its weight, so each share keeps
     its source's weight.
@@ -258,7 +259,11 @@ def test_divide_counts_members_whatever_their_weights(case, rng):
 @settings(max_examples=200, deadline=None)
 @given(entity_data(nested=False))
 def test_divide_matches_the_route_through_persons(case):
-    """Group-to-group divide equals group->person divide, then person->group sum."""
+    """With the same valid links, both routes agree in exact arithmetic.
+
+    Rounding per person can change the result. These floats agree within
+    the test's tolerance.
+    """
     for source, target in permutations(GROUPS, 2):
         per_person = _mapped(case.data, source, "person", "divide", ["value"])
         through_persons = pd.Series(
@@ -577,6 +582,61 @@ def test_divide_preserves_numpy_timedeltas_in_object_columns(unit, ticks):
     assert [share.astype(np.int64) for share in shares] == [2 * ticks // 3, ticks // 3]
 
 
+def test_divide_fills_an_unmatched_target_in_a_numpy_timedelta_object_column():
+    amount = np.timedelta64(9, "2s")
+    data = _one_tax_unit([1, 1, 2], {"value": amount}, as_object=True)
+    data["household"].loc[2] = {"household_id": 3, "household_weight": 1.0}
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    first, second, unmatched = mapped["value"].tolist()
+    assert mapped["household_id"].tolist() == [1, 2, 3]
+    assert mapped["value"].dtype == object
+    assert isinstance(first, np.timedelta64) and first.dtype == amount.dtype
+    assert isinstance(second, np.timedelta64) and second.dtype == amount.dtype
+    assert [first.astype(np.int64), second.astype(np.int64)] == [6, 3]
+    assert type(unmatched) is int and unmatched == 0
+
+
+@pytest.mark.parametrize(
+    "amount, households, shares",
+    [
+        (
+            timedelta(days=600_000_000),
+            [1, 1, 2],
+            [timedelta(days=400_000_000), timedelta(days=200_000_000)],
+        ),
+        (
+            timedelta(microseconds=-1),
+            [1, 1, 2],
+            [timedelta(microseconds=-1), timedelta()],
+        ),
+        (timedelta(microseconds=1), [1, 2], [timedelta()] * 2),
+        (timedelta(microseconds=3), [1, 2], [timedelta(microseconds=2)] * 2),
+        (timedelta(microseconds=-3), [1, 2], [timedelta(microseconds=-2)] * 2),
+    ],
+    ids=["large", "negative", "half-to-zero", "half-to-even", "negative-half-to-even"],
+)
+def test_divide_rounds_python_timedelta_shares_to_even(amount, households, shares):
+    data = _one_tax_unit(households, {"value": amount}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == shares
+
+
+def test_divide_rounds_timedeltas_per_target_pair():
+    data = _one_tax_unit([1, 1, 2], {"value": pd.Timedelta(2, "ns")})
+    direct = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    per_person = _mapped(data, "tax_unit", "person", "divide", ["value"])
+    assert per_person["value"].tolist() == [pd.Timedelta(0)] * 3
+    through_people = _mapped(
+        {**data, "person": MicroDataFrame(per_person, weights="person_weight")},
+        "person",
+        "household",
+        "sum",
+        ["value"],
+    )
+    assert direct["value"].tolist() == [pd.Timedelta(1, "ns"), pd.Timedelta(0)]
+    assert through_people["value"].tolist() == [pd.Timedelta(0)] * 2
+
+
 def test_divide_rounds_a_timedelta_share_once_and_fills_empty_targets():
     data = _one_tax_unit([1, 1, 2], {"value": pd.Timedelta(-2, "ns")})
     data["household"].loc[2] = {"household_id": 3, "household_weight": 1.0}
@@ -591,8 +651,8 @@ def test_divide_rounds_a_timedelta_share_once_and_fills_empty_targets():
 def test_divide_rounds_a_split_decimal_once():
     """Two of three members in household 1 give it Decimal 200.00 / 3.
 
-    Multiplying before dividing rounds each Decimal share once, so the
-    shares add back to 100.00.
+    The quotient rounds in the active context. These particular shares
+    add back to 100.00.
     """
     mapped = _mapped(
         _one_tax_unit([1, 1, 2], {"value": Decimal("100.00")}),
@@ -659,6 +719,14 @@ def test_divide_keeps_floats_in_object_columns_finite():
     assert mapped["value"].tolist() == pytest.approx([largest / 3 * 2, largest / 3])
 
 
+def test_divide_preserves_a_representable_float16_share_in_an_object_column():
+    data = _one_tax_unit([1] + [2] * 69_999, {"value": np.float16(1)}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    shares = mapped["value"].tolist()
+    assert all(isinstance(share, np.float16) for share in shares)
+    assert shares == [np.float16(1 / 70_000), np.float16(69_999 / 70_000)]
+
+
 def test_divide_gives_integer_columns_float_shares_either_way():
     """An integer column maps to float whether or not any unit splits."""
     whole = _mapped(
@@ -720,7 +788,9 @@ def test_divide_gives_nothing_from_a_source_with_no_id():
     st.lists(st.integers(1, 3), min_size=1, max_size=6),
 )
 def test_divide_splits_any_finite_float_into_finite_shares(amount, households):
-    """Any finite float splits into finite shares that add back to it.
+    """Finite float64 inputs produce finite pair shares.
+
+    Rounding and underflow can change their sum.
 
     Tax unit 7's members link to households drawn from 1 to 3. A household
     holding every member gets the amount exactly, from the largest floats to
@@ -743,6 +813,12 @@ def test_divide_splits_any_finite_float_into_finite_shares(amount, households):
     )
 
 
+def test_divide_can_underflow_when_splitting_the_smallest_float64():
+    data = _one_tax_unit([1, 2], {"value": math.ulp(0.0)})
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [0.0, 0.0]
+
+
 @settings(max_examples=50, deadline=None)
 @given(entity_data(nested=False))
 def test_divide_with_categorical_links_matches_plain_links(case):
@@ -756,8 +832,13 @@ def test_divide_with_categorical_links_matches_plain_links(case):
         "person": MicroDataFrame(person, weights="person_weight"),
     }
     for source, target in permutations(GROUPS, 2):
-        assert _mapped(
-            categorical, source, target, "divide"
-        ).to_numpy() == pytest.approx(
-            _mapped(case.data, source, target, "divide").to_numpy(), abs=ABS
-        ), (source, target)
+        categorical_result = _mapped(categorical, source, target, "divide")
+        plain_result = _mapped(case.data, source, target, "divide")
+        target_id = f"{target}_id"
+        assert (
+            categorical_result[target_id].tolist() == plain_result[target_id].tolist()
+        )
+        for column in (f"{target}_weight", *COLUMNS):
+            assert categorical_result[column].to_numpy() == pytest.approx(
+                plain_result[column].to_numpy(), abs=ABS
+            ), (source, target, column)

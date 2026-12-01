@@ -1,10 +1,12 @@
+from datetime import timedelta
 from decimal import MAX_EMAX, Decimal, localcontext
+from fractions import Fraction
 from typing import Optional
 from uuid import uuid4
 
 import numpy as np
 import pandas as pd
-from microdf import MicroDataFrame
+from microdf import MicroDataFrame, MicroSeries
 from pydantic import BaseModel, ConfigDict, Field
 
 from .tax_benefit_model import TaxBenefitModel
@@ -38,19 +40,20 @@ class YearData(BaseModel):
         columns: list[str] = None,
         values: list = None,
         how: str = "sum",
-    ) -> MicroDataFrame:
+    ) -> MicroDataFrame | MicroSeries:
         """Map data from source entity to target entity using join keys.
 
         Args:
             source_entity (str): The source entity name.
             target_entity (str): The target entity name.
             columns (list[str], optional): List of column names to map. If None, maps all columns.
-            values (list, optional): List of values to use instead of column data.
+            values (list, optional): Values to map in source-row order.
             how (str): Aggregation method (default 'sum'). See the module-level
                 map_to_entity for the methods each direction accepts.
 
         Returns:
-            MicroDataFrame: The mapped data at the target entity level.
+            A weighted MicroSeries when passing values, or a MicroDataFrame
+            when mapping columns.
 
         Raises:
             ValueError: If source or target entity is invalid.
@@ -131,8 +134,13 @@ def _split_timedelta_share(
 
 def _split_scalar_share(value, pair_count: int, source_count: int):
     """Scale an object or timedelta value by the target's member fraction."""
-    if isinstance(value, (float, np.floating)):
-        return value / (source_count / pair_count)
+    if isinstance(value, np.floating):
+        # Widen narrow NumPy floats so the divisor stays in range.
+        wide_float = np.result_type(value.dtype, np.float64).type
+        divisor = wide_float(source_count) / wide_float(pair_count)
+        return type(value)(wide_float(value) / divisor)
+    if isinstance(value, float):
+        return type(value)(value / (source_count / pair_count))
     if isinstance(value, Decimal):
         return _split_decimal_share(value, pair_count, source_count)
     if isinstance(value, pd.Timedelta):
@@ -141,6 +149,11 @@ def _split_scalar_share(value, pair_count: int, source_count: int):
         )
     if isinstance(value, np.timedelta64):
         return _split_timedelta_share(value, pair_count, source_count)
+    if isinstance(value, timedelta):
+        # Scale in integer microseconds and round the exact share to even at ties.
+        microseconds = value // timedelta(microseconds=1)
+        share = round(Fraction(microseconds * pair_count, source_count))
+        return timedelta(microseconds=share)
     if isinstance(value, np.integer) and value.dtype.kind in "iu":
         value = int(value)
     return value * pair_count / source_count
@@ -154,14 +167,14 @@ def map_to_entity(
     columns: Optional[list[str]] = None,
     values: Optional[np.ndarray] = None,
     how: str = "sum",
-) -> MicroDataFrame:
+) -> MicroDataFrame | MicroSeries:
     """Map data from source entity to target entity using join keys.
 
     This is a generic entity mapping utility that handles:
     - Same entity mapping (returns as is)
     - Person to group entity mapping (aggregates values)
     - Group to person entity mapping (expands values)
-    - Group to group entity mapping (aggregates through person entity)
+    - Group to group entity mapping (links groups through their members)
 
     Args:
         entity_data: Dictionary mapping entity names to their MicroDataFrame data
@@ -169,7 +182,7 @@ def map_to_entity(
         target_entity: The target entity name
         person_entity: The name of the person entity (default "person")
         columns: List of column names to map. If None, maps all columns
-        values: List of values to use instead of column data. If provided, creates a single unnamed column
+        values: Values to map in source-row order
         how: Aggregation method (default 'sum')
             - For person → group: 'sum' (aggregate), 'first' (take first value)
             - For group → person: 'project' (broadcast; the default 'sum' maps to
@@ -181,15 +194,22 @@ def map_to_entity(
             Group → group 'divide' passes through a whole source value when a
             target holds all its members, subject to output dtype conversion.
             Integer and boolean columns return floats. A target holding some
-            members gets their fraction of the source value. Decimal shares
-            round under the caller's context. Timedelta shares truncate toward
-            zero at the column's resolution. Rounding can affect the sum of
-            shares, and a target's total can overflow when adding several
-            sources. Members with no target link keep their shares out of
-            every target. Null source ids and links contribute nothing.
+            members gets their fraction of the source value. Split Decimal
+            shares round under the caller's context. Split pandas and NumPy
+            timedelta shares truncate toward zero in the column's unit or,
+            for object columns, in the scalar's unit. Python timedelta
+            shares round to the nearest microsecond, with ties to even.
+
+            With the same valid links, the direct and person-level routes
+            agree in exact arithmetic. Rounding per person can change the
+            result. Floating-point shares can round or underflow, and target
+            totals can round or overflow. Members with no target link keep
+            their shares out of every target. Null source IDs and links
+            contribute nothing.
 
     Returns:
-        MicroDataFrame: The mapped data at the target entity level
+        A weighted MicroSeries when passing values, or a MicroDataFrame
+        when mapping columns.
 
     Raises:
         ValueError: If source or target entity is invalid or unsupported aggregation method
@@ -208,7 +228,7 @@ def map_to_entity(
     # Get source data (convert to plain DataFrame to avoid weighted operations during mapping)
     source_df = pd.DataFrame(entity_data[source_entity])
 
-    # Track if we should return a MicroSeries (values is a numpy array, not a list)
+    # Return a MicroSeries when the caller supplies values.
     return_series = values is not None
 
     # Handle values parameter - create a temporary column with the provided values
@@ -453,9 +473,8 @@ def map_to_entity(
                     counts["__pair_count"].to_numpy(), index=linked.index
                 )
 
-                # A target holding every member of a source gets its value
-                # unchanged, with no arithmetic to round or overflow. Other
-                # rows get pair_count / source_count of the value.
+                # Copy whole shares before any output dtype conversion.
+                # Compute each split share once per source and target pair.
                 split = pair_n != source_n
                 shares = linked[[target_link_key]].copy()
                 for col in agg_cols:
@@ -475,11 +494,9 @@ def map_to_entity(
                         ]
                         share = pd.Series(array, index=values.index, dtype=values.dtype)
                     else:
-                        # The divisor is at least 1, so no share overflows,
-                        # and it is exact when the pair count divides the
-                        # source count or is a power of 2. The output dtype is
-                        # that of values over the divisor (float for integer
-                        # and boolean columns), whether or not any row splits.
+                        # The divisor is at least 1. Floating-point shares can
+                        # round or underflow. Derive the division dtype even
+                        # for whole shares so integers and booleans yield floats.
                         divisor = source_n[split] / pair_n[split]
                         share = values.astype(
                             (values.iloc[:0] / divisor.iloc[:0]).dtype
