@@ -2,7 +2,7 @@
 title: "Simulated instruments"
 ---
 
-A simulated eligibility instrument runs one fixed population under the modeled rules for each state. `pe.us.flat_file_microsimulation` keeps the people fixed and changes their assigned state. The results also reflect the model's geographic defaults, including its choice of county for a moved household.
+A simulated eligibility instrument runs one fixed population under the modelled rules for each state. `pe.us.flat_file_microsimulation` keeps the people fixed and changes their assigned state. The results also reflect the model's geographic defaults, including its choice of county for a moved household.
 
 ## The recipe
 
@@ -40,7 +40,7 @@ The file holds one row per person. Name a column after a PolicyEngine variable, 
 | --- | --- | --- |
 | `household_id`, `tax_unit_id`, `spm_unit_id`, `family_id`, `marital_unit_id` | Yes | Put each on every person's row, numbered across the whole file. |
 | `age` | Yes | The helper refuses a file without it, which would otherwise run everyone as 40. |
-| `state_fips` | Unless you pass `state` | Supply a value for the requested year and for any earlier year with age inputs. Later years can carry the most recent value forward. |
+| `state_fips` | Unless you pass `state` | Supply a value that covers the requested year and each year with age inputs. The model carries the most recent value forward. |
 | `person_id` | No | The helper numbers the rows if you leave it out. |
 | `household_weight` | No | Every household weighs 1 without it. |
 | `employment_income` and other inputs | As your measure needs | Give each in its variable's period: `employment_income` holds annual dollars. Inputs you omit take their defaults, usually zero. |
@@ -62,11 +62,11 @@ prepared = pe.us.prepare_flat_file(people, year=2024, state="MS")
 `prepare_flat_file` refuses a file that:
 
 - lacks a required column
-- has a blank ID, a repeated `person_id` or conflicting group membership columns
+- has a blank ID, a numeric ID that is not a whole number, a repeated `person_id` or conflicting group membership columns
 - numbers groups within each household
 - gives one group's rows different values for a group-level variable such as `household_weight`
 
-With `state` left out, it also refuses a county, tract, block, congressional district or state label that contradicts `state_fips` in any year the file holds. With `state` set, those columns leave instead, so they cannot contradict it.
+With `state` left out, it also refuses a county, tract, block, congressional district or state label that contradicts the state in any year the file holds, including years with only inputs such as earnings. For years before the first `state_fips` input, it checks against the model's California default.
 
 It logs two things as warnings, which Python prints by default: columns that name no variable, which the run ignores, and county codes that name no county, which fall back to the first county in the state.
 
@@ -78,21 +78,21 @@ Each person-level result follows the rows of your file. Group-level results come
 people["state_tax"] = sim.calculate("state_income_tax", 2024, map_to="person").values
 ```
 
-`map_to="person"` repeats a group's value on each member's row, so a sum across rows counts it once per member. `sim.calculate("household_id", 2024)` holds the IDs from your file when they are integers within the signed 32-bit range. The helper numbers other IDs by their first appearance and logs a warning for integers outside that range.
+`map_to="person"` repeats a group's value on each member's row, so a sum across rows counts it once per member. `sim.calculate("household_id", 2024)` holds the IDs from your file when the ID column contains whole numbers within the signed 32-bit range, including whole numbers stored as floats or in an object column. The helper numbers columns with text IDs or out-of-range integers by first appearance. It warns when an all-numeric ID column exceeds the model's range.
 
 ## What a state change clears
 
-Passing `state` sets `state_fips` in every year your file holds. It removes geography columns such as county, ZIP code, congressional district and tract and clears stored geographic flags such as `is_rural`. Supply source inputs for the outcome you want to measure. A stored outcome such as eligibility or tax can override its formula.
+Passing `state` sets `state_fips` in every year your file holds. It clears county, ZIP code, congressional district, tract and other local geography for every household, including those already in the assigned state. It also clears stored geographic flags such as `is_rural`. Supply source inputs for the outcome you want to measure. A stored outcome such as eligibility or tax can override its formula.
 
-With no county, the model applies county-keyed rules using the first county in the state alphabetically, such as Aitkin County in Minnesota. SPM thresholds use county in the default selection, so select `{"geography_kind": "national"}` as the recipe does. The selection applies to every state, which keeps thresholds identical across the loop. To keep real counties, leave `state` out and run each household where the file records it.
+With no county, the model applies county-keyed rules using the first county in the state alphabetically, such as Aitkin County in Minnesota. The bundle defaults to county-based SPM thresholds. The recipe passes `{"geography_kind": "national"}` so every state uses the same national SPM thresholds for the same household inputs. To keep real counties, leave `state` out and run each household where the file records it.
 
 With or without `state`, the helper removes stored copies of what the model derives from the state, such as `state_group`, so the model's formulas run.
 
 ## What to watch for
 
-- **Years after your file.** A run carries your file's last value forward, and uprates the inputs that have an uprating rule. $20,000 of 2024 earnings reads as $20,987 in 2025, and a weight of 1,000 reads as 1,009.
+- **Years after your file.** The model can carry your latest input values forward and uprates inputs with an uprating rule. In this bundle, $20,000 of 2024 earnings reads as $20,987 in 2025, and a 2024 household weight of 1,000 reads as 1,009 in 2025, rounded to the nearest dollar and whole weight.
 - **Years before your inputs.** The helper prepares the file for the supplied `year`. Calculate outcomes for years the file describes. When a simulation reads a year before the relevant inputs, values can fall back to model defaults, including California and age 40.
-- **Medicaid dollars.** `medicaid` spreads each state's total spending across the weighted enrollees the file puts in that state, so a small file gets very large amounts per person. Measure eligibility with `is_medicaid_eligible`. The same applies to `healthcare_benefit_value`.
-- **Deciles.** Income deciles rank households within your file, not within the US.
+- **Medicaid dollars.** `medicaid` allocates each state's total spending across the people in your file who enrol, using their sample weights and Medicaid cost indices. A small sample can therefore produce very large amounts per person. `healthcare_benefit_value` includes those Medicaid amounts. Use `is_medicaid_eligible` to measure eligibility.
+- **Deciles.** Income deciles rank households within your file.
 - **Minors on their own.** The SPM calculation needs someone aged 18 or over in each SPM unit, or someone aged 15 to 17 with `is_household_head`, `is_household_spouse` or `is_spm_independent_minor_role` set. Those columns hold for all time, so `sim.to_input_dataframe()`, which writes a simulation's inputs back out as a flat file, names them `variable__ETERNITY`. Keep that suffix when you filter an export to one year.
 - **Changing state after the build.** `sim.set_input("state_fips", ...)` leaves stored geography in place. Pass `state` so that the helper clears it first.
