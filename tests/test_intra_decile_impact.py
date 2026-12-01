@@ -1120,6 +1120,30 @@ def test_decile_impact_weighted_grouping_default():
     assert abs(di.absolute_change - 1000.0) < 1e-6
 
 
+@pytest.mark.parametrize("survey_weight", [1.0, 0.3])
+def test_decile_impact_household_boundary_is_invariant_to_weight_scale(survey_weight):
+    simulation = _make_sim(
+        {
+            "household_net_income": [10.0, 20.0],
+            "household_weight": [survey_weight, survey_weight],
+            "household_count_people": [2, 3],
+        },
+        variables=[_make_variable_mock("household_net_income", "household")],
+    )
+
+    impact = DecileImpact.model_construct(
+        baseline_simulation=simulation,
+        reform_simulation=simulation,
+        entity="household",
+        decile=4,
+        quantiles=10,
+    )
+    impact.run()
+
+    assert impact.baseline_mean == pytest.approx(10.0)
+    assert impact.count_no_change == pytest.approx(survey_weight)
+
+
 def test_decile_impact_defaults_to_household_net_income():
     """DecileImpact measures household net income unless configured otherwise."""
     impact = DecileImpact.model_construct(
