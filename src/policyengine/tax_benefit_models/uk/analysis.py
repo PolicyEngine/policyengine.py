@@ -6,7 +6,7 @@ holds the population-level reform-analysis helpers.
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, computed_field
 
 from policyengine.core import OutputCollection, Simulation
 from policyengine.outputs import (
@@ -20,10 +20,15 @@ from policyengine.outputs import (
     configure_labor_supply_response_variables,
     validate_program_statistics_config,
 )
+from policyengine.outputs.change_aggregate import (
+    ChangeAggregate,
+    ChangeAggregateType,
+)
 from policyengine.outputs.decile_impact import (
     DecileImpact,
     calculate_decile_impacts,
 )
+from policyengine.outputs.extra_variables import add_extra_variables
 from policyengine.outputs.inequality import (
     Inequality,
     calculate_uk_inequality,
@@ -60,6 +65,110 @@ UK_PROGRAMS: dict[str, dict] = {
     "child_tax_credit": {"is_tax": False},
     "state_pension": {"is_tax": False},
 }
+
+# The UK model's government accounts, which the budgetary impact totals:
+# ``gov_tax`` (every tax the government raises in respect of a household,
+# employer National Insurance included) and ``gov_spending`` (every benefit
+# and other programme it pays for). Their difference is ``gov_balance``.
+BUDGETARY_IMPACT_VARIABLES: tuple[str, str] = ("gov_tax", "gov_spending")
+
+# Neither account is in the default UK output, so both are materialized
+# before the reform simulations run.
+_BUDGETARY_IMPACT_EXTRA_VARIABLES: dict[str, list[str]] = {
+    "household": list(BUDGETARY_IMPACT_VARIABLES),
+}
+
+
+class BudgetaryImpact(BaseModel):
+    """A UK reform's budgetary impact: the change in the government's balance.
+
+    Sign convention: ``total`` is positive when the government is better off
+    (more tax revenue or less spending) and negative when the reform costs it
+    money. ``tax_revenue`` and ``spending`` are the reform-minus-baseline
+    changes in the government's tax revenue and spending, so more spending is
+    a positive ``spending``. See :func:`calculate_budgetary_impact`.
+    """
+
+    tax_revenue: float = Field(
+        ...,
+        description=(
+            "Change in government tax revenue (gov_tax), GBP, employer "
+            "National Insurance included."
+        ),
+    )
+    spending: float = Field(
+        ...,
+        description=(
+            "Change in government spending (gov_spending), GBP; positive "
+            "means more spending."
+        ),
+    )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def total(self) -> float:
+        """Budgetary impact, GBP: tax revenue change minus spending change."""
+        return self.tax_revenue - self.spending
+
+
+def _sum_change(
+    baseline_simulation: Simulation,
+    reform_simulation: Simulation,
+    variable: str,
+) -> float:
+    """Reform minus baseline total for a variable."""
+    agg = ChangeAggregate(
+        baseline_simulation=baseline_simulation,
+        reform_simulation=reform_simulation,
+        variable=variable,
+        aggregate_type=ChangeAggregateType.SUM,
+    )
+    agg.run()
+    return float(agg.result)
+
+
+def configure_budgetary_impact_variables(
+    baseline_simulation: Simulation,
+    reform_simulation: Simulation,
+) -> None:
+    """Materialize ``gov_tax`` and ``gov_spending`` in the reform outputs.
+
+    Neither is in the default UK output, so both are added as extra output
+    variables before the simulations run. Call this before
+    :meth:`Simulation.ensure` so they are present when
+    :func:`calculate_budgetary_impact` reads them.
+    """
+    add_extra_variables(baseline_simulation, _BUDGETARY_IMPACT_EXTRA_VARIABLES)
+    add_extra_variables(reform_simulation, _BUDGETARY_IMPACT_EXTRA_VARIABLES)
+
+
+def calculate_budgetary_impact(
+    baseline_simulation: Simulation,
+    reform_simulation: Simulation,
+) -> BudgetaryImpact:
+    """Return a UK reform's budgetary impact from the government's accounts.
+
+    ``tax_revenue`` is the reform-minus-baseline weighted total of
+    ``gov_tax`` and ``spending`` that of ``gov_spending``; ``total`` is their
+    difference, the change in ``gov_balance``.
+
+    The totals are the government's, not the household totals
+    ``household_tax`` and ``household_benefits``: ``household_tax`` leaves out
+    employer National Insurance, which employers pay. Under policyengine-uk's
+    default incidence an employer NI change moves employees' pay, so a total
+    of household taxes would count the income tax and NI on that pay change
+    but not the employer NI receipts behind it.
+
+    ``gov_tax`` and ``gov_spending`` are not in the default UK output: call
+    :func:`configure_budgetary_impact_variables` before the simulations run.
+    :func:`economic_impact_analysis` calls neither, because it also runs on
+    stored outputs that hold neither column.
+    """
+    tax_variable, spending_variable = BUDGETARY_IMPACT_VARIABLES
+    return BudgetaryImpact(
+        tax_revenue=_sum_change(baseline_simulation, reform_simulation, tax_variable),
+        spending=_sum_change(baseline_simulation, reform_simulation, spending_variable),
+    )
 
 
 class PolicyReformAnalysis(BaseModel):
