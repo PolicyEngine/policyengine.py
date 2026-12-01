@@ -129,9 +129,7 @@ def test_publish_smoke_tests_the_wheel_before_upload():
     source = (REPO_ROOT / ".github/workflows/push.yaml").read_text()
     publish = yaml.safe_load(source)["jobs"]["Publish"]
     assert publish["environment"] == "pypi"
-    assert (
-        "The pypi environment allows main and release/uk-autumn-budget-2026." in source
-    )
+    assert "The pypi GitHub environment controls deployment authorisation" in source
 
     steps = publish["steps"]
     names = [step["name"] for step in steps]
@@ -139,6 +137,8 @@ def test_publish_smoke_tests_the_wheel_before_upload():
     assert names.index("Build package") < smoke
     assert smoke < names.index("Publish a Python distribution to PyPI")
 
+    assert "if" not in steps[smoke]
+    assert not steps[smoke].get("continue-on-error", False)
     command = steps[smoke]["run"]
     assert "python -m venv" in command
     assert 'venv/bin/python" -m pip install dist/*.whl' in command

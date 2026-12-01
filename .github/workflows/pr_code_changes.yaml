@@ -1,5 +1,6 @@
-# Report PR code checks on every pull request. Run the code jobs when the
-# changes include files outside the documentation or when dispatched manually.
+# Report PR code checks on opened, synchronised, reopened and edited pull
+# requests and on manual dispatch. Skip code jobs when a pull request's
+# changed paths match the documentation exclusions.
 #
 # Runners. These jobs, the docs build, and Lint and Test on pushes to main
 # run on ubuntu-latest unless a repository variable names another runner
@@ -77,11 +78,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Install towncrier
         run: pip install towncrier
       - name: Check for changelog fragment
-        run: .github/check-changelog.sh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: .github/check-changelog.sh "${BASE_SHA:-origin/main}"
   Lint:
     needs: Changes
     if: needs.Changes.outputs.code == 'true'
@@ -265,12 +270,14 @@ jobs:
           VERIFY_BUNDLE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           jq -e --arg verify_bundle "$VERIFY_BUNDLE" '
-            .Changes as $changes |
+            (keys == ["BundleVerification", "Changes", "Lint", "Mypy",
+                      "Python-Compat", "Test", "check-changelog"]) and
+            (.Changes as $changes |
             $changes.result == "success" and
             ($changes.outputs.code == "true" or $changes.outputs.code == "false") and
             all(del(.Changes) | to_entries[];
               .value.result ==
                 (if $changes.outputs.code == "false" or
                     (.key == "BundleVerification" and $verify_bundle == "false")
-                 then "skipped" else "success" end))
+                 then "skipped" else "success" end)))
           ' <<< "$RESULTS"

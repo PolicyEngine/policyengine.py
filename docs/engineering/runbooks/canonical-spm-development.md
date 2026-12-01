@@ -101,8 +101,8 @@ Run such a script from the wrapper worktree with the isolated interpreter and
 then call `pe.us.managed_microsimulation(dataset=LOCAL_H5,
 allow_unmanaged=True, spm={...})`. That local-data call records
 `compatibility_basis="unverified_explicit_local_unmanaged"` and
-`certified_by=None`; it does not attach the development certificate to the local
-file. Only that worker is authorized for the heavy population process.
+`certified_by=None`. The test plugin supplies a separate unverified fixture
+receipt. Only that worker is authorised for the heavy population process.
 
 Bundle-only tests avoid the country bootstrap entirely:
 

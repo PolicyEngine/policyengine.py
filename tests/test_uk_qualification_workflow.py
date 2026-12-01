@@ -791,3 +791,25 @@ def test_refresh_leaves_a_candidate_whose_branch_runs_are_shared(
             else "#1 (the candidate's own, after a base change)"
         ) in output
     assert [call[3] for call in calls if call[:3] == ["gh", "run", "rerun"]] == ["32"]
+
+
+def test_manual_qualification_documents_dormant_schedule_recovery():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / ".github/workflows/certify-uk-release.yaml").read_text()
+    workflow = yaml.safe_load(source)
+    assert set(workflow.get("on", workflow.get(True))) == {"workflow_dispatch"}
+    assert workflow["jobs"]["catch-up"]["if"] == "github.event_name == 'schedule'"
+    assert "Intentionally dormant while workflow_dispatch is the only trigger" in source
+    assert (
+        sum(
+            '"gh", "workflow", "run", "certify-uk-release.yaml"' in step.get("run", "")
+            for step in workflow["jobs"]["catch-up"]["steps"]
+        )
+        == 2
+    )
+    assert any(
+        "gh workflow run pr_code_changes.yaml" in step.get("run", "")
+        for step in workflow["jobs"]["prepare"]["steps"]
+    )
+    runbook = (root / "docs/engineering/runbooks/uk-qualification.md").read_text()
+    assert "Scheduled recovery and requalification are disabled." in runbook
