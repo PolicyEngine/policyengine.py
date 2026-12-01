@@ -101,6 +101,12 @@ class TestPreparedColumns:
             survey()["household_id"].tolist()
         )
 
+    def test_object_columns_keep_whole_number_ids(self):
+        ids = pd.Series([1, 1, 0.0, 0.0, 0.0, 0.0, -7], dtype=object)
+        people = in_state(survey()).assign(household_id=ids)
+        prepared = prepare_flat_file(people, year=YEAR)
+        assert prepared[f"household_id__{YEAR}"].tolist() == ids.tolist()
+
     @pytest.mark.parametrize("offset", [2**40, -(2**63), float(2**64)])
     def test_an_id_too_large_to_store_takes_its_place_in_the_file(self, caplog, offset):
         people = in_state(survey()).assign(
@@ -152,6 +158,15 @@ class TestPreparedColumns:
         assert "foo__bar__2024" in caplog.text
         assert not any("foo" in column for column in prepared)
 
+    def test_unknown_columns_can_share_a_variable_and_period(self, caplog):
+        people = in_state(survey()).assign(
+            survey_stratum=3, **{f"survey_stratum__{YEAR}": 4}
+        )
+        prepared = prepare_flat_file(people, year=YEAR)
+        assert "ignores 2 column(s)" in caplog.text
+        assert f"survey_stratum, survey_stratum__{YEAR}" in caplog.text
+        assert not any(column.startswith("survey_stratum") for column in prepared)
+
     @pytest.mark.parametrize(
         "value, text",
         [
@@ -190,6 +205,13 @@ class TestRefusals:
     def test_a_blank_text_id(self):
         people = in_state(survey()).assign(household_id=" ")
         with pytest.raises(ValueError, match="household_id.*blanks"):
+            prepare_flat_file(people, year=YEAR)
+
+    @pytest.mark.parametrize("dtype", [float, object])
+    def test_fractional_ids_name_their_column(self, dtype):
+        ids = pd.Series([1, 1, 2.5, 2.5, 2.5, 2.5, 3], dtype=dtype)
+        people = in_state(survey()).assign(household_id=ids)
+        with pytest.raises(ValueError, match=f"household_id__{YEAR}.*whole numbers"):
             prepare_flat_file(people, year=YEAR)
 
     def test_a_person_on_two_rows(self):
@@ -300,6 +322,35 @@ class TestRefusals:
             **{f"county__{YEAR + 1}": "LOS_ANGELES_COUNTY_CA"}
         )
         with pytest.raises(ValueError, match="county outside"):
+            prepare_flat_file(people, year=YEAR)
+
+    @pytest.mark.parametrize(
+        "input_column",
+        ["employment_income__2025", "snap__2025-01", "employment_income__year:2024:2"],
+    )
+    def test_a_county_name_outside_its_state_in_a_year_with_only_other_inputs(
+        self, input_column
+    ):
+        people = in_state(survey()).assign(
+            county="LOS_ANGELES_COUNTY_CA",
+            **{
+                input_column: 100,
+                "state_fips__2026": MISSISSIPPI,
+                "county__2026": "ADAMS_COUNTY_MS",
+            },
+        )
+        with pytest.raises(
+            ValueError, match="county outside their state_fips for 2025"
+        ):
+            prepare_flat_file(people, year=YEAR)
+
+    def test_a_county_name_outside_the_default_state_in_an_earlier_income_year(self):
+        people = in_state(survey(), MISSISSIPPI).assign(
+            county="ADAMS_COUNTY_MS", employment_income__2023=100
+        )
+        with pytest.raises(
+            ValueError, match="county outside their state_fips for 2023"
+        ):
             prepare_flat_file(people, year=YEAR)
 
     def test_a_future_county_string_does_not_override_the_current_year(self):
@@ -503,6 +554,34 @@ def test_one_person_groups_keep_their_own_values_in_any_order():
         900,
         100,
     ]
+
+
+def test_results_map_to_interleaved_people_in_input_order():
+    people = (
+        survey()
+        .iloc[[2, 0, 6, 3, 1, 4, 5]]
+        .assign(
+            person_id=[90, 4, 16, 2, 43, 7, 6],
+            state_fips=lambda people: people["household_id"].map({1: 6, 2: 28, 3: 36}),
+        )
+    )
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, spm=NATIONAL_SPM)
+
+    assert (
+        sim.calculate("person_id", YEAR).values.tolist() == people["person_id"].tolist()
+    )
+    assert sim.calculate("state_code", YEAR, map_to="person").values.tolist() == [
+        "MS",
+        "CA",
+        "NY",
+        "MS",
+        "CA",
+        "MS",
+        "MS",
+    ]
+    assert sim.calculate("household_weight", YEAR, map_to="person").values.tolist() == (
+        people["household_weight"].tolist()
+    )
 
 
 def test_results_merge_back_on_the_files_own_ids():

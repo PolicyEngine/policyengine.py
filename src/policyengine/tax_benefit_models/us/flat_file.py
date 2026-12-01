@@ -13,6 +13,7 @@ groups on their own row.
 
 import hashlib
 import logging
+from numbers import Number
 from typing import Optional, Union
 
 import numpy as np
@@ -132,8 +133,6 @@ def _with_periods(people: pd.DataFrame, year: int, variables) -> pd.DataFrame:
         name, separator, suffix = str(column).partition("__")
         if not separator:
             suffix = str(year)
-        if name not in variables:
-            return f"{name}__{suffix}"
         try:
             period = periods.period(suffix)
         except ValueError as error:
@@ -161,10 +160,10 @@ def _with_periods(people: pd.DataFrame, year: int, variables) -> pd.DataFrame:
 def _without_unknown_columns(frame: pd.DataFrame, variables) -> pd.DataFrame:
     """Drop columns the model cannot read, and say so."""
     unknown = [
-        column for column in frame.columns if _variable_of(column) not in variables
+        column for column in frame.columns if _variable_of(str(column)) not in variables
     ]
     if unknown:
-        listed = ", ".join(unknown[:LISTED_COLUMNS])
+        listed = ", ".join(map(str, unknown[:LISTED_COLUMNS]))
         more = len(unknown) - LISTED_COLUMNS
         logging.warning(
             f"The run ignores {len(unknown)} column(s) that name no PolicyEngine "
@@ -174,25 +173,39 @@ def _without_unknown_columns(frame: pd.DataFrame, variables) -> pd.DataFrame:
 
 
 def _id_values(values: pd.Series, name: str) -> pd.Series:
-    """IDs as integers, the only form the model stores.
+    """Keep whole-number IDs that fit the model's signed 32-bit storage.
 
-    The model stores them in 32 bits, so anything else takes its place in the
-    file instead.
+    Number text labels and out-of-range integers in file order.
     """
     if values.isna().any():
         raise ValueError(f"{name} has blanks. Every row needs one.")
-    whole_numbers = pd.api.types.is_integer_dtype(values) or (
-        pd.api.types.is_float_dtype(values) and values.mod(1).eq(0).all()
-    )
-    if whole_numbers:
-        if values.between(STORED_ID_RANGE.min, STORED_ID_RANGE.max).all():
+
+    numeric_only = True
+    fits = True
+    invalid = f"{name} needs whole numbers for numeric IDs."
+    for value in values.unique():
+        if isinstance(value, str) and not value.strip():
+            raise ValueError(f"{name} has blanks. Every row needs one.")
+        if not isinstance(value, Number) or isinstance(value, bool):
+            numeric_only = False
+            continue
+        if isinstance(value, complex | np.complexfloating):
+            raise ValueError(invalid)
+        try:
+            integer = int(value)
+        except (ValueError, OverflowError) as error:
+            raise ValueError(invalid) from error
+        if integer != value:
+            raise ValueError(invalid)
+        fits &= STORED_ID_RANGE.min <= integer <= STORED_ID_RANGE.max
+
+    if numeric_only:
+        if fits:
             return values.astype("int64")
         logging.warning(
             f"{name} holds values too large to store, so the run numbers them in "
             "file order."
         )
-    elif values.astype("string").str.strip().eq("").any():
-        raise ValueError(f"{name} has blanks. Every row needs one.")
     return pd.Series(pd.factorize(values)[0], index=values.index)
 
 
@@ -236,7 +249,7 @@ def _with_person_level_ids(frame: pd.DataFrame, year: int) -> pd.DataFrame:
 
     person_columns = _id_columns(frame, "person_id", year)
     if person_columns:
-        persons = _id_values(frame[person_columns[0]], "person_id")
+        persons = _id_values(frame[person_columns[0]], person_columns[0])
         if persons.duplicated().any():
             raise ValueError("person_id repeats. A flat file holds one row per person.")
         for column in person_columns[1:]:
@@ -351,13 +364,18 @@ def _state_fips(state: Union[str, int]) -> int:
     raise ValueError(f"{state!r} is neither a state postal code nor a state FIPS code.")
 
 
-def _in_state(frame: pd.DataFrame, fips: int, year: int) -> pd.DataFrame:
-    """Move every household to one state, in every year the file holds."""
+def _input_years(frame: pd.DataFrame, year: int) -> set[int]:
+    """Collect the requested year and every year the dated inputs touch."""
     years = {year}
     for column in frame:
         period = periods.period(column.split("__", 1)[1])
         if period.unit != periods.ETERNITY:
             years.update(range(period.start.year, period.stop.year + 1))
+    return years
+
+
+def _in_state(frame: pd.DataFrame, fips: int, years: set[int]) -> pd.DataFrame:
+    """Move every household to one state, in every year the file holds."""
     frame = frame.drop(
         columns=[
             column
@@ -399,16 +417,12 @@ def _geography_read(frame: pd.DataFrame, name: str, year: int) -> Optional[pd.Se
     return _value_at(frame, name, year)
 
 
-def _require_coherent_geography(frame: pd.DataFrame, year: int) -> None:
+def _require_coherent_geography(
+    frame: pd.DataFrame, year: int, years: set[int], default_state: int
+) -> None:
     """Check a file that keeps its own states, since nothing moves them here."""
     required_years = {year, *map(_year_of, _columns_of(frame, "age"))}
-    dated_columns = [
-        column
-        for name in ("state_fips", *STATE_NAMING_GEOGRAPHY, *STATE_LABELS)
-        for column in _columns_of(frame, name)
-    ]
-    read_years = required_years.union(map(_year_of, dated_columns))
-    for read_year in sorted(read_years):
+    for read_year in sorted(years):
         state = _value_at(frame, "state_fips", read_year)
         if state is None:
             if read_year in required_years:
@@ -417,7 +431,7 @@ def _require_coherent_geography(frame: pd.DataFrame, year: int) -> None:
                     "would run as California. Add the column, or pass state= to run "
                     "them all in one state."
                 )
-            continue
+            state = pd.Series(default_state, index=frame.index)
         for name in STATE_NAMING_GEOGRAPHY:
             stored = _geography_read(frame, name, read_year)
             if stored is None:
@@ -430,12 +444,11 @@ def _require_coherent_geography(frame: pd.DataFrame, year: int) -> None:
                     "one state, which clears it."
                 )
 
-    for label in STATE_LABELS:
-        for column in _columns_of(frame, label):
-            state = _value_at(frame, "state_fips", _year_of(column))
+        for label in STATE_LABELS:
+            stored = frame.get(f"{label}__{read_year}")
             if (
-                state is not None
-                and frame[column].astype(str).ne(state.map(POSTAL_BY_FIPS)).any()
+                stored is not None
+                and stored.astype(str).ne(state.map(POSTAL_BY_FIPS)).any()
             ):
                 raise ValueError(
                     f"Some rows hold a {label} that disagrees with state_fips. "
@@ -480,10 +493,11 @@ def prepare_flat_file(
 
     if people.empty:
         raise ValueError("The file has no rows.")
-    frame = _with_periods(people, year, system.variables)
-    frame = _without_unknown_columns(frame, system.variables)
+    frame = _without_unknown_columns(people, system.variables)
+    frame = _with_periods(frame, year, system.variables)
+    years = _input_years(frame, year)
     if state is not None:
-        frame = _in_state(frame, _state_fips(state), year)
+        frame = _in_state(frame, _state_fips(state), years)
     frame = frame.drop(
         columns=[
             column
@@ -508,7 +522,9 @@ def prepare_flat_file(
             except (TypeError, ValueError) as error:
                 raise ValueError(f"Invalid state_fips in {column}: {error}") from error
         frame = _with_text_counties(frame)
-        _require_coherent_geography(frame, year)
+        _require_coherent_geography(
+            frame, year, years, system.variables["state_fips"].default_value
+        )
         _warn_about_unknown_counties(frame)
     _require_group_values_agree(frame, year, system.variables)
     return frame
