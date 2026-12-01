@@ -1,6 +1,8 @@
 """Inequality analysis output types."""
 
 from enum import Enum
+from itertools import chain
+from math import fsum
 from typing import Any, Optional, Union
 
 import numpy as np
@@ -17,6 +19,35 @@ class USInequalityPreset(str, Enum):
     CBO_COMPARABLE = "cbo_comparable"
 
 
+def _weighted_income_total(
+    values: np.ndarray, weights: np.ndarray
+) -> float | np.floating:
+    products = values * weights
+    total = products.sum()
+    if products.dtype != np.float64 or not np.isfinite(total):
+        return total
+
+    # Allow for one product rounding and up to one addition per row.
+    error_bound = np.finfo(np.float64).eps * products.size * np.abs(products).sum()
+    if not 0 < error_bound < np.inf or abs(total) > error_bound:
+        return total
+
+    # Split each mantissa into two parts of at most 26 significant bits.
+    # Sum the exact partial products to recover the total after cancellation.
+    mantissas, exponents = np.frexp(np.stack((values, weights)))
+    high = np.ldexp(np.rint(np.ldexp(mantissas, 26)), -26)
+    income_high, weight_high = high
+    income_low, weight_low = mantissas - high
+    product_exponents = exponents[0] + exponents[1]
+    return fsum(
+        chain.from_iterable(
+            np.ldexp(income_part * weight_part, product_exponents).tolist()
+            for income_part in (income_high, income_low)
+            for weight_part in (weight_high, weight_low)
+        )
+    )
+
+
 def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     """Calculate weighted Gini coefficient.
 
@@ -25,7 +56,10 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
         weights: Array of weights
 
     Returns:
-        Gini coefficient between 0 (perfect equality) and 1 (perfect inequality)
+        The weighted Gini coefficient. For nonnegative incomes and survey
+        weights with positive totals, the mathematical coefficient lies in
+        [0, 1]. Signed incomes can give a value outside that interval. Empty
+        inputs, zero total weight, and zero weighted income return 0.0.
     """
     # Handle edge cases
     if len(values) == 0 or weights.sum() == 0:
@@ -42,7 +76,7 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     )
     cumulative_weights = np.cumsum(sorted_weights)
     total_weight = cumulative_weights[-1]
-    total_weighted_value = np.sum(sorted_values * sorted_weights)
+    total_weighted_value = _weighted_income_total(sorted_values, sorted_weights)
 
     if total_weighted_value == 0:
         return 0.0

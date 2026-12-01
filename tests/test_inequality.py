@@ -16,6 +16,7 @@ from policyengine.outputs.inequality import (
     Inequality,
     USInequalityPreset,
     _gini,
+    calculate_uk_inequality,
     calculate_us_inequality,
 )
 from policyengine.tax_benefit_models.uk import (
@@ -41,6 +42,17 @@ def _make_household_simulation(household_df: pd.DataFrame) -> Simulation:
         output_dataset=output_dataset,
         tax_benefit_model_version=_FakeTaxBenefitModelVersion(),
     )
+
+
+def test_uk_inequality_gini_is_zero_when_weighted_incomes_cancel():
+    households = pd.DataFrame(
+        {
+            UK_INEQUALITY_INCOME_VARIABLE: [-11, 0, 0, 0, 0, 0, 4, 7],
+            "household_weight": [0.01] * 8,
+        }
+    )
+
+    assert calculate_uk_inequality(_make_household_simulation(households)).gini == 0.0
 
 
 def test_gini_perfect_equality():

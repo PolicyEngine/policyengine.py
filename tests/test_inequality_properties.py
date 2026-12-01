@@ -1,8 +1,11 @@
 """Properties of the survey-weighted Gini coefficient."""
 
+from fractions import Fraction
+from itertools import combinations
+
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from policyengine.outputs.inequality import _gini
@@ -100,3 +103,58 @@ def test_gini_with_multiple_weighted_income_gaps():
     weights = np.array([5.0, 3.0, 2.0])
 
     assert _gini(values, weights) == pytest.approx(169 / 230)
+
+
+@pytest.mark.parametrize("scale", [0.5, 1, 2, 3, 10])
+def test_gini_is_zero_at_each_scale_when_weighted_incomes_cancel(scale):
+    assert _gini(scale * np.array([-3, 1, 2]), np.full(3, 0.01)) == 0.0
+
+
+def test_gini_is_zero_after_splitting_a_weight_when_weighted_incomes_cancel():
+    assert _gini(np.array([-2, 1, 1]), np.full(3, 0.01)) == 0.0
+    assert _gini(np.array([-2, 1, 1, 1]), np.array([0.01, 0.005, 0.005, 0.01])) == 0.0
+
+
+def _exact_gini(values, weights):
+    rows = list(zip(map(Fraction, values.tolist()), map(Fraction, weights.tolist())))
+    total_weight = sum(weight for _, weight in rows)
+    total_income = sum(value * weight for value, weight in rows)
+    if total_weight == 0 or total_income == 0:
+        return Fraction(0)
+
+    pairwise_differences = sum(
+        left_weight * right_weight * abs(left - right)
+        for (left, left_weight), (right, right_weight) in combinations(rows, 2)
+    )
+    return pairwise_differences / (total_weight * total_income)
+
+
+@pytest.mark.parametrize("direction", [-np.inf, np.inf], ids=["negative", "positive"])
+def test_gini_preserves_a_small_nonzero_weighted_income(direction):
+    values = np.array([-3, 1, np.nextafter(2.0, direction)])
+    weights = np.full(3, 0.01)
+    expected = float(_exact_gini(values, weights))
+
+    assert _gini(values, weights) == pytest.approx(expected, rel=1e-12)
+
+
+@settings(deadline=None)
+@given(st.lists(st.tuples(st.integers(-10, 10), st.integers(0, 5)), max_size=10))
+def test_gini_matches_exact_pairwise_oracle(rows):
+    values, weights = np.array(rows, dtype=int).reshape(-1, 2).T
+    expected = float(_exact_gini(values, weights))
+    replicated_values = np.repeat(values, weights)
+    samples = [(values, weights), (replicated_values, np.ones_like(replicated_values))]
+    if rows:
+        middle = len(rows) // 2
+        half_weight = weights[middle] / 2
+        split_values = np.insert(values, middle, values[middle])
+        split_weights = np.insert(weights.astype(float), middle, half_weight)
+        split_weights[middle + 1] = half_weight
+        samples.append((split_values, split_weights))
+
+    for sample in samples:
+        if expected == 0:
+            assert _gini(*sample) == 0.0
+        else:
+            assert _gini(*sample) == pytest.approx(expected, rel=1e-12, abs=0)
