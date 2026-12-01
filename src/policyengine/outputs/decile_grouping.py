@@ -1,12 +1,11 @@
 """Shared weighted grouping for decile-based outputs."""
 
-from fractions import Fraction
-from math import nextafter
+from itertools import accumulate
+from operator import index
 from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
-from microdf import MicroSeries
 
 
 def _validate_nonnegative_finite(values: np.ndarray, *, name: str) -> None:
@@ -69,34 +68,39 @@ def _get_decile_weights(
         people_count,
         name=multiplier_variable,
     )
-    return analysis_weight, analysis_weight * people_count
+    with np.errstate(over="ignore"):
+        effective_weight = analysis_weight * people_count
+    if not np.all(np.isfinite(effective_weight)):
+        raise ValueError("Effective grouping weights must contain only finite values")
+    return analysis_weight, effective_weight
 
 
-def _groups_from_ranks(
-    ranks: np.ndarray, total_weight: float, quantiles: int
+def _weighted_quantile_groups(
+    values: np.ndarray, weights: np.ndarray, quantiles: int
 ) -> np.ndarray:
-    scaled = (ranks / total_weight) * quantiles
-    groups = np.ceil(scaled)
-    nearest = np.rint(scaled)
-    near_boundary = (
-        (nearest > 0)
-        & (nearest < quantiles)
-        & (np.abs(scaled - nearest) <= 2 * np.spacing(nearest))
+    unique_values, tie_blocks = np.unique(values, return_inverse=True)
+    block_weights = [0] * unique_values.size
+
+    # Every float is an exact fraction with a power-of-two denominator.
+    # Use common integer units so neither cumulative weights nor their total
+    # round across a quantile boundary or overflow.
+    float_weights: list[float] = weights.tolist()
+    denominator = max(weight.as_integer_ratio()[1] for weight in float_weights)
+    for block, weight in zip(tie_blocks, float_weights):
+        numerator, divisor = weight.as_integer_ratio()
+        block_weights[block] += numerator * (denominator // divisor)
+
+    total = sum(block_weights)
+    quantiles = index(quantiles)
+    groups = np.fromiter(
+        (
+            max(1, (cumulative * quantiles + total - 1) // total)
+            for cumulative in accumulate(block_weights)
+        ),
+        dtype=np.int64,
+        count=len(block_weights),
     )
-    if near_boundary.any():
-        # Division and multiplication can round across an integer boundary.
-        # Compare the original ranks against cutoffs rounded down to a float.
-        boundaries, inverse = np.unique(nearest[near_boundary], return_inverse=True)
-        total = Fraction(float(total_weight))
-        cutoffs = []
-        for group in boundaries:
-            exact = total * int(group) / quantiles
-            cutoff = float(exact)
-            cutoffs.append(nextafter(cutoff, -np.inf) if cutoff > exact else cutoff)
-        groups[near_boundary] = boundaries[inverse] + (
-            ranks[near_boundary] > np.asarray(cutoffs)[inverse]
-        )
-    return np.asarray(np.clip(groups, 1, quantiles), dtype=int)
+    return groups[tie_blocks]
 
 
 def calculate_decile_groups(
@@ -163,21 +167,13 @@ def calculate_decile_groups(
         return groups
 
     finite_weights = effective_weight[finite]
-    max_weight = finite_weights.max()
-    if max_weight == 0:
-        finite_groups = np.ones(len(finite_weights), dtype=int)
-    else:
-        if max_weight >= np.finfo(float).max / len(finite_weights):
-            # Rescale by a power of two so the rank and total sums stay finite.
-            _, exponent = np.frexp(max_weight)
-            finite_weights = np.ldexp(finite_weights, -exponent)
-        weighted_values = MicroSeries(
-            ranking_array[finite],
-            index=baseline_data.index[finite],
-            weights=finite_weights,
+    finite_values = ranking_array[finite]
+    if np.any(finite_weights > 0):
+        finite_groups = _weighted_quantile_groups(
+            finite_values, finite_weights, quantiles
         )
-        ranks = np.asarray(weighted_values.rank(pct=False))
-        finite_groups = _groups_from_ranks(ranks, finite_weights.sum(), quantiles)
-    finite_groups[ranking_array[finite] < 0] = -1
+    else:
+        finite_groups = np.ones(len(finite_weights), dtype=int)
+    finite_groups[finite_values < 0] = -1
     groups.loc[finite] = finite_groups
     return groups

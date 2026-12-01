@@ -24,8 +24,8 @@ WEIGHT = st.integers(0, 100).map(lambda units: units / 8)
 
 
 @st.composite
-def weighted_rows(draw):
-    rows = draw(st.lists(st.tuples(RANKING, WEIGHT), max_size=15))
+def weighted_rows(draw, weights=WEIGHT):
+    rows = draw(st.lists(st.tuples(RANKING, weights), max_size=15))
     positive_row = draw(st.tuples(RANKING, st.integers(1, 100)))
     rows.insert(draw(st.integers(0, len(rows))), positive_row)
     return rows
@@ -91,7 +91,12 @@ def test_groups_are_invariant_to_splitting_a_row(quantiles, rows, data):
 
 
 @pytest.mark.parametrize("quantiles", QUANTILES)
-@given(rows=weighted_rows())
+@example(rows=[(0, 0.1), (0, 0.1), (1, 0.8)])
+@given(
+    rows=weighted_rows(
+        st.one_of(WEIGHT, st.floats(min_value=0, allow_nan=False, allow_infinity=False))
+    )
+)
 def test_cumulative_group_weight_is_within_one_tie_block(quantiles, rows):
     groups = _groups(rows, quantiles).tolist()
     weights = [Fraction(weight) for _, weight in rows]
@@ -110,7 +115,7 @@ def test_cumulative_group_weight_is_within_one_tie_block(quantiles, rows):
                 for (value, _), weight in zip(rows, weights)
                 if value == first_excluded
             )
-            assert total * g <= (included + next_block) * quantiles
+            assert total * g < (included + next_block) * quantiles
 
 
 @pytest.mark.parametrize("quantiles", QUANTILES)
@@ -119,6 +124,21 @@ def test_integer_cumulative_weights_on_boundaries(quantiles, scale):
     for g in range(1, quantiles + 1):
         rows = [(0, g * scale), (1, (quantiles - g) * scale)]
         assert _groups(rows, quantiles).tolist() == [g, quantiles]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [[(0, 0.2), (1, 0.8)], [(0, 0.1), (0, 0.1), (1, 0.8)]],
+)
+def test_decimal_weights_on_exact_boundary(rows):
+    assert _groups(rows, 10).tolist() == [2] * (len(rows) - 1) + [10]
+
+
+def test_large_equal_weights_fill_every_decile():
+    weight = np.nextafter(np.finfo(float).max / 20, 0)
+    rows = [(rank, weight) for rank in range(20)]
+    with np.errstate(over="raise", invalid="raise"):
+        assert _groups(rows, 10).tolist() == np.repeat(range(1, 11), 2).tolist()
 
 
 @pytest.mark.parametrize("quantiles", (5, 10, 20, 100))
@@ -185,6 +205,7 @@ def test_entity_effective_weights_determine_groups(quantiles, entity, rows, data
     [
         ([0], [1], "positive total"),
         ([1], [0], "positive total"),
+        ([np.finfo(float).max], [2], "must contain only finite values"),
         (None, [1], "household_weight"),
         ([1], None, "household_count_people"),
     ],
