@@ -651,6 +651,20 @@ def test_the_fingerprint_distinguishes_loader_coercion_of_booleans_and_strings()
     )
 
 
+def test_the_fingerprint_distinguishes_overlapping_input_periods():
+    people = one_person_households([40]).assign(snap__2024=120, **{"snap__2024-03": 20})
+    first, second = [
+        pe.us.flat_file_microsimulation(frame, year=YEAR, state="MS")
+        for frame in (people, people.iloc[:, ::-1])
+    ]
+    assert first.calculate("snap", "2024-04").tolist() == [10]
+    assert second.calculate("snap", "2024-04").tolist() == pytest.approx([100 / 11])
+    assert (
+        first.policyengine_bundle["flat_file"]["sha256"]
+        != second.policyengine_bundle["flat_file"]["sha256"]
+    )
+
+
 def test_one_person_groups_keep_their_own_values_in_any_order():
     people = pd.DataFrame(
         {

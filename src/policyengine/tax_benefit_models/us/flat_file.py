@@ -636,8 +636,8 @@ def _require_coherent_geography(
                 )
 
 
-def _digest(frame: pd.DataFrame) -> str:
-    """Fingerprint typed values in row order and a canonical column order."""
+def _digest(frame: pd.DataFrame, simulation) -> str:
+    """Fingerprint the prepared frame and the model's stored inputs."""
     digest = hashlib.sha256()
 
     def add_text(value: str) -> None:
@@ -645,21 +645,34 @@ def _digest(frame: pd.DataFrame) -> str:
         digest.update(len(encoded).to_bytes(8, "big"))
         digest.update(encoded)
 
-    add_text(str(len(frame)))
-    for column in sorted(frame.columns):
-        series = frame[column]
-        add_text(column)
-        add_text(str(series.dtype))
-        if isinstance(series.dtype, np.dtype) and not series.dtype.hasobject:
-            values = series.to_numpy()
-            add_text(values.dtype.str)
-            digest.update(values.tobytes())
+    def add_values(values) -> None:
+        dtype = values.dtype
+        add_text(str(dtype))
+        add_text(str(len(values)))
+        if isinstance(dtype, np.dtype) and not dtype.hasobject:
+            add_text(dtype.str)
+            digest.update(np.asarray(values).tobytes())
         else:
             # NumPy reads False and "False" differently in an object column.
-            for value in series.array:
+            for value in values:
                 kind = type(value)
                 add_text(f"{kind.__module__}.{kind.__qualname__}")
                 add_text(repr(value))
+
+    add_text(str(len(frame.columns)))
+    for column in sorted(frame.columns):
+        add_text(column)
+        add_values(frame[column].array)
+
+    # The core can allocate overlapping input periods in column order.
+    # Include its stored inputs so either allocation has its own fingerprint.
+    for name, branch, period in sorted(simulation._user_input_keys):
+        values = simulation.get_holder(name).get_array(period, branch)
+        if values is not None:
+            add_text(name)
+            add_text(branch)
+            add_text(str(period))
+            add_values(values)
     return digest.hexdigest()
 
 
@@ -765,7 +778,7 @@ def flat_file_microsimulation(
     Returns:
         A ``Microsimulation`` carrying this release's ``policyengine_bundle``,
         whose ``flat_file`` entry records the year, the state and a SHA-256
-        fingerprint of the prepared frame's typed values.
+        fingerprint of the prepared frame and the model's stored inputs.
     """
     from policyengine_core.data import Dataset
     from policyengine_us import Microsimulation
@@ -802,7 +815,7 @@ def flat_file_microsimulation(
     microsim.policyengine_bundle["flat_file"] = {
         "year": year,
         "state": None if state is None else _state_fips(state),
-        "sha256": _digest(microsim.dataset.load()),
+        "sha256": _digest(microsim.dataset.load(), microsim),
     }
     microsim.policyengine_bundle["spm"] = dict(microsim.spm_config)
     return microsim
