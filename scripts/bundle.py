@@ -51,7 +51,8 @@ def _checkout_imports():
                 sys.path.insert(0, scripts_dir)
             for name, module in cached.items():
                 source = getattr(module, "__file__", None)
-                if not source or Path(source).resolve() != SCRIPTS_DIR / f"{name}.py":
+                # Preserve explicitly injected modules that have no source file.
+                if source and Path(source).resolve() != SCRIPTS_DIR / f"{name}.py":
                     del sys.modules[name]
             yield
         finally:
