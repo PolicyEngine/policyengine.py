@@ -13,6 +13,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from threading import RLock
 
 ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
@@ -25,6 +26,7 @@ from policyengine.provenance.ordered_scenario import (  # noqa: E402
 
 PATH = ROOT / "src/policyengine/data/schemas/ordered_scenario_plan.v1.vectors.json"
 REVISION = {"repository": "PolicyEngine/test", "git_sha": "a" * 40}
+_MODIFIER_IMPORT_LOCK = RLock()
 
 
 def build_vectors():
@@ -37,16 +39,17 @@ def build_vectors():
     spec.loader.exec_module(modifiers)
 
     # The receipt binder looks up modifier functions by their module name.
-    missing = object()
-    previous = sys.modules.get(spec.name, missing)
-    sys.modules[spec.name] = modifiers
-    try:
-        return _build_vectors(modifiers)
-    finally:
-        if previous is missing:
-            del sys.modules[spec.name]
-        else:
-            sys.modules[spec.name] = previous
+    with _MODIFIER_IMPORT_LOCK:
+        missing = object()
+        previous = sys.modules.get(spec.name, missing)
+        sys.modules[spec.name] = modifiers
+        try:
+            return _build_vectors(modifiers)
+        finally:
+            if previous is missing:
+                del sys.modules[spec.name]
+            else:
+                sys.modules[spec.name] = previous
 
 
 def _build_vectors(modifiers):

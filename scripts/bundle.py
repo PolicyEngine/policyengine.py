@@ -18,9 +18,49 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from threading import RLock
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+_COMMAND_IMPORT_LOCK = RLock()
+
+# These are the bare sibling imports used by the commands and their helpers.
+_SIBLING_HELPERS = (
+    "certify_data_release",
+    "generate_bundle_artifacts",
+    "generate_trace_tros",
+    "prepare_package_bundle_update",
+    "release_lock",
+    "spm_bundle",
+)
+
+
+@contextmanager
+def _checkout_imports():
+    """Use this checkout's helpers for a command and restore the caller's imports."""
+    with _COMMAND_IMPORT_LOCK:
+        original_path = sys.path[:]
+        cached = {
+            name: sys.modules[name] for name in _SIBLING_HELPERS if name in sys.modules
+        }
+        try:
+            scripts_dir = str(SCRIPTS_DIR)
+            if original_path[:1] != [scripts_dir]:
+                sys.path.insert(0, scripts_dir)
+            for name, module in cached.items():
+                source = getattr(module, "__file__", None)
+                if not source or Path(source).resolve() != SCRIPTS_DIR / f"{name}.py":
+                    del sys.modules[name]
+            yield
+        finally:
+            sys.path[:] = original_path
+            for name in _SIBLING_HELPERS:
+                if name in cached:
+                    sys.modules[name] = cached[name]
+                else:
+                    sys.modules.pop(name, None)
 
 
 def _certify_data(args: argparse.Namespace) -> int:
@@ -372,22 +412,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "strict_tros", False) and not args.include_tros:
         parser.error("--strict-tros requires --include-tros")
-    # Prefer this checkout for sibling imports during the command.
-    original_path = sys.path[:]
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if original_path[:1] != [scripts_dir]:
-        sys.path.insert(0, scripts_dir)
     try:
-        return args.func(args)
+        with _checkout_imports():
+            return args.func(args)
     except ValueError as exc:
         parser.error(str(exc))
-    finally:
-        sys.path[:] = original_path
 
 
 if __name__ == "__main__":
     # Use the checkout's policyengine when a subcommand needs it, and default
     # to skipping country imports.
     os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
-    sys.path[:0] = [str(REPO_ROOT / "src"), str(REPO_ROOT / "scripts")]
+    sys.path[:0] = [str(REPO_ROOT / "src"), str(SCRIPTS_DIR)]
     raise SystemExit(main())
