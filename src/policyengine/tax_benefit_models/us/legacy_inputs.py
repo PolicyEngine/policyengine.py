@@ -633,12 +633,15 @@ def _periods_of_year(year: int, definition_period: Any, context: str) -> list[st
 
 
 def _record_input_variables(simulation, live_names: Iterable[str]) -> None:
-    """List mapped inputs as inputs, as if the dataset had stored them.
+    """List inputs stored after construction as inputs, as construction would.
 
     A country Microsimulation lists ``input_variables`` once, at construction.
-    Dataset extraction (``create_datasets``) exports that list, and
-    policyengine-core's ``derivative`` keeps only those inputs in its clone, so
-    a mapped input must join it.
+    Dataset extraction (``create_datasets``) exports that list,
+    policyengine-core's ``derivative`` keeps only those inputs in its clone,
+    and policyengine-us formulas that calculate in a copy of the simulation
+    (``marginal_tax_rate``) delete every other value from the copy. So an
+    input stored later (a mapped input, an SPM declaration, or a dataset
+    column stored by ``PolicyEngineUSLatest.run``) must join it.
     """
     input_variables = getattr(simulation, "input_variables", None)
     if not isinstance(input_variables, list):

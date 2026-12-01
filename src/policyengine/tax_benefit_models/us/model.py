@@ -21,6 +21,7 @@ from policyengine.tax_benefit_models.common.model_version import (
 from .datasets import PolicyEngineUSDataset, USYearData, _validate_entity_ids
 from .legacy_inputs import (
     RENAMES_RECORD_KEY,
+    _record_input_variables,
     apply_legacy_input_renames,
     apply_legacy_input_renames_to_microsimulation,
 )
@@ -393,6 +394,9 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         Stored columns the engine has since renamed are mapped onto their
         live inputs (see ``legacy_inputs.LEGACY_INPUT_RENAMES``).
 
+        Every input it stores is listed in ``microsim.input_variables``, as it
+        would be had the dataset been passed at construction.
+
         Returns:
             The legacy input renames applied, ``{legacy: live}``.
         """
@@ -517,6 +521,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         }
 
         stored_tables = {}
+        stored_inputs: list[str] = []
         for entity_name, entity_df in [
             ("person", dataset.data.person),
             ("household", dataset.data.household),
@@ -543,9 +548,18 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             for live_name, column in live_ids.items():
                 if live_name in system.variables:
                     microsim.set_input(live_name, dataset.year, df[column].values)
+                    stored_inputs.append(live_name)
             for column in df.columns:
                 if column not in id_columns and column in system.variables:
                     microsim.set_input(column, dataset.year, df[column].values)
+                    stored_inputs.append(column)
+
+        # policyengine-core lists ``input_variables`` only at construction, and
+        # this simulation was constructed empty. policyengine-us formulas that
+        # calculate in a copy of the simulation (``marginal_tax_rate``, and
+        # through it ``cliff_gap`` and the behavioral responses) delete every
+        # value whose variable is not listed, so list what was stored (#781).
+        _record_input_variables(microsim, stored_inputs)
 
         # The loop above skips columns the engine does not define, including
         # stored inputs it has since renamed. The tables are already in the
