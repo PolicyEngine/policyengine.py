@@ -42,9 +42,15 @@ class _Session:
 
 
 def _download(uri, tmp_path, session):
+    def get_after_certifying(*args, **kwargs):
+        certify.assert_called_once_with()
+        return session.get(*args, **kwargs)
+
     with (
-        patch.object(dataset_source, "_require_us_data_certification", autospec=True),
-        patch.object(dataset_source.requests, "get", side_effect=session.get),
+        patch.object(
+            dataset_source, "_require_us_data_certification", autospec=True
+        ) as certify,
+        patch.object(dataset_source.requests, "get", side_effect=get_after_certifying),
     ):
         return materialize_dataset(
             "us",

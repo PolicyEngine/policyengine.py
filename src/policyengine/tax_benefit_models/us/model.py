@@ -603,6 +603,7 @@ def _unmanaged_local_runtime_provenance(source):
         data_selection="explicit_local_unmanaged",
         compatibility_basis="unverified_explicit_local_unmanaged",
         certified_by=None,
+        country_id="us",
         model_package="policyengine-us",
         model_version=versions["policyengine-us"],
         policyengine_version=versions["policyengine"],
@@ -670,10 +671,10 @@ def managed_microsimulation(
     calculations. This retains earlier supplied income for lookbacks. The
     unscoped constructor continues to own projection and reform timing.
 
-    ``native_input_period="2017"`` binds both input and calculation defaults
-    before the first country constructor for an explicit local ``.h5``
-    TIME_PERIOD_ARRAYS file. It preserves each array's period and does not
-    project or rescope the file.
+    Pass a four-digit year string such as ``native_input_period="2017"`` to
+    bind both defaults before the first country constructor for an explicit
+    local ``.h5`` TIME_PERIOD_ARRAYS file. The option preserves each array's
+    period. Projection and scoping options are incompatible with this argument.
     The caller still selects the tax-benefit system and structural start date.
     """
 
@@ -739,8 +740,9 @@ def managed_microsimulation(
         and dataset is not None
         and source.bundle_dataset is None
         and "://" not in source.source_uri
-        and Path(source.path).is_file()
     )
+    if explicit_local and not Path(source.path).is_file():
+        raise ValueError(f"Explicit local US dataset must be a file: {source.path!r}")
     local_provenance = (
         _unmanaged_local_runtime_provenance(source) if explicit_local else None
     )

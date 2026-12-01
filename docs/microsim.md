@@ -423,13 +423,15 @@ sim = managed_microsimulation()
 # `sim` is a policyengine_us.Microsimulation — use its API directly
 ```
 
-Pass `allow_unmanaged=True` with a custom `dataset=` to opt out of the release
-bundle. Explicit local paths and Hugging Face URIs remain supported in this
-mode. GCS dataset URIs are not supported.
+Pass `allow_unmanaged=True` with an explicit local file to bypass bundled-data
+certification in `managed_microsimulation()`. Explicit Hugging Face URIs also
+require `allow_unmanaged=True`, and the wrapper checks US bundled-data
+certification before fetching them. GCS dataset URIs are unsupported.
 
 An explicit local US file records its SHA-256 and the installed wrapper, country,
 Core and SPM versions in `sim.policyengine_bundle`. Its `compatibility_basis`
 records `unverified_explicit_local_unmanaged`, and `certified_by` records `None`.
+The `managed_by` field names the wrapper that constructed the simulation.
 A bare `import policyengine` defers both country namespaces until they are
 accessed. Accessing the UK namespace still certifies data during initialisation.
 The US wrapper certifies at first managed use, including bundled and named data,
@@ -442,7 +444,7 @@ set the Core Dataset descriptor's annual clock and both default input and
 calculation periods before the first country constructor. The wrapper preserves
 stored period keys, including monthly inputs and earlier lookbacks. This option
 requires `allow_unmanaged=True`, an existing nonempty file with the `.h5` suffix
-and a four-digit annual period. It rejects scoping, `dataset_end_year` and
+and a four-digit year string. It rejects scoping, `dataset_end_year` and
 conflicting default input or calculation periods. The caller still selects the
 tax-benefit system and structural start date.
 
