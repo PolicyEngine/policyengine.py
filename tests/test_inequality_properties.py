@@ -87,3 +87,16 @@ def test_gini_equals_zero_income_population_share(zero_weight, positive_weight):
     assert _gini(np.array([0.0, 1.0]), weights) == pytest.approx(
         expected, abs=1e-12, rel=0
     )
+
+
+def test_gini_handles_income_gaps_larger_than_integer_dtype():
+    values = np.array([-10_000, 25_000, 25_000], dtype=np.int16)
+
+    assert _gini(values, np.ones(3)) == pytest.approx(7 / 12)
+
+
+def test_gini_with_multiple_weighted_income_gaps():
+    values = np.array([0.0, 1.0, 10.0])
+    weights = np.array([5.0, 3.0, 2.0])
+
+    assert _gini(values, weights) == pytest.approx(169 / 230)

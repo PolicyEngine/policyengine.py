@@ -36,6 +36,10 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     sorted_values = values[sorted_indices]
     sorted_weights = weights[sorted_indices]
 
+    # Promote incomes before computing products and differences.
+    sorted_values = sorted_values.astype(
+        np.result_type(values.dtype, np.float64), copy=False
+    )
     cumulative_weights = np.cumsum(sorted_weights)
     total_weight = cumulative_weights[-1]
     total_weighted_value = np.sum(sorted_values * sorted_weights)
