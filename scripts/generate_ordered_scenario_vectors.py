@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import importlib.util
 import json
 import os
 import sys
@@ -16,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
-    sys.path[:0] = [str(ROOT), str(ROOT / "src")]
+    sys.path.insert(0, str(ROOT / "src"))
 
 from policyengine.provenance.ordered_scenario import (  # noqa: E402
     build_ordered_scenario,
@@ -27,8 +28,28 @@ REVISION = {"repository": "PolicyEngine/test", "git_sha": "a" * 40}
 
 
 def build_vectors():
-    from tests import ordered_receipt_modifiers as modifiers
+    path = ROOT / "tests" / "ordered_receipt_modifiers.py"
+    spec = importlib.util.spec_from_file_location(
+        "tests.ordered_receipt_modifiers", path
+    )
+    assert spec is not None and spec.loader is not None
+    modifiers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modifiers)
 
+    # The receipt binder looks up modifier functions by their module name.
+    missing = object()
+    previous = sys.modules.get(spec.name, missing)
+    sys.modules[spec.name] = modifiers
+    try:
+        return _build_vectors(modifiers)
+    finally:
+        if previous is missing:
+            del sys.modules[spec.name]
+        else:
+            sys.modules[spec.name] = previous
+
+
+def _build_vectors(modifiers):
     def leaves(*functions):
         return [(function, dict(REVISION)) for function in functions]
 

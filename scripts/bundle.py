@@ -372,10 +372,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "strict_tros", False) and not args.include_tros:
         parser.error("--strict-tros requires --include-tros")
-    # Commands use the sibling imports of direct script execution.
+    # Prefer this checkout for sibling imports during the command.
     original_path = sys.path[:]
     scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in original_path:
+    if original_path[:1] != [scripts_dir]:
         sys.path.insert(0, scripts_dir)
     try:
         return args.func(args)

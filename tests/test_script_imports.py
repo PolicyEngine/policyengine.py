@@ -29,17 +29,21 @@ from tests.fixtures.import_path import (
 
 SCRIPT_NAMES = sorted(path.stem for path in SCRIPTS_DIR.glob("*.py"))
 
-# Runs outside pytest, with sibling scripts removed from the module cache
-# before each import. The installed policyengine package is shared.
+# Run outside pytest. The warm probe shares an already imported policyengine
+# package. A cold probe imports one script in a fresh interpreter.
 PROBE = """
 import importlib, json, os, sys
 
-scripts_dir, names = sys.argv[1], sys.argv[2:]
-# Import policyengine once without the country models: the scripts' imports of
-# it are then cheap, and an environment default a script sets stays visible.
-os.environ["POLICYENGINE_SKIP_COUNTRY_IMPORTS"] = "1"
-import policyengine
-del os.environ["POLICYENGINE_SKIP_COUNTRY_IMPORTS"]
+scripts_dir, mode, *names = sys.argv[1:]
+if mode == "warm":
+    # Keep the batch fast and let the snapshots see any skip flag a script sets.
+    os.environ["POLICYENGINE_SKIP_COUNTRY_IMPORTS"] = "1"
+    import policyengine
+    del os.environ["POLICYENGINE_SKIP_COUNTRY_IMPORTS"]
+else:
+    assert len(names) == 1
+    assert "policyengine" not in sys.modules
+    assert "POLICYENGINE_SKIP_COUNTRY_IMPORTS" not in os.environ
 sys.path.insert(0, scripts_dir)
 results = {}
 for name in names:
@@ -54,11 +58,12 @@ for name in names:
         results[name] = {
             "path_before": path,
             "path_after": list(sys.path),
-            "environment_changes": {
-                key: [environment.get(key), os.environ.get(key)]
+            "environment_changes": [
+                key
                 for key in sorted(set(environment) | set(os.environ))
                 if environment.get(key) != os.environ.get(key)
-            },
+            ],
+            "policyengine_imported": "policyengine" in sys.modules,
         }
     sys.path[:] = path
     os.environ.clear()
@@ -67,14 +72,18 @@ print(json.dumps(results))
 """
 
 
-@pytest.fixture(scope="module")
-def script_imports(tmp_path_factory):
-    environment = {
-        key: value for key, value in os.environ.items() if key != SKIP_COUNTRY_IMPORTS
-    }
+def _run_import_probe(cwd, scripts_dir, names, *, warm=False):
+    environment = dict(os.environ)
+    environment.pop(SKIP_COUNTRY_IMPORTS, None)
+    # Resolve entries before moving the subprocess outside the checkout.
+    if pythonpath := environment.get("PYTHONPATH"):
+        environment["PYTHONPATH"] = os.pathsep.join(
+            os.path.abspath(entry) for entry in pythonpath.split(os.pathsep)
+        )
+    mode = "warm" if warm else "cold"
     result = subprocess.run(
-        [sys.executable, "-c", PROBE, str(SCRIPTS_DIR), *SCRIPT_NAMES],
-        cwd=tmp_path_factory.mktemp("script-imports"),
+        [sys.executable, "-c", PROBE, str(scripts_dir), mode, *names],
+        cwd=cwd,
         env=environment,
         capture_output=True,
         text=True,
@@ -83,6 +92,13 @@ def script_imports(tmp_path_factory):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout.splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def script_imports(tmp_path_factory):
+    return _run_import_probe(
+        tmp_path_factory.mktemp("script-imports"), SCRIPTS_DIR, SCRIPT_NAMES, warm=True
+    )
 
 
 def test_the_probe_covers_the_release_scripts():
@@ -103,7 +119,71 @@ def test_importing_a_script_leaves_sys_path_alone(script_imports, name):
 def test_importing_a_script_leaves_the_environment_alone(script_imports, name):
     outcome = script_imports[name]
     assert "error" not in outcome, outcome.get("error")
-    assert outcome["environment_changes"] == {}
+    assert outcome["environment_changes"] == []
+
+
+def test_import_probe_resolves_relative_pythonpath(tmp_path, monkeypatch):
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "probe_dependency.py").touch()
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "probe_script.py").write_text("import probe_dependency\n")
+    child = tmp_path / "child"
+    child.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", "src")
+
+    outcome = _run_import_probe(child, scripts, ["probe_script"], warm=True)[
+        "probe_script"
+    ]
+    assert "error" not in outcome, outcome.get("error")
+
+
+def test_import_probe_reports_only_changed_environment_names(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROBE_REMOVED", "fixture-old")
+    monkeypatch.setenv("PROBE_UPDATED", "fixture-before")
+    monkeypatch.delenv("PROBE_ADDED", raising=False)
+    (tmp_path / "probe_script.py").write_text(
+        "import os\n"
+        "del os.environ['PROBE_REMOVED']\n"
+        "os.environ['PROBE_UPDATED'] = 'fixture-after'\n"
+        "os.environ['PROBE_ADDED'] = ''\n"
+    )
+
+    outcome = _run_import_probe(tmp_path, tmp_path, ["probe_script"], warm=True)[
+        "probe_script"
+    ]
+    assert "error" not in outcome, outcome.get("error")
+    assert outcome["environment_changes"] == [
+        "PROBE_ADDED",
+        "PROBE_REMOVED",
+        "PROBE_UPDATED",
+    ]
+
+
+def test_cold_import_probe_detects_policyengine_side_effects(tmp_path, monkeypatch):
+    (tmp_path / "policyengine.py").write_text(
+        "import os\n"
+        "if 'POLICYENGINE_SKIP_COUNTRY_IMPORTS' not in os.environ:\n"
+        "    os.environ['PROBE_COLD_IMPORT'] = 'fixture-value'\n"
+    )
+    (tmp_path / "probe_script.py").write_text("import policyengine\n")
+    monkeypatch.delenv("PROBE_COLD_IMPORT", raising=False)
+    monkeypatch.setenv(SKIP_COUNTRY_IMPORTS, "1")
+
+    outcome = _run_import_probe(tmp_path, tmp_path, ["probe_script"])["probe_script"]
+    assert "error" not in outcome, outcome.get("error")
+    assert "PROBE_COLD_IMPORT" in outcome["environment_changes"]
+
+
+def test_cold_import_of_certify_data_release_leaves_the_interpreter_alone(tmp_path):
+    name = "certify_data_release"
+    outcome = _run_import_probe(tmp_path, SCRIPTS_DIR, [name])[name]
+    assert "error" not in outcome, outcome.get("error")
+    assert outcome["policyengine_imported"]
+    assert outcome["path_after"] == outcome["path_before"]
+    assert outcome["environment_changes"] == []
 
 
 def test_collecting_tests_leaves_sys_path_alone(pytestconfig):
@@ -193,6 +273,78 @@ assert dict(os.environ) == environment
     result = subprocess.run(
         [sys.executable, "-c", code],
         cwd=CHECKOUT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_bundle_main_prefers_this_checkout_scripts(tmp_path):
+    other_scripts = tmp_path / "scripts"
+    other_scripts.mkdir()
+    (other_scripts / "generate_trace_tros.py").touch()
+    code = """
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+
+from scripts import bundle
+
+other_scripts, scripts_dir = sys.argv[1:]
+sys.path[:0] = [other_scripts, scripts_dir]
+path = list(sys.path)
+
+def check_tros(*, strict):
+    helper = find_spec("generate_trace_tros")
+    assert helper.origin == str(Path(scripts_dir, "generate_trace_tros.py")), helper.origin
+    return 0
+
+bundle._check_tros = check_tros
+assert bundle.main(["check", "--include-tros"]) == 0
+assert sys.path == path
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(other_scripts), str(SCRIPTS_DIR)],
+        cwd=CHECKOUT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_ordered_scenario_vectors_build_outside_the_checkout(tmp_path):
+    code = """
+import json
+import sys
+
+import generate_ordered_scenario_vectors as generator
+
+path = list(sys.path)
+assert str(generator.ROOT) not in path
+vectors = generator.build_vectors()
+assert sys.path == path
+content = json.dumps(vectors, indent=2, sort_keys=True) + "\\n"
+assert content.encode() == generator.PATH.read_bytes()
+assert {
+    leaf["module"]
+    for case in vectors["valid"]
+    for phase in ("before", "after")
+    for leaf in case["plan"][phase]["modifier_leaves"]
+} == {"tests.ordered_receipt_modifiers"}
+"""
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(SCRIPTS_DIR), str(CHECKOUT / "src"))),
+        "POLICYENGINE_SKIP_COUNTRY_IMPORTS": "1",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        env=environment,
         capture_output=True,
         text=True,
         timeout=120,
