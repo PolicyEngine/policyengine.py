@@ -944,9 +944,11 @@ def test_the_run_record_binds_the_renames_applied(tmp_path):
     assert payloads["results"]["legacy_input_renames"] == RENAME
 
 
-def test_us_run_ignores_list_valued_annotation(tmp_path):
+@pytest.mark.parametrize("column", ["ignored_annotation", "household_id"])
+def test_us_run_ignores_list_valued_unread_column(tmp_path, column):
     frames = _frames()
-    frames["person"]["ignored_annotation"] = [["adult"], [], ["child", "toddler"]]
+    # The fixture supplies person_household_id, which takes precedence over household_id.
+    frames["person"][column] = [["adult"], [], ["child", "toddler"]]
 
     annotated = _run(_in_memory_dataset(tmp_path, frames))
     plain = _run(_in_memory_dataset(tmp_path))

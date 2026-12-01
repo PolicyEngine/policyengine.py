@@ -24,6 +24,7 @@ from policyengine.tax_benefit_models.common.model_version import (
 
 from .datasets import (
     US_ENTITY_ID_COLUMNS,
+    US_PERSON_ENTITY_ID_COLUMNS,
     PolicyEngineUSDataset,
     USYearData,
     _require_self_contained_hdf5,
@@ -65,6 +66,10 @@ US_GROUP_ENTITIES = [
     "family",
     "marital_unit",
 ]
+
+_POPULATION_ID_COLUMNS = frozenset(US_ENTITY_ID_COLUMNS.values()) | frozenset(
+    US_PERSON_ENTITY_ID_COLUMNS.values()
+)
 
 
 def _hash_input_table(digest, entity, frame):
@@ -310,16 +315,18 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                 )
 
         pending_renames = pending_legacy_input_renames(dict.fromkeys(input_variables))
+        model_inputs = input_variables - _POPULATION_ID_COLUMNS
         for entity, table in scoped_tables.items():
             frame = pd.DataFrame(table)
-            columns = input_variables | {
+            columns = model_inputs | {
                 US_ENTITY_ID_COLUMNS[entity],
                 f"{entity}_weight",
             }
             if entity == "person":
-                for group in US_GROUP_ENTITIES:
-                    link = US_ENTITY_ID_COLUMNS[group]
-                    columns.add(f"person_{link}" if f"person_{link}" in frame else link)
+                for group, native in US_PERSON_ENTITY_ID_COLUMNS.items():
+                    columns.add(
+                        native if native in frame else US_ENTITY_ID_COLUMNS[group]
+                    )
                 if "would_claim_wic" in pending_renames and (
                     "would_claim_wic" in frame
                     and "takes_up_wic_if_eligible" not in frame
@@ -685,20 +692,6 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         microsim.build_from_populations(builder.populations)
 
-        id_columns = {
-            "person_id",
-            "household_id",
-            "person_household_id",
-            "spm_unit_id",
-            "person_spm_unit_id",
-            "family_id",
-            "person_family_id",
-            "tax_unit_id",
-            "person_tax_unit_id",
-            "marital_unit_id",
-            "person_marital_unit_id",
-        }
-
         stored_tables = {}
         for entity_name, entity_df in [
             ("person", dataset.data.person),
@@ -727,7 +720,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                 if live_name in system.variables:
                     microsim.set_input(live_name, dataset.year, df[column].values)
             for column in df.columns:
-                if column not in id_columns and column in system.variables:
+                if column not in _POPULATION_ID_COLUMNS and column in system.variables:
                     microsim.set_input(column, dataset.year, df[column].values)
 
         # The loop above skips columns the engine does not define, including
