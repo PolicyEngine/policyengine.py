@@ -394,8 +394,9 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         Stored columns the engine has since renamed are mapped onto their
         live inputs (see ``legacy_inputs.LEGACY_INPUT_RENAMES``).
 
-        Every input it stores is listed in ``microsim.input_variables``, as it
-        would be had the dataset been passed at construction.
+        Every ID and dataset column it stores is added to
+        ``microsim.input_variables``, which policyengine-core fills only at
+        construction, before any of them is stored.
 
         Returns:
             The legacy input renames applied, ``{legacy: live}``.
@@ -555,10 +556,10 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                     stored_inputs.append(column)
 
         # policyengine-core lists ``input_variables`` only at construction, and
-        # this simulation was constructed empty. policyengine-us formulas that
-        # calculate in a copy of the simulation (``marginal_tax_rate``, and
-        # through it ``cliff_gap`` and the behavioral responses) delete every
-        # value whose variable is not listed, so list what was stored (#781).
+        # this simulation was constructed empty. ``marginal_tax_rate`` (and
+        # through it ``cliff_gap`` and the labor-supply response) calculates
+        # in a copy of the simulation after deleting every value whose
+        # variable is not listed, so list what was stored (#781).
         _record_input_variables(microsim, stored_inputs)
 
         # The loop above skips columns the engine does not define, including

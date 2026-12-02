@@ -10,9 +10,10 @@ every stored value whose variable is not listed
 (PolicyEngine/policyengine.py#781).
 
 Each test builds one single adult living alone in Wake County, North
-Carolina, in 2026, runs it through ``Simulation(dataset=...)``, and compares
-the result with policyengine-us's own ``Simulation(situation=...)`` for the
-same inputs, which lists every input at construction.
+Carolina, in 2026, and runs it through ``Simulation(dataset=...)``. The first
+checks the country simulations' ``input_variables`` directly. The others
+compare the results with policyengine-us's own ``Simulation(situation=...)``
+for the same inputs, which lists every input at construction.
 """
 
 from __future__ import annotations
