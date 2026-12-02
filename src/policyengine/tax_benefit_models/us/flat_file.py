@@ -7,18 +7,20 @@ state label from the old state would otherwise contradict the new ``state_fips``
 
 ``prepare_flat_file`` does that work and checks the file first, because a missing
 column does not fail on its own: without ``state_fips`` every household runs as
-California. It names columns ``variable__period`` and puts each person's
-groups on their own row.
+California. It adds periods to variable columns, preserves the bare ``role``
+column, and puts each person's groups on their own row.
 """
 
 import hashlib
 import logging
+from enum import Enum
 from numbers import Number
 from typing import Optional, Union
 
 import numpy as np
 import pandas as pd
 from policyengine_core import periods
+from policyengine_core.enums import EnumArray
 
 from policyengine.countries.us.data import US_STATE_FIPS
 from policyengine.tax_benefit_models.common.model_version import (
@@ -39,8 +41,9 @@ ID_VARIABLES = frozenset(
     }
 )
 STATE_LABELS = ("state_code", "state_code_str", "state_name")
-# Local geography, including the model's local flags, programme regions,
-# rating areas and location-based lookups.
+# Household geography, including local flags, programme regions, rating areas
+# and location-based lookups. Child-care provider and facility locations can
+# differ from the household's recorded location.
 LOCAL_GEOGRAPHY = (
     "ak_ccap_rate_region",
     "al_ccsp_region",
@@ -98,12 +101,10 @@ LOCAL_GEOGRAPHY = (
     "me_ccap_region",
     "medicaid_rating_area",
     "mo_ccs_region",
-    "ms_ccpp_facility_location",
     "ne_child_care_subsidy_location",
     "nv_ccdp_region",
     "ny_ccap_county_group",
     "oh_ccap_county_rate_category",
-    "or_erdc_provider_area",
     "pa_ccw_region",
     "pa_ccw_stepparent_county_group",
     "pa_tanf_county_group",
@@ -223,7 +224,10 @@ def _with_periods(
             suffix = str(period)
         return f"{name}__{suffix}"
 
-    frame = people.rename(columns=column_name)
+    # The loader uses the first role column for each entity across all periods.
+    names = people.columns.map(lambda column: _variable_of(str(column)))
+    later_roles = names.isin(group_roles) & names.duplicated()
+    frame = people.loc[:, ~later_roles].rename(columns=column_name)
     repeated = frame.columns[frame.columns.duplicated()].unique().tolist()
     if repeated:
         raise ValueError(
@@ -438,82 +442,54 @@ def _with_text_counties(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.assign(**counties)
 
 
-def _county_lookup(frame: pd.DataFrame) -> Optional[pd.DataFrame]:
-    """Load the model's county lookup and warn about unmatched FIPS codes."""
+def _warn_unknown_county_fips(frame: pd.DataFrame) -> None:
+    """Warn about nonblank FIPS codes absent from the model's lookup."""
     from policyengine_us.tools.geography.county_helpers import load_county_fips_dataset
 
-    columns = _columns_of(frame, "county_fips")
-    if not columns:
-        return None
-    lookup = load_county_fips_dataset()
-    held = set().union(*(frame[column].unique() for column in columns)) - {""}
-    unknown = held - set(lookup["county_fips"])
+    held = set().union(
+        *(frame[column].unique() for column in _columns_of(frame, "county_fips"))
+    ) - {""}
+    if not held:
+        return
+    unknown = held - set(load_county_fips_dataset()["county_fips"])
     if unknown:
         logging.warning(
             f"county_fips holds {len(unknown)} code(s) that name no county, such as "
             f"{min(unknown)}. The county formula uses the first county in the state "
             "when it resolves an unmatched FIPS. A stored county can take precedence."
         )
-    return lookup
-
-
-def _with_yearly_counties(
-    frame: pd.DataFrame,
-    years: set[int],
-    default_state: int,
-    lookup: Optional[pd.DataFrame],
-) -> pd.DataFrame:
-    """Store each input year's county so a calculation cannot change it."""
-    from policyengine_us.tools.geography.county_helpers import map_county_string_to_enum
-    from policyengine_us.variables.household.demographic.geographic.county.county_enum import (
-        County,
-    )
-
-    # The loader already has a stable county source if the file supplies one.
-    if _columns_of(frame, "county"):
-        return frame
-
-    states = {}
-    for year in sorted(years):
-        state = _value_at(frame, "state_fips", year)
-        states[year] = (
-            state if state is not None else pd.Series(default_state, index=frame.index)
-        )
-    if lookup is None:
-        first_year = states[min(years)]
-        if all(state.equals(first_year) for state in states.values()):
-            return frame
-
-    members = {member.index: member.name for member in County}
-    first_counties = {}
-    for member in sorted(County, key=lambda member: member.value):
-        if member != County.UNKNOWN:
-            fips = US_STATE_FIPS.get(member.value.rsplit(", ", 1)[-1])
-            first_counties.setdefault(fips, member.name)
-    if lookup is not None:
-        county_by_code = map_county_string_to_enum(
-            lookup["county_name"], lookup["state"]
-        ).map(members)
-        county_by_code.index = lookup["county_fips"]
-
-    counties = {}
-    for year, state in states.items():
-        first = state.map(first_counties).fillna(County.UNKNOWN.name)
-        codes = _value_at(frame, "county_fips", year)
-        counties[f"county__{year}"] = (
-            first if codes is None else codes.map(county_by_code).fillna(first)
-        )
-    return frame.assign(**counties)
 
 
 def _with_enum_names(frame: pd.DataFrame, variables) -> pd.DataFrame:
     """Use the loader's enum encoding before comparing places by name."""
+    from policyengine_us.variables.household.demographic.geographic.county.county_enum import (
+        County,
+    )
+    from policyengine_us.variables.household.demographic.geographic.state_code import (
+        StateCode,
+    )
+    from policyengine_us.variables.household.demographic.geographic.state_name import (
+        StateName,
+    )
+
+    # Core loads variable files under distinct module names. Accept the model's
+    # public enums and the active registry's enums, matching members by name.
+    places = {"state_code": StateCode, "state_name": StateName, "county": County}
     names = {}
-    for name in ("state_code", "state_name", "county"):
+    for name, model_enum in places.items():
         enum = variables[name].possible_values
         members = np.array([member.name for member in enum])
         for column in _columns_of(frame, name):
             values = np.asarray(frame[column].values)
+            if values.dtype.kind == "O":
+                values = values.copy()
+                for index, value in enumerate(values):
+                    if isinstance(value, Enum):
+                        if not isinstance(value, (enum, model_enum)):
+                            raise ValueError(
+                                f"{column} holds a member outside {enum.__name__}."
+                            )
+                        values[index] = value.name
             if (
                 values.dtype.kind in "iu"
                 and ((values < 0) | (values >= len(members))).any()
@@ -659,6 +635,22 @@ def _digest(frame: pd.DataFrame, simulation) -> str:
                 add_text(f"{kind.__module__}.{kind.__qualname__}")
                 add_text(repr(value))
 
+    def add_enum(values: EnumArray, variable) -> None:
+        enum = values.possible_values
+        module = enum.__module__
+        # Core gives loaded variable modules process-specific names. For an
+        # enum defined alongside its variable, use the stable source path.
+        if module == type(variable).__module__ and variable.module_name:
+            module = variable.module_name
+        add_text(module)
+        add_text(enum.__qualname__)
+        names = {member.index: member.name for member in enum}
+        # The stored integer array already gives the order and multiplicity.
+        selected = np.unique(np.asarray(values))
+        add_text(str(len(selected)))
+        for index in selected:
+            add_text(names.get(index, ""))
+
     add_text(str(len(frame.columns)))
     for column in sorted(frame.columns):
         add_text(column)
@@ -667,11 +659,17 @@ def _digest(frame: pd.DataFrame, simulation) -> str:
     # The core can allocate overlapping input periods in column order.
     # Include its stored inputs so either allocation has its own fingerprint.
     for name, branch, period in sorted(simulation._user_input_keys):
-        values = simulation.get_holder(name).get_array(period, branch)
+        holder = simulation.get_holder(name)
+        values = holder.get_array(period, branch)
         if values is not None:
             add_text(name)
             add_text(branch)
             add_text(str(period))
+            if isinstance(values, EnumArray) and values.possible_values is not None:
+                add_text("enum")
+                add_enum(values, holder.variable)
+            else:
+                add_text("array")
             add_values(values)
     return digest.hexdigest()
 
@@ -688,8 +686,9 @@ def prepare_flat_file(
         people: One row per person, with a group ID for each of the household,
             tax unit, SPM unit, family and marital unit, plus ``age``. Columns
             are named ``variable`` or ``variable__period``. ``person_id`` is
-            optional. The run keeps group role columns and logs unused columns. Stored copies of what the model derives from the state, such
-            as ``state_group``, leave too, so the formulas run.
+            optional. Preparation keeps the role columns the loader reads and
+            logs unused columns against the base US registry. It clears stored
+            copies of state-derived fields such as ``state_group``.
         year: The year the file describes. A column without a period holds that
             year's value.
         state: A postal code or FIPS code to run every household in. It applies
@@ -746,9 +745,7 @@ def _prepare_flat_file(people: pd.DataFrame, year: int, state, system) -> pd.Dat
         frame = _with_enum_names(frame, variables)
         default_state = variables["state_fips"].default_value
         _require_coherent_geography(frame, year, years, default_state)
-        frame = _with_yearly_counties(
-            frame, years, default_state, _county_lookup(frame)
-        )
+        _warn_unknown_county_fips(frame)
     _require_group_values_agree(frame, year, variables)
     return frame
 
@@ -763,9 +760,13 @@ def flat_file_microsimulation(
 ):
     """Build a bundled ``Microsimulation`` over a researcher's own flat file.
 
-    A file moved to a ``state`` has no county, so county-keyed rules use the
-    first county in that state, and SPM thresholds need
-    ``spm={"geography_kind": "national"}``.
+    A file moved to a ``state`` loads without county inputs. The county enum
+    formula uses the state's first county by default. Pass
+    ``spm={"geography_kind": "national"}`` for national SPM thresholds.
+
+    Pass the original frame for inputs added by ``reform=`` on the default
+    system. With an explicit tax-benefit system, register those inputs on that
+    system before calling this helper.
 
     Args:
         people: The flat file, as ``prepare_flat_file`` describes.
@@ -788,14 +789,14 @@ def flat_file_microsimulation(
 
     class FlatFileMicrosimulation(Microsimulation):
         def build_from_dataset(self):
-            # The US constructor has registered reform variables by this point.
+            # The default US system registers reform variables before loading.
             prepared = _prepare_flat_file(
                 self.dataset.load(), year, state, self.tax_benefit_system
             )
             self.dataset = Dataset.from_dataframe(prepared, year)
             super().build_from_dataset()
-            # The pinned formula treats cached counties as stored inputs.
-            # Explicit county inputs still use the holder's normal input storage.
+            # The county formula reuses stored counties across years. Keep its
+            # results out of the holder so only supplied county inputs are reused.
             self.get_holder("county")._do_not_store = True
 
     microsim = FlatFileMicrosimulation(

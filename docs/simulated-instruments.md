@@ -36,6 +36,8 @@ To run each household in the state your file records, leave `state` out. The fil
 
 The file holds one row per person. Name a column after a PolicyEngine variable, or `variable__period` to date it. A column with no period holds the value for `year`. Use calendar years for age and for the geography fields the helper validates. Group membership stays fixed across periods. The loader also reads `person_{group}_role` columns and uses a bare `role` column for groups without their own roles.
 
+If several columns give roles for the same group entity, the loader uses the first one in file order. The pinned loader's unused-variable warning can list role columns it has already used to assign roles.
+
 | Column | Needed | Notes |
 | --- | --- | --- |
 | `household_id`, `tax_unit_id`, `spm_unit_id`, `family_id`, `marital_unit_id` | Yes | Put each on every person's row, numbered across the whole file. |
@@ -53,11 +55,13 @@ for column in ["tax_unit_id", "spm_unit_id", "family_id", "marital_unit_id"]:
     people[column] = people.groupby(["household_id", column]).ngroup()
 ```
 
-To see what the simulation loads, run the checks on their own:
+You can inspect how the helper prepares inputs for the base US model.
 
 ```python
 prepared = pe.us.prepare_flat_file(people, year=2024, state="MS")
 ```
+
+Standalone preparation uses the base US variable registry. Pass the original frame directly to `pe.us.flat_file_microsimulation` for inputs added by `reform=` on the default system. With an explicit `tax_benefit_system`, register additional input variables on that system before calling the simulation helper.
 
 `prepare_flat_file` refuses a file that:
 
@@ -70,7 +74,7 @@ With `state` left out, it also refuses a county, tract, block, congressional dis
 
 The helper warns about unused columns and well-formed county FIPS codes absent from the model's lookup. The county formula uses the first county in the state when it resolves an unmatched FIPS. A stored county can take precedence.
 
-When the file records its own geography, preparation fixes each covered year's county from its state and county FIPS inputs or uses the county values the file supplies. Calculating an earlier or later covered year first leaves that county and its benefits unchanged.
+When the file records its own geography, preparation validates state and county inputs for every covered year. The simulation uses the active county formula to infer counties and keeps inferred values out of county storage. Supplied county inputs retain the loader's precedence.
 
 ## Reading results back
 
@@ -84,9 +88,9 @@ people["state_tax"] = sim.calculate("state_income_tax", 2024, map_to="person").v
 
 ## What a state change clears
 
-Passing `state` sets `state_fips` in every year your file holds. It clears county, ZIP code, congressional district, tract and other local geography for every household, including those already in the assigned state. It also clears location-based inputs such as `is_rural`, `in_la`, ACA rating areas, SNAP utility regions, child care regions and HUD rent lookups. Supply source inputs for the outcome you want to measure. A stored outcome such as eligibility or tax can override its formula.
+Passing `state` sets `state_fips` in every year your file holds. It clears county, ZIP code, congressional district, tract and other local geography for every household, including those already in the assigned state. It also clears location-based inputs such as `is_rural`, `in_la`, ACA rating areas, SNAP utility regions, household-based child care regions and HUD rent lookups. It preserves supplied provider locations such as Oregon's `or_erdc_provider_area` and Mississippi's `ms_ccpp_facility_location`. A stored outcome such as eligibility or tax can override its formula.
 
-With no county, the model applies county-keyed rules using the first county in the state alphabetically, such as Aitkin County in Minnesota. The bundle defaults to county-based SPM thresholds. The recipe passes `{"geography_kind": "national"}` so every state uses the same national SPM thresholds for the same household inputs. To keep real counties, leave `state` out and run each household where the file records it.
+Rules that read the county enum use the state's first county alphabetically when a county is missing. In Minnesota that is Aitkin County. The bundle defaults to county-based SPM thresholds. The recipe passes `{"geography_kind": "national"}` so every state uses the same national SPM thresholds for the same household inputs. To keep real counties, leave `state` out and run each household where the file records it.
 
 With or without `state`, the helper removes stored copies of what the model derives from the state, such as `state_group`, so the model's formulas run.
 
