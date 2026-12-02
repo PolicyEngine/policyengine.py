@@ -56,13 +56,24 @@ WORKER = {
 }
 
 REFORM_PERIOD = f"{YEAR}-01-01.2100-12-31"
-#: Raises the 12 % federal income tax rate to 17 % and turns on labor-supply
-#: responses with a substitution elasticity of 0.25 for everyone.
+#: Raises the 12 % federal income tax rate to 17 %.
+HIGHER_RATE = {"gov.irs.income.bracket.rates.2": {REFORM_PERIOD: 0.17}}
+#: The same, with labor-supply responses turned on: a substitution
+#: elasticity of 0.25 for everyone.
 HIGHER_RATE_WITH_LABOR_SUPPLY_RESPONSES = {
-    "gov.irs.income.bracket.rates.2": {REFORM_PERIOD: 0.17},
+    **HIGHER_RATE,
     "gov.simulation.labor_supply_responses.elasticities.substitution.all": {
         REFORM_PERIOD: 0.25
     },
+}
+#: Inputs policyengine-us's ``Microsimulation.__init__`` adds to a
+#: simulation's ``input_variables`` whether or not anything stores them.
+POLICYENGINE_US_ADDED_INPUTS = {
+    "employment_income_before_lsr",
+    "self_employment_income_before_lsr",
+    "sstb_self_employment_income_before_lsr",
+    "weekly_hours_worked_before_lsr",
+    "long_term_capital_gains_before_response",
 }
 
 
@@ -168,13 +179,15 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
     simulation = Simulation(
         dataset=_one_adult_dataset(RETIREE),
         tax_benefit_model_version=pe.us.model,
-        policy=HIGHER_RATE_WITH_LABOR_SUPPLY_RESPONSES,
+        policy=HIGHER_RATE,
     )
     simulation.run()
 
     # ``run`` builds the reform's baseline first, then the reform.
     baseline, reform = built_simulations
     assert baseline is reform.baseline
+    # Recording the dataset's columns keeps what the list already held.
+    assert POLICYENGINE_US_ADDED_INPUTS <= set(reform.input_variables)
     for country_simulation in (baseline, reform):
         variables = country_simulation.tax_benefit_system.variables
         stored_columns = {
