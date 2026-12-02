@@ -158,9 +158,12 @@ records both spellings, each exact key selects its own artifact.
 by artifact filename stem and year. Request distinct artifacts with the same
 stem separately so their result keys stay unique.
 
-Load the default dataset's current year files with `load_datasets`. Use
-`ensure_datasets` to regenerate managed flat year files that lack a source
-SHA-256.
+Load the default dataset's current year files with `load_datasets`. For a
+bundled US dataset, PolicyEngine.py writes year files straight into the data
+folder unless the bundle lists two artifacts with the same stem. Each of these
+flat year files records its source SHA-256. `load_datasets` refuses one whose
+recorded hash is missing or differs from the bundle's pin, and
+`ensure_datasets` regenerates it.
 
 ```python
 pe.us.load_datasets()  # or pe.uk.load_datasets()

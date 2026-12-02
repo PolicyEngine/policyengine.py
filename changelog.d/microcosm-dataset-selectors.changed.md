@@ -1,0 +1,1 @@
+Managed US flat year files now record their source SHA-256. `load_datasets` refuses a managed flat year file whose recorded hash is missing or differs from the bundle's pin, so year files written by earlier releases need regenerating once; `ensure_datasets` regenerates them.
