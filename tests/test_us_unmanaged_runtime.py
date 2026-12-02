@@ -684,6 +684,7 @@ def certified_us_run(tmp_path_factory):
         "wheel",
         "wheel-name",
         "wheel-sha",
+        "fingerprint",
         None,
     ],
 )
@@ -747,6 +748,8 @@ def test_supplied_run_record_tro_matches_certified_us_bundle(
         performance["pe:coreBinding"] = "certified"
     if mismatch == "core-version":
         performance["pe:certifiedForCoreVersion"] = "3.34.9"
+    if mismatch == "fingerprint":
+        composition["trov:hasFingerprint"]["trov:sha256"] = "0" * 64
     if mismatch in {"wheel", "wheel-name", "wheel-sha"}:
         uk_tro = json.loads((bundle_dir / "uk.trace.tro.jsonld").read_text())
         uk_node = uk_tro["@graph"][0]

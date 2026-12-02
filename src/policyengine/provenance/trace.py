@@ -628,7 +628,8 @@ def _validate_supplied_bundle_tro(
             if artifact["@id"].endswith("/model_wheel")
         ]
         performance = node["trov:hasPerformance"]
-        extract_bundle_tro_reference(tro)
+        claimed_fingerprint = extract_bundle_tro_reference(tro)["fingerprint"]
+        artifact_hashes = [artifact["trov:sha256"] for artifact in artifacts]
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise ValueError("Supplied bundle TRO has invalid bundle provenance") from error
 
@@ -677,6 +678,12 @@ def _validate_supplied_bundle_tro(
         or wheel_artifacts[0].get("trov:sha256") != model_package.sha256
     ):
         raise ValueError("Supplied bundle TRO refers to a different model wheel")
+
+    # The run record cites this fingerprint, so it must match the artifacts.
+    if compute_trace_composition_fingerprint(artifact_hashes) != claimed_fingerprint:
+        raise ValueError(
+            "Supplied bundle TRO has a composition fingerprint its artifacts don't match"
+        )
 
 
 def extract_bundle_tro_reference(tro: Mapping) -> dict[str, Any]:
