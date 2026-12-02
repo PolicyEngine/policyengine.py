@@ -20,10 +20,7 @@ from policyengine.outputs import (
     configure_labor_supply_response_variables,
     validate_program_statistics_config,
 )
-from policyengine.outputs.change_aggregate import (
-    ChangeAggregate,
-    ChangeAggregateType,
-)
+from policyengine.outputs.change_aggregate import sum_change
 from policyengine.outputs.decile_impact import (
     DecileImpact,
     calculate_decile_impacts,
@@ -66,16 +63,28 @@ UK_PROGRAMS: dict[str, dict] = {
     "state_pension": {"is_tax": False},
 }
 
-# The UK model's government accounts, which the budgetary impact totals:
-# ``gov_tax`` (every tax the government raises in respect of a household,
-# employer National Insurance included) and ``gov_spending`` (every benefit
-# and other programme it pays for). Their difference is ``gov_balance``.
+# The UK model's government accounts, which name the two sides of the budgetary
+# impact: ``gov_tax`` (every tax the government raises in respect of a
+# household, employer National Insurance included) and ``gov_spending`` (every
+# benefit and other programme it pays for). Their difference is ``gov_balance``.
 BUDGETARY_IMPACT_VARIABLES: tuple[str, str] = ("gov_tax", "gov_spending")
 
-# Neither account is in the default UK output, so both are materialized
-# before the reform simulations run.
+# What the spending side totals. policyengine-uk's ``gov_spending`` leaves out
+# what the benefit uprating reforms pay (``gov.contrib.benefit_uprating``),
+# which ``household_benefits`` counts, so a benefit uprating reform would cost
+# nothing. Until it counts them, this totals the same spending itself: the
+# household benefits, plus the two terms ``gov_spending`` adds to them.
+SPENDING_TERMS: tuple[str, ...] = (
+    "household_benefits",
+    "lifetime_isa_bonus",
+    "other_public_spending_budget_change",
+)
+
+# ``household_benefits`` is in the default UK output. The rest is not, so it is
+# materialized before the simulations run.
 _BUDGETARY_IMPACT_EXTRA_VARIABLES: dict[str, list[str]] = {
-    "household": list(BUDGETARY_IMPACT_VARIABLES),
+    "household": ["gov_tax", "other_public_spending_budget_change"],
+    "person": ["lifetime_isa_bonus"],
 }
 
 
@@ -99,8 +108,8 @@ class BudgetaryImpact(BaseModel):
     spending: float = Field(
         ...,
         description=(
-            "Change in government spending (gov_spending), GBP; positive "
-            "means more spending."
+            "Change in government spending (gov_spending, and what the benefit "
+            "uprating reforms pay), GBP; positive means more spending."
         ),
     )
 
@@ -111,35 +120,17 @@ class BudgetaryImpact(BaseModel):
         return self.tax_revenue - self.spending
 
 
-def _sum_change(
-    baseline_simulation: Simulation,
-    reform_simulation: Simulation,
-    variable: str,
-) -> float:
-    """Reform minus baseline total for a variable."""
-    agg = ChangeAggregate(
-        baseline_simulation=baseline_simulation,
-        reform_simulation=reform_simulation,
-        variable=variable,
-        aggregate_type=ChangeAggregateType.SUM,
-    )
-    agg.run()
-    return float(agg.result)
+def configure_budgetary_impact_variables(*simulations: Simulation) -> None:
+    """Materialize what the budgetary impact totals in the simulations' outputs.
 
-
-def configure_budgetary_impact_variables(
-    baseline_simulation: Simulation,
-    reform_simulation: Simulation,
-) -> None:
-    """Materialize ``gov_tax`` and ``gov_spending`` in the reform outputs.
-
-    Neither is in the default UK output, so both are added as extra output
-    variables before the simulations run. Call this before
-    :meth:`Simulation.ensure` so they are present when
-    :func:`calculate_budgetary_impact` reads them.
+    ``gov_tax`` and two of ``SPENDING_TERMS`` are not in the default UK output,
+    so they are added as extra output variables before the simulations run. Call
+    this before :meth:`Simulation.ensure`, so that they are present when
+    :func:`calculate_budgetary_impact` reads them. It takes any number of
+    simulations: a precomputed baseline has no reform to go with it.
     """
-    add_extra_variables(baseline_simulation, _BUDGETARY_IMPACT_EXTRA_VARIABLES)
-    add_extra_variables(reform_simulation, _BUDGETARY_IMPACT_EXTRA_VARIABLES)
+    for simulation in simulations:
+        add_extra_variables(simulation, _BUDGETARY_IMPACT_EXTRA_VARIABLES)
 
 
 def calculate_budgetary_impact(
@@ -148,26 +139,43 @@ def calculate_budgetary_impact(
 ) -> BudgetaryImpact:
     """Return a UK reform's budgetary impact from the government's accounts.
 
-    ``tax_revenue`` is the reform-minus-baseline weighted total of
-    ``gov_tax`` and ``spending`` that of ``gov_spending``; ``total`` is their
-    difference, the change in ``gov_balance``.
+    ``tax_revenue`` is the reform-minus-baseline weighted total of ``gov_tax``,
+    and ``spending`` that of the government's spending; ``total`` is their
+    difference, the change in the government's balance.
 
     The totals are the government's, not the household totals
-    ``household_tax`` and ``household_benefits``: ``household_tax`` leaves out
-    employer National Insurance, which employers pay. Under policyengine-uk's
-    default incidence an employer NI change moves employees' pay, so a total
-    of household taxes would count the income tax and NI on that pay change
-    but not the employer NI receipts behind it.
+    ``household_tax`` and ``household_benefits``. They differ in these terms:
 
-    ``gov_tax`` and ``gov_spending`` are not in the default UK output: call
+    - ``gov_tax`` counts employer National Insurance, which employers pay and
+      ``household_tax`` leaves out. Under policyengine-uk's default incidence an
+      employer NI change moves employees' pay, so a total of household taxes
+      would count the income tax and NI on that pay change but not the employer
+      NI receipts behind it. ``household_tax`` holds shares of the change
+      instead, which are not revenue of their own.
+    - ``gov_tax`` counts the Lifetime ISA withdrawal charge, and spending the
+      Lifetime ISA bonus.
+    - Spending counts ``other_public_spending_budget_change``, which only a
+      reform sets.
+
+    ``gov_tax`` holds VAT and private school VAT as levels where
+    ``household_tax`` holds their changes from baseline, which are the same
+    change.
+
+    Spending is totalled from ``SPENDING_TERMS`` rather than read from
+    ``gov_spending``, which leaves out what the benefit uprating reforms pay.
+
+    ``gov_tax`` and the terms are not all in the default UK output: call
     :func:`configure_budgetary_impact_variables` before the simulations run.
     :func:`economic_impact_analysis` calls neither, because it also runs on
-    stored outputs that hold neither column.
+    stored outputs that hold none of them.
     """
-    tax_variable, spending_variable = BUDGETARY_IMPACT_VARIABLES
+    tax_variable, _ = BUDGETARY_IMPACT_VARIABLES
     return BudgetaryImpact(
-        tax_revenue=_sum_change(baseline_simulation, reform_simulation, tax_variable),
-        spending=_sum_change(baseline_simulation, reform_simulation, spending_variable),
+        tax_revenue=sum_change(baseline_simulation, reform_simulation, tax_variable),
+        spending=sum(
+            sum_change(baseline_simulation, reform_simulation, variable)
+            for variable in SPENDING_TERMS
+        ),
     )
 
 

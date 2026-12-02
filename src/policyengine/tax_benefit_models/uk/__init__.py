@@ -20,6 +20,7 @@ if find_spec("policyengine_uk") is not None:
     from .analysis import (
         BudgetaryImpact,
         calculate_budgetary_impact,
+        configure_budgetary_impact_variables,
         economic_impact_analysis,
     )
     from .datasets import (
@@ -61,6 +62,7 @@ if find_spec("policyengine_uk") is not None:
         "calculate_household",
         "economic_impact_analysis",
         "calculate_budgetary_impact",
+        "configure_budgetary_impact_variables",
         "BudgetaryImpact",
         "ProgramStatistics",
         "LaborSupplyResponse",

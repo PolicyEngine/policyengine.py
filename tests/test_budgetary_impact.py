@@ -1,6 +1,6 @@
 """Tests for federal/state/unattributed budgetary impact partitioning.
 
-The unit tests patch ``_sum_change`` and feed mocked reform-minus-baseline
+The unit tests patch ``sum_change`` and feed mocked reform-minus-baseline
 deltas, so they exercise the partition arithmetic in isolation. The
 integration test at the bottom runs ``calculate_budgetary_impact`` against a
 tiny hand-built US output simulation so that every variable name it references
@@ -41,7 +41,7 @@ BUDGETARY_IMPACT_VARIABLES = (
 
 
 def _fake_sum_change_factory(variable_to_delta: dict[str, float]):
-    """Return a fake _sum_change that looks up deltas by variable name."""
+    """Return a fake sum_change that looks up deltas by variable name."""
 
     def fake_sum_change(baseline_sim, reform_sim, variable):
         return variable_to_delta.get(variable, 0.0)
@@ -54,7 +54,7 @@ def _budgetary_impact_from_deltas(
 ) -> BudgetaryImpact:
     with (
         patch(
-            "policyengine.tax_benefit_models.us.analysis._sum_change",
+            "policyengine.tax_benefit_models.us.analysis.sum_change",
             side_effect=_fake_sum_change_factory(deltas),
         ),
         patch(

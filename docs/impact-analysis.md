@@ -57,14 +57,10 @@ if hasattr(analysis, "wealth_decile_impacts"):
 analysis.reform_inequality.gini - analysis.baseline_inequality.gini
 ```
 
-For a UK reform's budgetary impact, call `pe.uk.calculate_budgetary_impact`. It returns the changes in the government's tax revenue (`gov_tax`, employer National Insurance included) and spending (`gov_spending`), and their difference, `total`, positive when the government is better off. Neither account is a default UK output, so add both to the simulations before they run:
+For a UK reform's budgetary impact, call `pe.uk.calculate_budgetary_impact`. It returns the changes in the government's tax revenue (`gov_tax`, employer National Insurance included) and spending (the household benefits, the Lifetime ISA bonus and any public spending a reform sets), and their difference, `total`, positive when the government is better off. Not all of that is in the default UK output, so configure the simulations before they run:
 
 ```python
-from policyengine.tax_benefit_models.uk.analysis import (
-    configure_budgetary_impact_variables,
-)
-
-configure_budgetary_impact_variables(baseline, reformed)
+pe.uk.configure_budgetary_impact_variables(baseline, reformed)
 budget = pe.uk.calculate_budgetary_impact(baseline, reformed)
 budget.total
 ```
