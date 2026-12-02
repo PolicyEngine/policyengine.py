@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from policyengine.outputs.inequality import _gini
+from policyengine.outputs.inequality import _gini, _weighted_income_total
 
 INCOMES = st.floats(min_value=0, max_value=10_000, allow_subnormal=False)
 WEIGHTS = st.floats(min_value=0.125, max_value=32)
@@ -115,6 +115,19 @@ def test_gini_is_zero_after_splitting_a_weight_when_weighted_incomes_cancel():
     assert _gini(np.array([-2, 1, 1, 1]), np.array([0.01, 0.005, 0.005, 0.01])) == 0.0
 
 
+def test_gini_is_zero_when_distinct_incomes_and_unequal_weights_cancel():
+    assert _gini(np.array([-3.0, 1.0, 4.0]), np.array([0.01, 0.01, 0.005])) == 0.0
+
+
+def test_gini_retains_weighted_income_sign_when_products_underflow():
+    smallest_subnormal = 2.0**-1074
+    values = np.array([-smallest_subnormal] * 4 + [smallest_subnormal])
+    weights = np.array([0.5] * 4 + [0.75])
+
+    assert _weighted_income_total(values, weights) == -smallest_subnormal
+    assert _gini(values, weights) == pytest.approx(-48 / 55, rel=1e-15, abs=0)
+
+
 def _exact_gini(values, weights):
     rows = list(zip(map(Fraction, values.tolist()), map(Fraction, weights.tolist())))
     total_weight = sum(weight for _, weight in rows)
@@ -127,6 +140,25 @@ def _exact_gini(values, weights):
         for (left, left_weight), (right, right_weight) in combinations(rows, 2)
     )
     return pairwise_differences / (total_weight * total_income)
+
+
+@pytest.mark.parametrize(
+    ("values", "weights"),
+    [
+        ([-9.9792015476736e291, np.finfo(np.float64).max], [1.0, 1.0]),
+        ([0.0, 1.0], [2.0**1023] * 2),
+        ([0.0, 4.0], [2.0**1022] * 2),
+        ([-np.finfo(np.float64).max, 4.0, np.finfo(np.float64).max], [1.0] * 3),
+    ],
+    ids=["income-gap", "weight-sum", "weighted-income", "absolute-income-sum"],
+)
+def test_gini_matches_pairwise_oracle_for_extreme_finite_values(values, weights):
+    values = np.array(values)
+    weights = np.array(weights)
+    expected = float(_exact_gini(values, weights))
+
+    with np.errstate(over="raise", invalid="raise"):
+        assert _gini(values, weights) == pytest.approx(expected, rel=1e-15, abs=0)
 
 
 @pytest.mark.parametrize("direction", [-np.inf, np.inf], ids=["negative", "positive"])
