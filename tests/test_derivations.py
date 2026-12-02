@@ -393,7 +393,7 @@ def test_narration_readme_scopes_credentials_to_the_provider():
     )
 
 
-@pytest.mark.parametrize("max_tokens", [None, 512])
+@pytest.mark.parametrize("max_tokens", [None, 512, 8192])
 @pytest.mark.parametrize("stop_reason", ["end_turn", "refusal"])
 @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "anthropic/claude-sonnet-5-5"])
 def test_narration_litellm_provider_translation_offline(
