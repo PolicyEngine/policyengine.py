@@ -103,8 +103,6 @@ LOCAL_GEOGRAPHY = (
     "mo_ccs_region",
     "ne_child_care_subsidy_location",
     "nv_ccdp_region",
-    "ny_ccap_county_group",
-    "oh_ccap_county_rate_category",
     "pa_ccw_region",
     "pa_ccw_stepparent_county_group",
     "pa_tanf_county_group",
@@ -698,7 +696,11 @@ def prepare_flat_file(
 
     Returns:
         A new frame, leaving ``people`` as it was. Results come back with
-        groups in the order the file first names them.
+        groups in the order the file first names them. The frame holds no
+        county inputs for years without a supplied county, so a simulation
+        that loads it directly can carry a county it infers for one year into
+        another. Pass the original frame to ``flat_file_microsimulation`` for
+        results.
     """
     from policyengine_us.system import system
 

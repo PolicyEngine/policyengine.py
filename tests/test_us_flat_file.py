@@ -932,8 +932,6 @@ LOCATION_INPUTS = (
     "mo_ccs_region",
     "ne_child_care_subsidy_location",
     "nv_ccdp_region",
-    "ny_ccap_county_group",
-    "oh_ccap_county_rate_category",
     "pa_ccw_region",
     "pa_ccw_stepparent_county_group",
     "pa_tanf_county_group",
@@ -1007,16 +1005,36 @@ def test_state_assignment_preserves_oregon_provider_area_for_reimbursement():
             "or_erdc_monthly_care_hours__2024-06": 158,
         },
     )
-    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="OR", spm=NATIONAL_SPM)
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="OR", spm=NATIONAL_SPM
+    )
     assert sim.calculate("or_erdc_maximum_monthly_rate", "2024-06").tolist() == [1041]
 
 
-def test_state_assignment_preserves_mississippi_facility_location():
-    people = one_person_households([0]).assign(
-        state_fips=MISSISSIPPI, ms_ccpp_facility_location="METRO"
+@pytest.mark.parametrize(
+    ("state", "name"),
+    [
+        ("MS", "ms_ccpp_facility_location"),
+        ("NY", "ny_ccap_county_group"),
+        ("OH", "oh_ccap_county_rate_category"),
+    ],
+)
+def test_state_assignment_preserves_supplied_provider_county_proxies(state, name):
+    # The model uses household county as a proxy for the provider's location
+    # for these rate inputs, so a supplied provider location must survive.
+    people = one_person_households([0]).assign(state_fips=US_STATE_FIPS[state])
+    clean = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state=state, spm=NATIONAL_SPM
     )
-    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS", spm=NATIONAL_SPM)
-    assert sim.calculate("ms_ccpp_facility_location", YEAR).tolist() == ["METRO"]
+    variable = clean.tax_benefit_system.get_variable(name, check_existence=True)
+    inferred = clean.calculate(name, YEAR).tolist()[0]
+    supplied = next(
+        member.name for member in variable.possible_values if member.name != inferred
+    )
+    sim = pe.us.flat_file_microsimulation(
+        people.assign(**{name: supplied}), year=YEAR, state=state, spm=NATIONAL_SPM
+    )
+    assert sim.calculate(name, YEAR).tolist() == [supplied]
 
 
 @pytest.mark.parametrize("order", [(2023, 2024), (2024, 2023)])
