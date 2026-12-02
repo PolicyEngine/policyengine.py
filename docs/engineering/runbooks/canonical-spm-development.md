@@ -1,9 +1,9 @@
-# Canonical SPM wrapper development and remaining release gates
+# Canonical SPM wrapper development history
 
-This runbook records the historical SPM development procedure. The checked-in
-6.20.2 bundle pins US 2.2.2, Core 3.34.10, UK 2.177.7 and spm-calculator 1.1.0.
-The US certificate covers `populace-us-2024-spm-20260915`. The `ce_trend` county
-forecast for vintage 2020 has SHA-256
+At wrapper release 6.20.2, the bundle pinned US 2.2.2, Core 3.34.10, UK 2.177.7
+and spm-calculator 1.1.0. That release's US certificate covers
+`populace-us-2024-spm-20260915`. Its `ce_trend` county forecast for vintage
+2020 has SHA-256
 `335e6755dc8e0bd883e09b76c2bd53a5315683773e44d50085c7d6b8832b6291`.
 
 The configuration accepts exactly `forecast_content_sha256`, `scenario`,
@@ -135,8 +135,8 @@ hashed `runtime_dependency` scoped to the US, adds it to US/models/dev extras,
 and preserves UK requirements. The version must come from the real release;
 local wheel metadata is not proof of registry publication.
 
-Both `bundle.py check` and `bundle.py check --published-spm` pass on the
-checked-in bundle. The published check verifies the measurement pin and
+Both `bundle.py check` and `bundle.py check --published-spm` passed for wrapper
+release 6.20.2. The published check verifies the measurement pin and
 calculator dependency metadata and rejects development fixtures.
 
 ## Historical pre-promotion checklist
@@ -184,5 +184,5 @@ calculator dependency metadata and rejects development fixtures.
 No release, publication, deployment, full population run or data certification
 was performed by this wrapper tooling work.
 
-Both vendored TRACE sidecars bind the checked-in manifest SHA-256
+Both vendored TRACE sidecars at wrapper release 6.20.2 bind manifest SHA-256
 `07da3cc8567ce06d61b1dddbcb038e484865231827d6ec4bd0d40046aed96e3b`.

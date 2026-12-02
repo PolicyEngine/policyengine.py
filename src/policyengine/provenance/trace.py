@@ -622,6 +622,11 @@ def _validate_supplied_bundle_tro(
         (dataset_artifact,) = (
             artifact for artifact in artifacts if artifact["@id"].endswith("/dataset")
         )
+        wheel_artifacts = [
+            artifact
+            for artifact in artifacts
+            if artifact["@id"].endswith("/model_wheel")
+        ]
         performance = node["trov:hasPerformance"]
         extract_bundle_tro_reference(tro)
     except (AttributeError, KeyError, TypeError, ValueError) as error:
@@ -648,14 +653,30 @@ def _validate_supplied_bundle_tro(
             "Supplied bundle TRO refers to a different certified data build"
         )
 
+    # An omitted binding and "bundle_pin" both follow the manifest's Core pin.
+    core_binding = performance.get("pe:coreBinding")
+    core_bindings_match = core_binding == certification.core_binding or (
+        certification.certified_for_core_version is None
+        and core_binding in (None, "bundle_pin")
+        and certification.core_binding in (None, "bundle_pin")
+    )
     if (
         performance.get("pe:certifiedForModelVersion")
         != certification.certified_for_model_version
         or performance.get("pe:certifiedForCoreVersion")
         != certification.certified_for_core_version
-        or performance.get("pe:coreBinding") != certification.core_binding
+        or not core_bindings_match
     ):
         raise ValueError("Supplied bundle TRO refers to a different certified runtime")
+
+    model_package = manifest.model_package
+    if model_package.sha256 is not None and (
+        len(wheel_artifacts) != 1
+        or wheel_artifacts[0].get("schema:name")
+        != f"{model_package.name}=={model_package.version} wheel"
+        or wheel_artifacts[0].get("trov:sha256") != model_package.sha256
+    ):
+        raise ValueError("Supplied bundle TRO refers to a different model wheel")
 
 
 def extract_bundle_tro_reference(tro: Mapping) -> dict[str, Any]:

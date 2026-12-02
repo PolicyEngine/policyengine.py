@@ -49,6 +49,7 @@ from .legacy_spm import (
 )
 from .legacy_spm.independence import INDEPENDENCE_ROLE
 from .legacy_spm.model_adapter import UNIVERSE_VARIABLE
+from .legacy_spm.universe import person_link
 from .spm import (
     SPMProvenance,
     SPMSelection,
@@ -289,14 +290,13 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         # Legacy SPM validates or derives its declarations before scoping.
         if legacy_profile is not None:
             tables = dataset.data.entity_data
-            legacy_columns = (
-                {
+            if stored_legacy is None:
+                person = tables["person"]
+                legacy_columns = {
                     "person": [
                         "person_id",
-                        "person_spm_unit_id",
-                        "spm_unit_id",
-                        "person_household_id",
-                        "household_id",
+                        person_link(person, "spm_unit"),
+                        person_link(person, "household"),
                         "person_support_channel",
                         "RELSHIPP",
                         "is_household_head",
@@ -305,9 +305,11 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                     ],
                     "household": ["household_id", "TYPEHUGQ"],
                 }
-                if stored_legacy is None
-                else {"person": [INDEPENDENCE_ROLE], "spm_unit": [UNIVERSE_VARIABLE]}
-            )
+            else:
+                legacy_columns = {
+                    "person": [INDEPENDENCE_ROLE],
+                    "spm_unit": [UNIVERSE_VARIABLE],
+                }
             for entity, columns in legacy_columns.items():
                 frame = pd.DataFrame(tables[entity])
                 _hash_input_table(

@@ -669,33 +669,127 @@ def certified_us_run(tmp_path_factory):
     return simulation
 
 
-@pytest.mark.parametrize("mismatch", ["country", "bundle", "build", "runtime", None])
+@pytest.mark.parametrize(
+    "publisher_available", [False, True], ids=["offline", "publisher"]
+)
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        "country",
+        "bundle",
+        "build",
+        "runtime",
+        "core-binding",
+        "core-version",
+        "wheel",
+        "wheel-name",
+        "wheel-sha",
+        None,
+    ],
+)
 def test_supplied_run_record_tro_matches_certified_us_bundle(
-    certified_us_run, tmp_path, mismatch
+    certified_us_run, monkeypatch, tmp_path, mismatch, publisher_available
 ):
     import json
     from pathlib import Path
+
+    from policyengine.provenance import manifest
+    from policyengine.provenance.trace import compute_trace_composition_fingerprint
+
+    def load_publisher_manifest(country):
+        assert country == "us"
+        if not publisher_available:
+            raise DataReleaseManifestUnavailableError("test offline manifest")
+        bundle = get_release_manifest(country)
+        certificate = bundle.certification
+        return manifest.DataReleaseManifest.model_validate(
+            {
+                "schema_version": 1,
+                "data_package": bundle.data_package,
+                "build": {
+                    "build_id": certificate.data_build_id,
+                    "built_with_model_package": {
+                        "name": bundle.model_package.name,
+                        "version": certificate.built_with_model_version,
+                        "data_build_fingerprint": certificate.data_build_fingerprint,
+                    },
+                },
+                "compatible_model_packages": [
+                    {
+                        "name": bundle.model_package.name,
+                        "specifier": f"=={certificate.certified_for_model_version}",
+                    }
+                ],
+            }
+        )
+
+    monkeypatch.setattr(manifest, "get_data_release_manifest", load_publisher_manifest)
+    monkeypatch.setattr(
+        certified_us_run.tax_benefit_model_version, "data_certification", None
+    )
 
     country = "uk" if mismatch == "country" else "us"
     bundle_dir = Path(us_model.__file__).resolve().parents[2] / "data/bundle"
     bundle_tro = json.loads((bundle_dir / f"{country}.trace.tro.jsonld").read_text())
     node = bundle_tro["@graph"][0]
+    composition = node["trov:hasComposition"]
+    artifacts = composition["trov:hasArtifact"]
+    performance = node["trov:hasPerformance"]
     if mismatch == "bundle":
-        artifacts = node["trov:hasComposition"]["trov:hasArtifact"]
         next(item for item in artifacts if item["@id"].endswith("/bundle_manifest"))[
             "trov:sha256"
         ] = "0" * 64
     if mismatch == "build":
-        node["trov:hasPerformance"]["pe:dataBuildId"] = "another-build"
+        performance["pe:dataBuildId"] = "another-build"
     if mismatch == "runtime":
-        node["trov:hasPerformance"]["pe:certifiedForModelVersion"] = "2.3.0"
+        performance["pe:certifiedForModelVersion"] = "2.3.0"
+    if mismatch == "core-binding":
+        performance["pe:coreBinding"] = "certified"
+    if mismatch == "core-version":
+        performance["pe:certifiedForCoreVersion"] = "3.34.9"
+    if mismatch in {"wheel", "wheel-name", "wheel-sha"}:
+        uk_tro = json.loads((bundle_dir / "uk.trace.tro.jsonld").read_text())
+        uk_node = uk_tro["@graph"][0]
+        uk_artifacts = uk_node["trov:hasComposition"]["trov:hasArtifact"]
+        wheel = next(item for item in artifacts if item["@id"].endswith("/model_wheel"))
+        uk_wheel = next(
+            item for item in uk_artifacts if item["@id"].endswith("/model_wheel")
+        )
+        if mismatch in {"wheel", "wheel-name"}:
+            wheel["schema:name"] = uk_wheel["schema:name"]
+        if mismatch in {"wheel", "wheel-sha"}:
+            wheel["trov:sha256"] = uk_wheel["trov:sha256"]
+        if mismatch == "wheel":
+            us_locations = node["trov:hasArrangement"][0]["trov:hasArtifactLocation"]
+            uk_locations = uk_node["trov:hasArrangement"][0]["trov:hasArtifactLocation"]
+            us_location = next(
+                item
+                for item in us_locations
+                if item["trov:hasArtifact"]["@id"] == wheel["@id"]
+            )
+            uk_location = next(
+                item
+                for item in uk_locations
+                if item["trov:hasArtifact"]["@id"] == uk_wheel["@id"]
+            )
+            us_location["trov:hasLocation"] = uk_location["trov:hasLocation"]
+        composition["trov:hasFingerprint"]["trov:sha256"] = (
+            compute_trace_composition_fingerprint(
+                item["trov:sha256"] for item in artifacts
+            )
+        )
 
     output = tmp_path / "run-record"
     if mismatch is None:
         record = certified_us_run.write_run_record(output, bundle_tro=bundle_tro)
         assert json.loads(record.paths["bundle_tro"].read_text()) == bundle_tro
     else:
-        with pytest.raises(ValueError, match="Supplied bundle TRO"):
+        message = (
+            "different model wheel"
+            if mismatch in {"wheel", "wheel-name", "wheel-sha"}
+            else "Supplied bundle TRO"
+        )
+        with pytest.raises(ValueError, match=message):
             certified_us_run.write_run_record(output, bundle_tro=bundle_tro)
         assert not output.exists()
 
@@ -1066,16 +1160,12 @@ def test_memory_cache_misses_same_id_and_spm_with_different_input(tmp_path):
         _cache.clear()
 
 
-@pytest.mark.parametrize("change", ["policy", "dynamic", "scope", "columns"])
-def test_us_output_cache_misses_when_the_request_changes(monkeypatch, tmp_path, change):
+@pytest.fixture
+def two_household_us_frames():
     import pandas as pd
 
-    from policyengine.core import Simulation
-    from policyengine.core.scoping_strategy import RowFilterStrategy
-    from policyengine.core.simulation import _cache
-    from tests.test_us_legacy_inputs_integration import _frames, _in_memory_dataset
+    from tests.test_us_legacy_inputs_integration import _frames
 
-    monkeypatch.setattr(us_model.us_latest, "entity_variables", {"tax_unit": ["eitc"]})
     frames = _frames()
     for entity, frame in frames.items():
         second = frame.copy()
@@ -1083,10 +1173,26 @@ def test_us_output_cache_misses_when_the_request_changes(monkeypatch, tmp_path, 
             if column.endswith("_id"):
                 second[column] += 10
         frames[entity] = pd.concat([frame, second], ignore_index=True)
-    frames["person"]["employment_income"] = [8_000, 0, 0, 8_000, 0, 0]
     frames["household"]["state_code"] = ["CA", "NY"]
-    frames["household"]["scope_state"] = ["CA", "NY"]
     frames["household"]["county_fips"] = ["06037", "36061"]
+    return frames
+
+
+@pytest.mark.parametrize("change", ["policy", "dynamic", "scope", "columns"])
+def test_us_output_cache_misses_when_the_request_changes(
+    monkeypatch, tmp_path, two_household_us_frames, change
+):
+    import pandas as pd
+
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+    from policyengine.core.simulation import _cache
+    from tests.test_us_legacy_inputs_integration import _in_memory_dataset
+
+    monkeypatch.setattr(us_model.us_latest, "entity_variables", {"tax_unit": ["eitc"]})
+    frames = two_household_us_frames
+    frames["person"]["employment_income"] = [8_000, 0, 0, 8_000, 0, 0]
+    frames["household"]["scope_state"] = ["CA", "NY"]
     reform = {"gov.irs.credits.eitc.phase_in_rate[2].amount": 0.9}
     request = {
         "policy": {"policy": reform},
@@ -1167,6 +1273,67 @@ def test_us_output_cache_misses_when_the_request_changes(monkeypatch, tmp_path, 
         _cache.clear()
 
 
+@pytest.mark.parametrize("cache", ["memory", "disk"])
+def test_us_output_cache_misses_when_scope_weights_change(
+    monkeypatch, tmp_path, two_household_us_frames, cache
+):
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import WeightReplacementStrategy
+    from policyengine.core.simulation import _cache
+    from tests.test_us_legacy_inputs_integration import _in_memory_dataset
+
+    monkeypatch.setattr(us_model.us_latest, "entity_variables", {"person": ["age"]})
+    monkeypatch.setenv("POLICYENGINE_UK_GEOGRAPHY_DATA_DIR", str(tmp_path))
+    dataset = _in_memory_dataset(tmp_path, two_household_us_frames)
+    year_key = str(dataset.year)
+    weight_file = tmp_path / "weights.h5"
+    lookup_file = tmp_path / "lookup.csv"
+    lookup_file.write_text("code\nR001\n", encoding="utf-8")
+    with h5py.File(weight_file, "w") as file:
+        file.create_dataset(year_key, data=[[2.0, 3.0]])
+
+    strategy = WeightReplacementStrategy(
+        weight_matrix_bucket="test-bucket",
+        weight_matrix_key=weight_file.name,
+        lookup_csv_bucket="test-bucket",
+        lookup_csv_key=lookup_file.name,
+        region_code="R001",
+        download_missing_assets=False,
+    )
+
+    def request():
+        return Simulation(
+            id="same-id-and-scope-assets",
+            dataset=dataset,
+            tax_benefit_model_version=us_model.us_latest,
+            scoping_strategy=strategy,
+        )
+
+    def weights(run):
+        return run.output_dataset.data.household["household_weight"].tolist()
+
+    _cache.clear()
+    try:
+        initial = request()
+        initial.ensure()
+        assert weights(initial) == [2.0, 3.0]
+
+        with h5py.File(weight_file, "r+") as file:
+            file[year_key][0] = [5.0, 7.0]
+        fresh = request()
+        fresh.run()
+        assert weights(fresh) == [5.0, 7.0]
+
+        if cache == "disk":
+            _cache.clear()
+        changed = request()
+        assert changed.storage_id == initial.storage_id
+        changed.ensure()
+        assert weights(changed) == weights(fresh)
+    finally:
+        _cache.clear()
+
+
 def test_us_memory_cache_resolves_each_raw_legacy_file(
     tmp_path, legacy_files, monkeypatch
 ):
@@ -1209,6 +1376,14 @@ def test_us_memory_cache_resolves_each_raw_legacy_file(
             tax_benefit_model_version=us_model.us_latest,
         )
 
+    def request_with_unused_aliases():
+        simulation = request(registered)
+        person = simulation.dataset.data.person
+        for entity in ("household", "spm_unit"):
+            links = person[f"person_{entity}_id"]
+            person[f"{entity}_id"] = [[link] for link in links]
+        return simulation
+
     _cache.clear()
     try:
         original = request(registered)
@@ -1217,10 +1392,36 @@ def test_us_memory_cache_resolves_each_raw_legacy_file(
         same_source.ensure()
         assert same_source.output_dataset is original.output_dataset
 
+        aliased = request_with_unused_aliases()
+        aliased.run()
+        with monkeypatch.context() as m:
+            m.setattr(
+                us_model.PolicyEngineUSLatest,
+                "run",
+                lambda *args: pytest.fail("Recalculated with unused ID aliases"),
+            )
+            memory_hit = request_with_unused_aliases()
+            memory_hit.ensure()
+            assert memory_hit.output_dataset is original.output_dataset
+
+            _cache.clear()
+            disk_hit = request_with_unused_aliases()
+            disk_hit.ensure()
+
+        record_key = legacy_spm_tests.RECORD_KEY
+        registered_record = original.output_dataset.metadata[record_key]
+        for result in (aliased, disk_hit):
+            assert result.output_dataset.metadata[record_key] == registered_record
+            for entity, table in original.output_dataset.data.entity_data.items():
+                pd.testing.assert_frame_equal(
+                    pd.DataFrame(result.output_dataset.data.entity_data[entity]),
+                    pd.DataFrame(table),
+                )
+        assert legacy_spm_tests.runs.sha256_file(registered) == registered_hash
+
         fresh = request(unregistered)
         fresh.run()
-        assert legacy_spm_tests.RECORD_KEY in original.output_dataset.metadata
-        assert legacy_spm_tests.RECORD_KEY not in fresh.output_dataset.metadata
+        assert record_key not in fresh.output_dataset.metadata
         for entity, table in original.dataset.data.entity_data.items():
             pd.testing.assert_frame_equal(
                 pd.DataFrame(table),
@@ -1229,7 +1430,7 @@ def test_us_memory_cache_resolves_each_raw_legacy_file(
 
         changed = request(unregistered)
         changed.ensure()
-        assert legacy_spm_tests.RECORD_KEY not in changed.output_dataset.metadata
+        assert record_key not in changed.output_dataset.metadata
         pd.testing.assert_frame_equal(
             legacy_spm_tests._frame(changed, "spm_unit"),
             legacy_spm_tests._frame(fresh, "spm_unit"),

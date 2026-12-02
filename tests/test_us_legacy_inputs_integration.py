@@ -945,15 +945,47 @@ def test_the_run_record_binds_the_renames_applied(tmp_path):
 
 
 @pytest.mark.parametrize("column", ["ignored_annotation", "household_id"])
-def test_us_run_ignores_list_valued_unread_column(tmp_path, column):
+def test_us_run_ignores_list_valued_unread_column(tmp_path, monkeypatch, column):
+    from policyengine.core.simulation import _cache
+
     frames = _frames()
     # The fixture supplies person_household_id, which takes precedence over household_id.
     frames["person"][column] = [["adult"], [], ["child", "toddler"]]
 
-    annotated = _run(_in_memory_dataset(tmp_path, frames))
-    plain = _run(_in_memory_dataset(tmp_path))
-    for entity in plain.output_dataset.data.entity_data:
-        pd.testing.assert_frame_equal(
-            pd.DataFrame(annotated.output_dataset.data.entity_data[entity]),
-            pd.DataFrame(plain.output_dataset.data.entity_data[entity]),
+    def request(input_frames=None):
+        return pe.Simulation(
+            id="unused-input-column",
+            dataset=_in_memory_dataset(tmp_path, input_frames),
+            tax_benefit_model_version=pe.us.model,
+            extra_variables={
+                "person": ["is_wic_eligible", "wic_if_takes_up", LIVE, "wic"],
+            },
         )
+
+    _cache.clear()
+    try:
+        plain = request()
+        plain.ensure()
+        annotated = request(frames)
+        annotated.run()
+
+        monkeypatch.setattr(
+            PolicyEngineUSLatest,
+            "run",
+            lambda *args: pytest.fail("Recalculated after adding an unread column"),
+        )
+        memory = request(frames)
+        memory.ensure()
+        assert memory.output_dataset is plain.output_dataset
+
+        _cache.clear()
+        disk = request(frames)
+        disk.ensure()
+        for result in (annotated, disk):
+            for entity, expected in plain.output_dataset.data.entity_data.items():
+                pd.testing.assert_frame_equal(
+                    pd.DataFrame(result.output_dataset.data.entity_data[entity]),
+                    pd.DataFrame(expected),
+                )
+    finally:
+        _cache.clear()
