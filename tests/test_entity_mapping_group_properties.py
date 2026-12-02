@@ -18,6 +18,7 @@ import math
 from collections import Counter, namedtuple
 from datetime import timedelta
 from decimal import Decimal
+from enum import Enum
 from itertools import permutations
 
 import numpy as np
@@ -28,6 +29,7 @@ from hypothesis import strategies as st
 from microdf import MicroDataFrame, MicroSeries
 
 from policyengine.core import map_to_entity
+from policyengine.core.dataset import _split_scalar_share
 
 GROUPS = ("tax_unit", "spm_unit", "household")
 COLUMNS = ("value", "other")
@@ -605,6 +607,11 @@ def test_divide_fills_an_unmatched_target_in_a_numpy_timedelta_object_column():
             [timedelta(days=400_000_000), timedelta(days=200_000_000)],
         ),
         (
+            timedelta(microseconds=2**54 + 2),
+            [1, 2],
+            [timedelta(microseconds=2**53 + 1)] * 2,
+        ),
+        (
             timedelta(microseconds=-1),
             [1, 1, 2],
             [timedelta(microseconds=-1), timedelta()],
@@ -613,7 +620,14 @@ def test_divide_fills_an_unmatched_target_in_a_numpy_timedelta_object_column():
         (timedelta(microseconds=3), [1, 2], [timedelta(microseconds=2)] * 2),
         (timedelta(microseconds=-3), [1, 2], [timedelta(microseconds=-2)] * 2),
     ],
-    ids=["large", "negative", "half-to-zero", "half-to-even", "negative-half-to-even"],
+    ids=[
+        "large",
+        "above-float-precision",
+        "negative",
+        "half-to-zero",
+        "half-to-even",
+        "negative-half-to-even",
+    ],
 )
 def test_divide_rounds_python_timedelta_shares_to_even(amount, households, shares):
     data = _one_tax_unit(households, {"value": amount}, as_object=True)
@@ -719,12 +733,51 @@ def test_divide_keeps_floats_in_object_columns_finite():
     assert mapped["value"].tolist() == pytest.approx([largest / 3 * 2, largest / 3])
 
 
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).maxexp <= np.finfo(np.float64).maxexp,
+    reason="np.longdouble has no wider exponent range on this platform",
+)
+def test_divide_keeps_longdouble_pair_shares_finite():
+    amount = np.longdouble("1e400")
+    share = _split_scalar_share(amount, pair_count=1, source_count=2)
+    assert isinstance(share, np.longdouble)
+    assert np.isfinite(share)
+    assert share == amount / np.longdouble(2)
+
+
+@pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
 def test_divide_preserves_a_representable_float16_share_in_an_object_column():
-    data = _one_tax_unit([1] + [2] * 69_999, {"value": np.float16(1)}, as_object=True)
+    amount = np.float16(1)
+    pair_counts = (1, 69_999)
+    expected = [np.float16(count / 70_000) for count in pair_counts]
+    pair_shares = [_split_scalar_share(amount, count, 70_000) for count in pair_counts]
+    assert all(isinstance(share, np.float16) for share in pair_shares)
+    assert pair_shares == expected
+
+    data = _one_tax_unit([1] + [2] * 69_999, {"value": amount}, as_object=True)
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
-    shares = mapped["value"].tolist()
-    assert all(isinstance(share, np.float16) for share in shares)
-    assert shares == [np.float16(1 / 70_000), np.float16(69_999 / 70_000)]
+    assert [float(share) for share in mapped["value"]] == [float(s) for s in expected]
+
+
+@pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
+def test_divide_rounds_a_float16_midpoint_to_even():
+    tick = 2**-24
+    data = _one_tax_unit(
+        [1] * 13 + [None] * 17, {"value": np.float16(15 * tick)}, as_object=True
+    )
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    # The linked share is 15 * 13 / 30 = 6.5 ticks.
+    assert [float(share) for share in mapped["value"]] == [6 * tick]
+
+
+@pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
+def test_divide_accepts_float_enum_members_in_object_columns():
+    class Rate(float, Enum):
+        FULL = 1.0
+
+    data = _one_tax_unit([1, 2], {"value": Rate.FULL}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [0.5, 0.5]
 
 
 def test_divide_gives_integer_columns_float_shares_either_way():

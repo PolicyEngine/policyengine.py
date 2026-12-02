@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import MAX_EMAX, Decimal, localcontext
 from fractions import Fraction
+from math import copysign, ldexp
 from typing import Optional
 from uuid import uuid4
 
@@ -132,15 +133,33 @@ def _split_timedelta_share(
     return np.array(-share if ticks < 0 else share, dtype=value.dtype)[()]
 
 
+def _split_narrow_float_share(
+    value: np.floating, pair_count: int, source_count: int
+) -> np.floating:
+    # Express the value in units of its dtype's smallest subnormal.
+    info = np.finfo(value.dtype)
+    tick_exponent = int(info.minexp - info.nmant)
+    ticks = int(ldexp(abs(float(value)), -tick_exponent))
+    numerator = ticks * pair_count
+
+    # The exact share's magnitude determines how far apart representable
+    # values are. Round once to that spacing, with ties to even.
+    significand_bits = int(info.nmant) + 1
+    shift = max(0, (numerator // source_count).bit_length() - significand_bits)
+    units = round(Fraction(numerator, source_count << shift))
+    return type(value)(copysign(ldexp(units, tick_exponent + shift), value))
+
+
 def _split_scalar_share(value, pair_count: int, source_count: int):
     """Scale an object or timedelta value by the target's member fraction."""
     if isinstance(value, np.floating):
-        # Widen narrow NumPy floats so the divisor stays in range.
+        if value.dtype.itemsize < np.dtype(np.float64).itemsize and np.isfinite(value):
+            return _split_narrow_float_share(value, pair_count, source_count)
         wide_float = np.result_type(value.dtype, np.float64).type
         divisor = wide_float(source_count) / wide_float(pair_count)
         return type(value)(wide_float(value) / divisor)
     if isinstance(value, float):
-        return type(value)(value / (source_count / pair_count))
+        return value / (source_count / pair_count)
     if isinstance(value, Decimal):
         return _split_decimal_share(value, pair_count, source_count)
     if isinstance(value, pd.Timedelta):
@@ -199,6 +218,8 @@ def map_to_entity(
             timedelta shares truncate toward zero in the column's unit or,
             for object columns, in the scalar's unit. Python timedelta
             shares round to the nearest microsecond, with ties to even.
+            Finite narrow NumPy floats in object columns round each pair share
+            to the nearest value in their scalar dtype, with ties to even.
 
             With the same valid links, the direct and person-level routes
             agree in exact arithmetic. Rounding per person can change the
