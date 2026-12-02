@@ -128,6 +128,14 @@ def test_gini_retains_weighted_income_sign_when_products_underflow():
     assert _gini(values, weights) == pytest.approx(-48 / 55, rel=1e-15, abs=0)
 
 
+def test_weighted_income_total_sums_exactly_when_products_overflow():
+    largest = np.finfo(np.float64).max
+
+    assert _weighted_income_total(np.array([-largest, 4.0, largest]), np.ones(3)) == 4.0
+    assert _weighted_income_total(np.array([largest, largest]), np.ones(2)) == np.inf
+    assert _weighted_income_total(np.array([-largest, -largest]), np.ones(2)) == -np.inf
+
+
 def _exact_gini(values, weights):
     rows = list(zip(map(Fraction, values.tolist()), map(Fraction, weights.tolist())))
     total_weight = sum(weight for _, weight in rows)
