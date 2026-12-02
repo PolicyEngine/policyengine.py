@@ -24,7 +24,11 @@ from threading import RLock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
-_COMMAND_IMPORT_LOCK = RLock()
+# Bare, package and file-path imports can create separate dispatcher modules.
+# Keep the lock with the interpreter state that every dispatcher shares.
+_COMMAND_IMPORT_LOCK = vars(sys).setdefault(
+    "_policyengine_bundle_command_import_lock", RLock()
+)
 
 # These are the bare sibling imports used by the commands and their helpers.
 _SIBLING_HELPERS = (
@@ -35,6 +39,28 @@ _SIBLING_HELPERS = (
     "release_lock",
     "spm_bundle",
 )
+# Eager sibling imports retain the module under its bare name.
+_SIBLING_DEPENDENCIES = {
+    "certify_data_release": "generate_bundle_artifacts",
+    "generate_trace_tros": "release_lock",
+    "prepare_package_bundle_update": "generate_bundle_artifacts",
+    "spm_bundle": "generate_bundle_artifacts",
+}
+
+
+def _is_foreign_helper(name: str, module: object) -> bool:
+    source = getattr(module, "__file__", None)
+    # Explicitly injected modules may have no source file.
+    if not source:
+        return False
+    if Path(source).resolve() != SCRIPTS_DIR / f"{name}.py":
+        return True
+    # A local helper may still hold a foreign dependency even after that
+    # dependency has been replaced in sys.modules.
+    dependency = _SIBLING_DEPENDENCIES.get(name)
+    return dependency is not None and _is_foreign_helper(
+        dependency, getattr(module, dependency, None)
+    )
 
 
 @contextmanager
@@ -50,9 +76,7 @@ def _checkout_imports():
             if original_path[:1] != [scripts_dir]:
                 sys.path.insert(0, scripts_dir)
             for name, module in cached.items():
-                source = getattr(module, "__file__", None)
-                # Preserve explicitly injected modules that have no source file.
-                if source and Path(source).resolve() != SCRIPTS_DIR / f"{name}.py":
+                if _is_foreign_helper(name, module):
                     del sys.modules[name]
             yield
         finally:

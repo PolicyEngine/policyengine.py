@@ -38,14 +38,16 @@ if __name__ == "__main__":
     sys.path[:0] = [str(REPO_ROOT / "src"), str(REPO_ROOT / "scripts")]
 
 if __package__:
-    from .generate_bundle_artifacts import generate
+    from . import generate_bundle_artifacts
 else:
-    from generate_bundle_artifacts import generate
+    import generate_bundle_artifacts
 
 from policyengine.provenance.certification import (  # noqa: E402
     REGIONAL_RELEASE_KINDS,
     certify_data_release,
 )
+
+generate = generate_bundle_artifacts.generate
 
 
 def main(argv=None) -> int:

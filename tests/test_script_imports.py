@@ -7,13 +7,14 @@ installs leave behind, as the installed distribution's metadata (#623).
 Scripts can configure the interpreter when run directly. Calling an imported
 script's entry point must restore any temporary changes to the import path.
 
-For successful imports, the probe reports only the names of environment
-variables that changed. Import failures report the exception type and message.
-Subprocess failures report captured output.
+The probe reports a path-change flag and the names of environment variables
+that changed. Import failures also report the exception type. A nonzero
+subprocess exit reports the exit status.
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -57,23 +58,23 @@ results = {}
 for name in names:
     for script in names:
         sys.modules.pop(script, None)
-    path, environment = list(sys.path), dict(os.environ)
+    original_path = sys.path
+    path, environment = list(original_path), dict(os.environ)
+    outcome = {}
     try:
         importlib.import_module(name)
     except BaseException as error:
-        results[name] = {"error": f"{type(error).__name__}: {error!s}"}
-    else:
-        results[name] = {
-            "path_before": path,
-            "path_after": list(sys.path),
-            "environment_changes": [
-                key
-                for key in sorted(set(environment) | set(os.environ))
-                if environment.get(key) != os.environ.get(key)
-            ],
-            "policyengine_imported": "policyengine" in sys.modules,
-        }
-    sys.path[:] = path
+        outcome["error"] = type(error).__name__
+    outcome["path_changed"] = sys.path is not original_path or sys.path != path
+    outcome["environment_changes"] = [
+        key
+        for key in sorted(set(environment) | set(os.environ))
+        if environment.get(key) != os.environ.get(key)
+    ]
+    outcome["policyengine_imported"] = "policyengine" in sys.modules
+    results[name] = outcome
+    original_path[:] = path
+    sys.path = original_path
     os.environ.clear()
     os.environ.update(environment)
 print(json.dumps(results))
@@ -89,17 +90,23 @@ def _run_import_probe(cwd, scripts_dir, names, *, warm=False):
             os.path.abspath(entry) for entry in pythonpath.split(os.pathsep)
         )
     mode = "warm" if warm else "cold"
-    result = subprocess.run(
-        [sys.executable, "-c", PROBE, str(scripts_dir), mode, *names],
-        cwd=cwd,
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return json.loads(result.stdout.splitlines()[-1])
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", PROBE, str(scripts_dir), mode, *names],
+            cwd=cwd,
+            env=environment,
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("Import probe timed out after 300 seconds", pytrace=False)
+    if result.returncode:
+        pytest.fail(f"Import probe exited with status {result.returncode}", pytrace=False)
+    try:
+        return json.loads(result.stdout.splitlines()[-1])
+    except (IndexError, UnicodeDecodeError, json.JSONDecodeError):
+        pytest.fail("Import probe returned invalid JSON", pytrace=False)
 
 
 @pytest.fixture(scope="module")
@@ -118,15 +125,14 @@ def test_the_probe_covers_the_release_scripts():
 @pytest.mark.parametrize("name", SCRIPT_NAMES)
 def test_importing_a_script_leaves_sys_path_alone(script_imports, name):
     outcome = script_imports[name]
-    assert "error" not in outcome, outcome.get("error")
-    before, after = outcome["path_before"], outcome["path_after"]
-    assert after == before, f"importing scripts/{name}.py changed sys.path"
+    assert "error" not in outcome, outcome
+    assert not outcome["path_changed"], f"importing scripts/{name}.py changed sys.path"
 
 
 @pytest.mark.parametrize("name", SCRIPT_NAMES)
 def test_importing_a_script_leaves_the_environment_alone(script_imports, name):
     outcome = script_imports[name]
-    assert "error" not in outcome, outcome.get("error")
+    assert "error" not in outcome, outcome
     assert outcome["environment_changes"] == []
 
 
@@ -145,7 +151,7 @@ def test_import_probe_resolves_relative_pythonpath(tmp_path, monkeypatch):
     outcome = _run_import_probe(child, scripts, ["probe_script"], warm=True)[
         "probe_script"
     ]
-    assert "error" not in outcome, outcome.get("error")
+    assert "error" not in outcome, outcome
 
 
 def test_import_probe_reports_only_changed_environment_names(tmp_path, monkeypatch):
@@ -162,7 +168,7 @@ def test_import_probe_reports_only_changed_environment_names(tmp_path, monkeypat
     outcome = _run_import_probe(tmp_path, tmp_path, ["probe_script"], warm=True)[
         "probe_script"
     ]
-    assert "error" not in outcome, outcome.get("error")
+    assert "error" not in outcome, outcome
     assert outcome["environment_changes"] == [
         "PROBE_ADDED",
         "PROBE_REMOVED",
@@ -170,18 +176,44 @@ def test_import_probe_reports_only_changed_environment_names(tmp_path, monkeypat
     ]
 
 
-def test_import_probe_reports_exception_type_and_message(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROBE_DUMMY_TOKEN", "fixture-value")
+def test_import_probe_reports_only_safe_import_failure_details(tmp_path, monkeypatch):
+    value = "fixture-value"
+    monkeypatch.setenv("PROBE_DUMMY_TOKEN", value)
     (tmp_path / "probe_script.py").write_text(
-        "import os\n"
+        "import os, sys\n"
         "class ProbeError(RuntimeError):\n"
         "    def __format__(self, spec):\n"
         "        return 'extra diagnostic'\n"
-        "raise ProbeError(os.environ.pop('PROBE_DUMMY_TOKEN'))\n"
+        "value = os.environ.pop('PROBE_DUMMY_TOKEN')\n"
+        "sys.path.append(value)\n"
+        "raise ProbeError(value)\n"
     )
 
     outcome = _run_import_probe(tmp_path, tmp_path, ["probe_script"])["probe_script"]
-    assert outcome == {"error": "ProbeError: fixture-value"}
+    assert value not in json.dumps(outcome)
+    assert outcome == {
+        "error": "ProbeError",
+        "path_changed": True,
+        "environment_changes": ["PROBE_DUMMY_TOKEN"],
+        "policyengine_imported": False,
+    }
+
+
+def test_import_probe_reports_only_subprocess_exit_status(tmp_path, monkeypatch):
+    value = "fixture-value"
+    monkeypatch.setenv("PROBE_DUMMY_TOKEN", value)
+    (tmp_path / "probe_script.py").write_text(
+        "import os, sys\n"
+        "value = os.environ['PROBE_DUMMY_TOKEN']\n"
+        "print(value, flush=True)\n"
+        "print(value, file=sys.stderr, flush=True)\n"
+        "os._exit(17)\n"
+    )
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _run_import_probe(tmp_path, tmp_path, ["probe_script"])
+    assert value not in str(failure.value)
+    assert str(failure.value) == "Import probe exited with status 17"
 
 
 def test_cold_import_probe_detects_policyengine_side_effects(tmp_path, monkeypatch):
@@ -195,16 +227,16 @@ def test_cold_import_probe_detects_policyengine_side_effects(tmp_path, monkeypat
     monkeypatch.setenv(SKIP_COUNTRY_IMPORTS, "1")
 
     outcome = _run_import_probe(tmp_path, tmp_path, ["probe_script"])["probe_script"]
-    assert "error" not in outcome, outcome.get("error")
+    assert "error" not in outcome, outcome
     assert "PROBE_COLD_IMPORT" in outcome["environment_changes"]
 
 
 def test_cold_import_of_certify_data_release_leaves_the_interpreter_alone(tmp_path):
     name = "certify_data_release"
     outcome = _run_import_probe(tmp_path, SCRIPTS_DIR, [name])[name]
-    assert "error" not in outcome, outcome.get("error")
+    assert "error" not in outcome, outcome
     assert outcome["policyengine_imported"]
-    assert outcome["path_after"] == outcome["path_before"]
+    assert not outcome["path_changed"]
     assert outcome["environment_changes"] == []
 
 
@@ -338,7 +370,23 @@ assert sys.path == path
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_bundle_main_replaces_a_cached_foreign_tro_helper(tmp_path, monkeypatch):
+def _cache_script(monkeypatch, name, directory):
+    spec = spec_from_file_location(name, directory / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("foreign_generator", "cached_dependency"),
+    [(True, True), (False, True), (False, False)],
+    ids=["foreign-generator", "local-generator", "evicted-dependency"],
+)
+def test_bundle_main_replaces_a_cached_foreign_tro_helper(
+    tmp_path, monkeypatch, foreign_generator, cached_dependency
+):
     from policyengine.provenance import manifest
     from scripts import bundle
 
@@ -354,69 +402,112 @@ def test_bundle_main_replaces_a_cached_foreign_tro_helper(tmp_path, monkeypatch)
     stopped = RuntimeError("Reached the local data-fetch stub")
     monkeypatch.setattr(manifest, "get_data_release_manifest", fetch_data_manifest)
 
-    other = tmp_path / "other"
-    subprocess.run(
-        ["git", "worktree", "add", "--quiet", "--detach", str(other), "HEAD"],
-        cwd=CHECKOUT,
-        check=True,
-        timeout=60,
+    other_scripts = tmp_path / "other" / "scripts"
+    other_scripts.mkdir(parents=True)
+    for filename in ("release_lock.py", "generate_trace_tros.py"):
+        shutil.copyfile(SCRIPTS_DIR / filename, other_scripts / filename)
+    monkeypatch.syspath_prepend(str(other_scripts))
+    release_lock = _cache_script(monkeypatch, "release_lock", other_scripts)
+    generator = _cache_script(
+        monkeypatch,
+        "generate_trace_tros",
+        other_scripts if foreign_generator else SCRIPTS_DIR,
     )
-    try:
-        monkeypatch.syspath_prepend(str(other / "scripts"))
-        foreign = {}
-        for name in ("release_lock", "generate_trace_tros"):
-            spec = spec_from_file_location(name, other / "scripts" / f"{name}.py")
-            module = module_from_spec(spec)
-            monkeypatch.setitem(sys.modules, name, module)
-            spec.loader.exec_module(module)
-            foreign[name] = module
-        path = sys.path[:]
+    if not cached_dependency:
+        monkeypatch.delitem(sys.modules, "release_lock")
+    path, entries = sys.path, sys.path[:]
 
-        with pytest.raises(RuntimeError) as error:
-            bundle.main(["check", "--include-tros"])
+    with pytest.raises(RuntimeError) as error:
+        bundle.main(["check", "--include-tros"])
 
-        assert error.value is stopped
-        assert sys.path == path
-        assert all(sys.modules[name] is module for name, module in foreign.items())
-        assert invoked == [
-            SCRIPTS_DIR / "generate_trace_tros.py",
-            SCRIPTS_DIR / "release_lock.py",
-        ]
-    finally:
-        subprocess.run(
-            ["git", "worktree", "remove", "--force", str(other)],
-            cwd=CHECKOUT,
-            check=True,
-            timeout=60,
-        )
+    assert error.value is stopped
+    assert sys.path is path and sys.path == entries
+    assert sys.modules["generate_trace_tros"] is generator
+    if cached_dependency:
+        assert sys.modules["release_lock"] is release_lock
+    else:
+        assert "release_lock" not in sys.modules
+    assert invoked == [
+        SCRIPTS_DIR / "generate_trace_tros.py",
+        SCRIPTS_DIR / "release_lock.py",
+    ]
+
+
+def test_bundle_main_uses_local_artifacts_for_a_cached_package_updater(
+    tmp_path, monkeypatch
+):
+    from scripts import bundle
+
+    other = tmp_path / "other"
+    for filename in (
+        "scripts/generate_bundle_artifacts.py",
+        "src/policyengine/provenance/bundle_validation.py",
+    ):
+        target = other / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(CHECKOUT / filename, target)
+
+    invoked = []
+    stopped = RuntimeError("Stop before writing the bundle")
+
+    def stop_on_manifest_load(module):
+        def load():
+            invoked.append(Path(module.__file__).resolve())
+            raise stopped
+
+        monkeypatch.setattr(module, "load_bundle_manifest", load)
+
+    artifacts_name = "generate_bundle_artifacts"
+    updater_name = "prepare_package_bundle_update"
+    local_artifacts = _cache_script(monkeypatch, artifacts_name, SCRIPTS_DIR)
+    stop_on_manifest_load(local_artifacts)
+    foreign_artifacts = _cache_script(monkeypatch, artifacts_name, other / "scripts")
+    stop_on_manifest_load(foreign_artifacts)
+    updater = _cache_script(monkeypatch, updater_name, SCRIPTS_DIR)
+    monkeypatch.setitem(sys.modules, artifacts_name, local_artifacts)
+
+    with pytest.raises(RuntimeError) as error:
+        bundle.main(["update-packages", "--uk", "1.0.0"])
+
+    assert error.value is stopped
+    assert invoked == [SCRIPTS_DIR / f"{artifacts_name}.py"]
+    assert sys.modules[artifacts_name] is local_artifacts
+    assert sys.modules[updater_name] is updater
 
 
 @pytest.fixture
-def overlapping_calls():
-    entered = [Event(), Event()]
+def overlapping_calls(monkeypatch):
+    ready = [Event(), Event()]
     release = [Event(), Event()]
     next_call = iter(range(2))
 
     def pause():
         index = next(next_call)
-        entered[index].set()
+        ready[index].set()
         assert release[index].wait(30)
 
-    def run(call):
-        second_started = Event()
+    def run(first, second, second_module, lock_name):
+        lock = getattr(second_module, lock_name)
 
-        def second():
-            second_started.set()
-            return call()
+        class ObservedLock:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    # A holds the lock. Let it finish even though B cannot
+                    # reach the callback yet.
+                    ready[1].set()
+                    lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        monkeypatch.setattr(second_module, lock_name, ObservedLock())
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first_call = pool.submit(call)
+            first_call = pool.submit(first)
             try:
-                assert entered[0].wait(30)
+                assert ready[0].wait(30)
                 second_call = pool.submit(second)
-                assert second_started.wait(30)
-                # Give an unguarded B time to reach its body before A exits.
-                entered[1].wait(2)
+                assert ready[1].wait(30)
                 release[0].set()
                 assert wait([first_call], timeout=30).done
             finally:
@@ -432,6 +523,7 @@ def test_overlapping_bundle_calls_restore_the_import_state(
 ):
     from scripts import bundle
 
+    alias = _cache_script(monkeypatch, "bundle", SCRIPTS_DIR)
     pause, run = overlapping_calls
 
     def check(args):
@@ -439,17 +531,24 @@ def test_overlapping_bundle_calls_restore_the_import_state(
         return 0
 
     monkeypatch.setattr(bundle, "_check", check)
+    monkeypatch.setattr(alias, "_check", check)
     monkeypatch.setattr(sys, "path", [*sys.path, str(SCRIPTS_DIR)])
     name = "generate_trace_tros"
     sentinel = ModuleType(name)
+    sentinel.__file__ = str(SCRIPTS_DIR.parent / "other" / f"{name}.py")
     monkeypatch.setitem(sys.modules, name, sentinel)
     path, entries = sys.path, sys.path[:]
 
-    calls = run(lambda: bundle.main(["check"]))
+    calls = run(
+        lambda: bundle.main(["check"]),
+        lambda: alias.main(["check"]),
+        alias,
+        "_COMMAND_IMPORT_LOCK",
+    )
 
     assert [call.result() for call in calls] == [0, 0]
-    assert sys.modules[name] is sentinel
     assert sys.path is path and sys.path == entries
+    assert sys.modules.get(name) is sentinel
 
 
 def test_overlapping_vector_builds_restore_the_import_state(
@@ -457,6 +556,7 @@ def test_overlapping_vector_builds_restore_the_import_state(
 ):
     from scripts import generate_ordered_scenario_vectors as generator
 
+    alias = _cache_script(monkeypatch, "generate_ordered_scenario_vectors", SCRIPTS_DIR)
     pause, run = overlapping_calls
     build = generator._build_vectors
 
@@ -465,13 +565,16 @@ def test_overlapping_vector_builds_restore_the_import_state(
         return build(modifiers)
 
     monkeypatch.setattr(generator, "_build_vectors", build_after_pause)
+    monkeypatch.setattr(alias, "_build_vectors", build_after_pause)
     name = "tests.ordered_receipt_modifiers"
     sentinel = ModuleType(name)
     monkeypatch.setitem(sys.modules, name, sentinel)
     path, entries = sys.path, sys.path[:]
     expected = json.loads(generator.PATH.read_bytes())
 
-    calls = run(generator.build_vectors)
+    calls = run(
+        generator.build_vectors, alias.build_vectors, alias, "_MODIFIER_IMPORT_LOCK"
+    )
 
     assert sys.path is path and sys.path == entries
     assert ([call.exception() for call in calls], sys.modules.get(name)) == (
@@ -479,6 +582,69 @@ def test_overlapping_vector_builds_restore_the_import_state(
         sentinel,
     )
     assert all(call.result() == expected for call in calls)
+
+
+@pytest.mark.parametrize("script", ["bundle", "generate_ordered_scenario_vectors"])
+def test_maintenance_entry_points_restore_import_state_after_reentry(script):
+    code = """
+import importlib
+import json
+import sys
+from types import ModuleType
+
+name = sys.argv[1]
+script = importlib.import_module(f"scripts.{name}")
+if name == "bundle":
+    def call():
+        return script.main(["check"])
+
+    def build(args):
+        return 0
+
+    callback = "_check"
+    key = "generate_trace_tros"
+    expected = 0
+else:
+    call = script.build_vectors
+    build = script._build_vectors
+    callback = "_build_vectors"
+    key = "tests.ordered_receipt_modifiers"
+    expected = json.loads(script.PATH.read_bytes())
+
+results = []
+entered = False
+
+def reenter(*args):
+    global entered
+    if not entered:
+        entered = True
+        original = sys.modules.get(key)
+        path, entries = sys.path, sys.path[:]
+        results.append(call())
+        assert sys.modules.get(key) is original
+        assert sys.path is path and sys.path == entries
+    elif name == "bundle":
+        sys.modules[key] = ModuleType(key)
+    return build(*args)
+
+setattr(script, callback, reenter)
+sentinel = sys.modules[key] = ModuleType(key)
+path, entries = sys.path, sys.path[:]
+results.append(call())
+assert results == [expected, expected]
+assert sys.modules[key] is sentinel
+assert sys.path is path and sys.path == entries
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, script],
+        cwd=CHECKOUT,
+        env={**os.environ, SKIP_COUNTRY_IMPORTS: "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("seeded", [True, False], ids=["cached", "absent"])

@@ -5,13 +5,13 @@ from __future__ import annotations
 import argparse
 from typing import Any, Mapping
 
-from generate_bundle_artifacts import (
-    BUNDLE_MANIFEST,
-    REPO_ROOT,
-    generate,
-    load_bundle_manifest,
-    write_bundle_manifest,
-)
+import generate_bundle_artifacts
+
+BUNDLE_MANIFEST = generate_bundle_artifacts.BUNDLE_MANIFEST
+REPO_ROOT = generate_bundle_artifacts.REPO_ROOT
+generate = generate_bundle_artifacts.generate
+load_bundle_manifest = generate_bundle_artifacts.load_bundle_manifest
+write_bundle_manifest = generate_bundle_artifacts.write_bundle_manifest
 
 PACKAGE_ARGS = {
     "core": "policyengine-core",

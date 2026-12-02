@@ -26,7 +26,10 @@ from policyengine.provenance.ordered_scenario import (  # noqa: E402
 
 PATH = ROOT / "src/policyengine/data/schemas/ordered_scenario_plan.v1.vectors.json"
 REVISION = {"repository": "PolicyEngine/test", "git_sha": "a" * 40}
-_MODIFIER_IMPORT_LOCK = RLock()
+# Every import alias temporarily uses the same modifier name in sys.modules.
+_MODIFIER_IMPORT_LOCK = vars(sys).setdefault(
+    "_policyengine_ordered_scenario_modifier_import_lock", RLock()
+)
 
 
 def build_vectors():
