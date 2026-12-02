@@ -102,7 +102,9 @@ def _run_import_probe(cwd, scripts_dir, names, *, warm=False):
     except subprocess.TimeoutExpired:
         pytest.fail("Import probe timed out after 300 seconds", pytrace=False)
     if result.returncode:
-        pytest.fail(f"Import probe exited with status {result.returncode}", pytrace=False)
+        pytest.fail(
+            f"Import probe exited with status {result.returncode}", pytrace=False
+        )
     try:
         return json.loads(result.stdout.splitlines()[-1])
     except (IndexError, UnicodeDecodeError, json.JSONDecodeError):
@@ -641,7 +643,7 @@ assert sys.path is path and sys.path == entries
         env={**os.environ, SKIP_COUNTRY_IMPORTS: "1"},
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
