@@ -21,6 +21,7 @@ from policyengine.provenance.manifest import (
     dataset_logical_name,
     get_release_manifest,
     resolve_dataset_reference,
+    resolve_managed_dataset_reference,
 )
 from policyengine.tax_benefit_models.common.model_version import (
     build_runtime_dataset_provenance,
@@ -413,7 +414,8 @@ def create_datasets(
     Write each ``{dataset_stem}_year_{year}.h5`` file under the data folder.
     Distinct bundle artifacts with the same stem use separate subdirectories.
     Stamp each file last with the register of renamed stored inputs and the
-    year-file format revision (see ``legacy_inputs.YEAR_FILE_STAMP_H5_DATASET``).
+    year-file format revision, and record the source SHA-256 for managed flat
+    files (see ``legacy_inputs.YEAR_FILE_STAMP_H5_DATASET``).
     Both ``ensure_datasets`` and ``load_datasets`` check the stamp.
 
     Args:
@@ -429,43 +431,36 @@ def create_datasets(
     from policyengine.tax_benefit_models.us.spm import resolve_spm_selection
 
     dataset_requests: list[Optional[str]] = datasets or [None]
-    sources = [
-        materialize_dataset(
+    locations = _resolve_year_file_locations(
+        datasets or [get_release_manifest("us").default_dataset],
+        data_folder,
+        allow_unmanaged=allow_unmanaged,
+    )
+    result = {}
+    for dataset, (dataset_stem, year_folder, digest) in zip(
+        dataset_requests, locations, strict=True
+    ):
+        source = materialize_dataset(
             "us",
             dataset,
             allow_unmanaged=allow_unmanaged,
             data_dir=Path(data_folder),
         )
-        for dataset in dataset_requests
-    ]
-    source_references = [
-        (
-            source.source_uri,
-            source.bundle_dataset.sha256
-            if source.bundle_dataset is not None
-            else _managed_source_sha256(source.source_uri),
-        )
-        for source in sources
-    ]
-    locations = _year_file_locations(source_references, data_folder)
-    result = {}
-    for source, (_, digest), (dataset_stem, year_folder) in zip(
-        sources, source_references, locations, strict=True
-    ):
-        # An explicit URI can name a bundle artifact without using the verified
-        # materializer. Check it before writing to that artifact's subdirectory.
-        if (
-            year_folder != data_folder
-            and source.bundle_dataset is None
-            and digest is not None
-            and sha256_file(source.path) != digest
-        ):
-            raise ValueError(
-                f"US dataset {source.source_uri!r} does not match its bundle SHA-256."
+        if digest is not None:
+            # Explicit URIs can name pinned artifacts without a verified download.
+            actual_digest = (
+                source.bundle_dataset.sha256
+                if source.bundle_dataset is not None
+                else sha256_file(source.path)
             )
+            if actual_digest != digest:
+                raise ValueError(
+                    f"US dataset {source.source_uri!r} does not match "
+                    "its bundle SHA-256."
+                )
         sim = Microsimulation(dataset=source.path, spm=resolve_spm_selection())
-        # The register the mapping below uses, stamped into each year file.
-        stamp = year_file_stamp()
+        flat_source_sha256 = digest if year_folder == data_folder else None
+        stamp = year_file_stamp(source_sha256=flat_source_sha256)
         # Map stored inputs the engine has since renamed before extracting,
         # so each year's file stores the live input rather than dropping it.
         legacy_input_renames = apply_legacy_input_renames_to_microsimulation(sim)
@@ -705,8 +700,8 @@ def _expected_legacy_spm_profile(dataset: Optional[str]) -> Optional[LegacySPMPr
 
 def _year_file_locations(
     sources: list[tuple[str, Optional[str]]], data_folder: str
-) -> list[tuple[str, str]]:
-    """Return the result stem and cache folder for each source in a batch."""
+) -> list[tuple[str, str, Optional[str]]]:
+    """Return the result stem, cache folder and bundle pin for each source."""
     bundled_digests: dict[str, set[Optional[str]]] = {}
     for reference in get_release_manifest("us").datasets.values():
         bundled_digests.setdefault(Path(reference.path).stem, set()).add(
@@ -717,7 +712,7 @@ def _year_file_locations(
     selected: dict[str, str] = {}
     for uri, digest in sources:
         stem = dataset_logical_name(uri)
-        identity = digest or uri
+        identity = digest or (uri if "://" in uri else str(Path(uri).resolve()))
         if selected.setdefault(stem, identity) != identity:
             raise ValueError(
                 f"Distinct US datasets share the year-file result stem {stem!r}. "
@@ -728,19 +723,42 @@ def _year_file_locations(
             # Use a directory per source once the stem becomes ambiguous.
             directory = hashlib.sha256(identity.encode()).hexdigest()
             folder = f"{data_folder}/.policyengine-us-year-files/{directory}"
-        locations.append((stem, folder))
+        locations.append((stem, folder, digest))
     return locations
 
 
 def _resolve_year_file_locations(
-    datasets: list[str], data_folder: str
-) -> list[tuple[str, str]]:
-    return _year_file_locations(
-        [
-            (resolve_dataset_reference("us", dataset), _managed_source_sha256(dataset))
-            for dataset in datasets
-        ],
-        data_folder,
+    datasets: list[str], data_folder: str, *, allow_unmanaged: Optional[bool] = None
+) -> list[tuple[str, str, Optional[str]]]:
+    """Plan year-file locations without materializing any source artifacts."""
+    manifest = get_release_manifest("us")
+    default_uri = manifest.default_dataset_uri
+    sources = []
+    for dataset in datasets:
+        selector = manifest.default_dataset if dataset == default_uri else dataset
+        if allow_unmanaged is None:
+            uri = resolve_dataset_reference("us", selector)
+        else:
+            uri = resolve_managed_dataset_reference(
+                "us", selector, allow_unmanaged=allow_unmanaged
+            )
+        digest = _managed_source_sha256(selector)
+        if digest is None and uri != selector and "://" in uri:
+            digest = _managed_source_sha256(uri)
+        sources.append((uri, digest))
+    return _year_file_locations(sources, data_folder)
+
+
+def _cached_year_file_problem(
+    filepath: str | Path, dataset: str, flat_source_sha256: Optional[str]
+) -> Optional[str]:
+    # Flat paths do not identify the source. In particular, when a split stem
+    # converges they can expose an old cache whose source pin is unknown.
+    stamp_problem = year_file_stamp_problem(
+        filepath, expected_source_sha256=flat_source_sha256
+    )
+    return stamp_problem or year_file_problem(
+        filepath, _expected_legacy_spm_profile(dataset)
     )
 
 
@@ -757,7 +775,8 @@ def load_datasets(
     register entry was added may have lost that input, as files that
     policyengine.py 6.1.1 and earlier cut from the certified default lost the
     WIC take-up draw. The error says why, and names the renames the file may
-    lack when its register is the reason.
+    lack when its register is the reason. A managed flat year file must also
+    record the source SHA-256 pinned by the bundle.
 
     Args:
         datasets: List of HuggingFace dataset paths (used to derive file names)
@@ -770,27 +789,20 @@ def load_datasets(
     datasets = datasets or [get_release_manifest("us").default_dataset]
     result = {}
     locations = _resolve_year_file_locations(datasets, data_folder)
-    for dataset, (dataset_stem, year_folder) in zip(datasets, locations, strict=True):
+    for dataset, (dataset_stem, year_folder, digest) in zip(
+        datasets, locations, strict=True
+    ):
         for year in years:
             filepath = f"{year_folder}/{dataset_stem}_year_{year}.h5"
             if Path(filepath).exists():
-                problem = year_file_stamp_problem(filepath)
+                problem = _cached_year_file_problem(
+                    filepath, dataset, digest if year_folder == data_folder else None
+                )
                 if problem is not None:
                     raise ValueError(
                         f"US year file {filepath} is out of date: {problem}. "
                         "Regenerate it with ensure_datasets() or "
                         "create_datasets()."
-                    )
-                # BACKWARD COMPATIBILITY (#597, #598): a legacy source's year
-                # file must carry exactly the declarations this release derives.
-                legacy_problem = year_file_problem(
-                    filepath, _expected_legacy_spm_profile(dataset)
-                )
-                if legacy_problem is not None:
-                    raise ValueError(
-                        f"US year file {filepath} is out of date: "
-                        f"{legacy_problem}. Regenerate it with ensure_datasets() "
-                        "or create_datasets()."
                     )
             us_dataset = PolicyEngineUSDataset(
                 name=f"{dataset_stem}-year-{year}",
@@ -1439,6 +1451,7 @@ def ensure_datasets(
 
     Reuse year files that carry this release's register of renamed stored
     inputs, year-file format revision and any required legacy SPM declarations.
+    Managed flat year files must also record the bundle's source SHA-256.
     Inspect file metadata to make this decision. If any year file is missing
     or out of date, recreate all requested year files from their sources and
     log a reason for each out-of-date file.
@@ -1458,13 +1471,17 @@ def ensure_datasets(
     # it is created again rather than reused.
     all_current = True
     locations = _resolve_year_file_locations(datasets, data_folder)
-    for dataset, (dataset_stem, year_folder) in zip(datasets, locations, strict=True):
+    for dataset, (dataset_stem, year_folder, digest) in zip(
+        datasets, locations, strict=True
+    ):
         for year in years:
             filepath = Path(f"{year_folder}/{dataset_stem}_year_{year}.h5")
             if not filepath.exists():
                 all_current = False
                 continue
-            problem = year_file_stamp_problem(filepath)
+            problem = _cached_year_file_problem(
+                filepath, dataset, digest if year_folder == data_folder else None
+            )
             if problem is not None:
                 all_current = False
                 logger.warning(
@@ -1472,19 +1489,6 @@ def ensure_datasets(
                     "files again.",
                     filepath,
                     problem,
-                )
-                continue
-            # BACKWARD COMPATIBILITY (#597, #598): see ``legacy_spm.record``.
-            legacy_problem = year_file_problem(
-                filepath, _expected_legacy_spm_profile(dataset)
-            )
-            if legacy_problem is not None:
-                all_current = False
-                logger.warning(
-                    "US year file %s is out of date: %s. Creating the year "
-                    "files again.",
-                    filepath,
-                    legacy_problem,
                 )
 
     if all_current:

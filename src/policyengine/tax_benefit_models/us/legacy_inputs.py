@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -77,10 +78,11 @@ RENAMES_H5_DATASET = "policyengine_legacy_input_renames"
 #: H5 dataset stamping a ``create_datasets`` year file, as UTF-8 JSON
 #: ``{"register": {legacy: live, ...}, "revision": int}``: the whole register
 #: the file was cut under and its year-file format revision (see
-#: :func:`year_file_stamp`). ``create_datasets`` writes it after the tables and
-#: the renames record, so a year file whose write stopped part-way has none.
+#: :func:`year_file_stamp`). Managed flat files also store ``source_sha256``.
+#: ``create_datasets`` writes the stamp after the tables and the renames record,
+#: so a year file whose write stopped part-way has none.
 #: ``ensure_datasets`` cuts a year file again, and ``load_datasets`` refuses
-#: it, unless its stamp equals this release's (see
+#: it, unless its stamp matches the current requirements (see
 #: :func:`year_file_stamp_problem`). ``PolicyEngineUSDataset.save()`` neither
 #: writes nor keeps it, so saving a year file again drops the stamp.
 YEAR_FILE_STAMP_H5_DATASET = "policyengine_year_file_stamp"
@@ -144,17 +146,20 @@ def write_renames_record(path: str | Path, record: Mapping[str, str]) -> None:
     _write_json_dataset(path, RENAMES_H5_DATASET, dict(record))
 
 
-def year_file_stamp() -> dict[str, Any]:
+def year_file_stamp(*, source_sha256: str | None = None) -> dict[str, Any]:
     """Return the stamp for a year file cut now.
 
     It holds the whole register, not only the entries an engine needs mapped,
     so checking a stamp never imports policyengine-us. The register is read
     when this is called.
     """
-    return {
+    stamp: dict[str, Any] = {
         "register": dict(sorted(LEGACY_INPUT_RENAMES.items())),
         "revision": YEAR_FILE_STAMP_REVISION,
     }
+    if source_sha256 is not None:
+        stamp["source_sha256"] = source_sha256
+    return stamp
 
 
 def read_year_file_stamp(path: str | Path) -> Any | None:
@@ -178,14 +183,16 @@ def write_year_file_stamp(path: str | Path, stamp: Mapping[str, Any]) -> None:
     _write_json_dataset(path, YEAR_FILE_STAMP_H5_DATASET, dict(stamp))
 
 
-def year_file_stamp_problem(path: str | Path) -> str | None:
+def year_file_stamp_problem(
+    path: str | Path, *, expected_source_sha256: str | None = None
+) -> str | None:
     """Return why a ``create_datasets`` year file is out of date, or ``None``.
 
-    A year file is current only when both of these hold:
+    A year file is current only when these hold:
 
-    - its stamp equals :func:`year_file_stamp`: the same format revision and
-      the same register;
-    - it stores the renames record, listing only renames in that register.
+    - its stamp has the current format revision and register;
+    - it stores the renames record, listing only renames in that register;
+    - when an expected source SHA-256 is supplied, its stamp identifies that source.
 
     The register must match exactly. A file cut under a register that lacks
     an entry may have lost that entry's input, as year files that
@@ -208,8 +215,7 @@ def year_file_stamp_problem(path: str | Path) -> str | None:
     """
     import h5py
 
-    current = year_file_stamp()
-    register = current["register"]
+    register = year_file_stamp()["register"]
     try:
         with h5py.File(path, "r") as file:
             stamp = _read_json_dataset(file, YEAR_FILE_STAMP_H5_DATASET)
@@ -247,7 +253,7 @@ def year_file_stamp_problem(path: str | Path) -> str | None:
     # ``True``, which equals 1.
     if not (
         isinstance(stamp, dict)
-        and set(stamp) == {"register", "revision"}
+        and set(stamp) - {"source_sha256"} == {"register", "revision"}
         and type(revision) is int
         and _is_str_map(stamp["register"])
     ):
@@ -268,7 +274,20 @@ def year_file_stamp_problem(path: str | Path) -> str | None:
             "its record lists renames outside the register it was stamped "
             f"with: {_describe(outside)}"
         )
-    if stamp == current:
+    if stamped == register:
+        if "source_sha256" in stamp:
+            source_sha256 = stamp["source_sha256"]
+            if not isinstance(source_sha256, str) or not re.fullmatch(
+                r"[0-9a-f]{64}", source_sha256
+            ):
+                return "its source SHA-256 is malformed"
+            if (
+                expected_source_sha256 is not None
+                and source_sha256 != expected_source_sha256
+            ):
+                return "its source SHA-256 differs from the bundle's pin"
+        elif expected_source_sha256 is not None:
+            return "it has no source SHA-256 for the bundle's pinned artifact"
         return None
     missing = {
         legacy: live for legacy, live in register.items() if stamped.get(legacy) != live

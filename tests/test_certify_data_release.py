@@ -796,18 +796,20 @@ class TestCertifyDataRelease:
         assert release["regional_release_kind"] == "local_area"
 
     @pytest.mark.parametrize("keep_local_as_overlay", [False, True])
+    @pytest.mark.parametrize(
+        ("old_prefix", "new_prefix"),
+        [("populace", "microcosm"), ("microcosm", "populace")],
+    )
     def test_recertification_warns_only_about_us_selectors_that_stop_resolving(
-        self, tmp_path, monkeypatch, keep_local_as_overlay
+        self, tmp_path, monkeypatch, keep_local_as_overlay, old_prefix, new_prefix
     ):
-        old_national = "populace_us_2024"
-        old_local = "populace_us_2024_acs_local"
-        new_national = "microcosm_us_2024"
-        new_local = "microcosm_us_2024_acs_local"
+        old_national = f"{old_prefix}_us_2024"
+        old_local = f"{old_national}_acs_local"
+        new_national = f"{new_prefix}_us_2024"
+        new_local = f"{new_national}_acs_local"
         unrelated = "retired_us_dataset"
         bundle_path = tmp_path / "manifest.json"
         bundle_path.write_text(json.dumps(_bundle_source_payload()))
-        national = _microcosm_manifest_payload_without_regions()
-        local = _local_area_release_manifest_payload()
 
         monkeypatch.setattr(
             "policyengine.provenance.certification.head_release_file",
@@ -818,9 +820,20 @@ class TestCertifyDataRelease:
             lambda *args: {"sha256": "d" * 64, "url": "https://example.test/wheel"},
         )
 
-        def certify(primary, regional=None):
+        def certify(national_name, local_name=None):
+            primary = _microcosm_manifest_payload_without_regions()
+            primary["default_datasets"]["national"] = national_name
+            national_artifacts = primary["artifacts"]
+            national_artifacts[national_name] = national_artifacts.pop(
+                "populace_us_2024"
+            )
             responses = [_response(primary)]
-            if regional is not None:
+            if local_name is not None:
+                regional = _local_area_release_manifest_payload()
+                regional_artifacts = regional["artifacts"]
+                regional_artifacts[local_name] = regional_artifacts.pop(
+                    "populace_us_2024_acs_local"
+                )
                 responses.append(_response(regional))
             with patch(
                 "policyengine.provenance.certification.requests.get",
@@ -831,15 +844,15 @@ class TestCertifyDataRelease:
                     data_producer="microcosm",
                     manifest_uri=MANIFEST_URI,
                     regional_manifest_uri=(
-                        US_LOCAL_AREA_MANIFEST_URI if regional is not None else None
+                        US_LOCAL_AREA_MANIFEST_URI if local_name is not None else None
                     ),
-                    drop_regional_release=regional is None,
+                    drop_regional_release=local_name is None,
                     model_version="1.723.0",
                     bundle_path=bundle_path,
                     check_artifacts=False,
                 )
 
-        certify(national, local)
+        certify(old_national, old_local)
         previous = json.loads(bundle_path.read_text())
         previous_datasets = previous["data_releases"]["us"]["datasets"]
         previous_datasets[unrelated] = {
@@ -852,10 +865,7 @@ class TestCertifyDataRelease:
             }
         bundle_path.write_text(json.dumps(previous))
 
-        national["default_datasets"]["national"] = new_national
-        national["artifacts"][new_national] = national["artifacts"].pop(old_national)
-        local["artifacts"][new_local] = local["artifacts"].pop(old_local)
-        result = certify(national, None if keep_local_as_overlay else local)
+        result = certify(new_national, None if keep_local_as_overlay else new_local)
 
         updated = json.loads(bundle_path.read_text())
         manifest = CountryReleaseManifest.model_validate(

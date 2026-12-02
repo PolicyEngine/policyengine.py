@@ -145,9 +145,10 @@ remain available as named, non-default bundle datasets.
 
 PolicyEngine.py verifies cached source artifacts against the installed bundle's
 SHA-256. It checks derived US year files against the year-file format, the
-input-renames register and any required legacy SPM declarations. When the
-bundle contains distinct artifacts with the same filename stem, PolicyEngine.py
-uses the source SHA-256 to keep their year files separate.
+input-renames register and any required legacy SPM declarations. Managed flat
+year files also need the source SHA-256 pinned by the bundle. When the bundle
+contains distinct artifacts with the same filename stem, PolicyEngine.py uses
+the source SHA-256 to keep their year files separate.
 
 For either US selector pair, `populace_us_2024` and `microcosm_us_2024` or
 `populace_us_2024_acs_local` and `microcosm_us_2024_acs_local`, the two names
@@ -157,7 +158,9 @@ records both spellings, each exact key selects its own artifact.
 by artifact filename stem and year. Request distinct artifacts with the same
 stem separately so their result keys stay unique.
 
-Load the default dataset's previously created year files with `load_datasets`.
+Load the default dataset's current year files with `load_datasets`. Use
+`ensure_datasets` to regenerate managed flat year files that lack a source
+SHA-256.
 
 ```python
 pe.us.load_datasets()  # or pe.uk.load_datasets()
@@ -497,14 +500,15 @@ under.
 `create_datasets` stamps each year file, after writing everything else, with
 the register it was cut under and a year-file format revision
 (`legacy_inputs.YEAR_FILE_STAMP_H5_DATASET`, UTF-8 JSON
-`{"register": {old: new, ...}, "revision": 1}`). `ensure_datasets` reuses a
-year file only when its stamp equals this release's exactly and its renames
-record lists only renames in the stamped register. Otherwise it logs why and
-creates the year files again; `load_datasets` refuses the file with the same
-reason, which names the renames the file may lack when its register is the
-cause. To decide, both read only the stamp and the record, never the tables
-or the source dataset. `legacy_inputs.year_file_stamp_problem(path)` returns
-the reason, or `None` for a current year file.
+`{"register": {old: new, ...}, "revision": 1}`). The stamp for a managed flat
+year file also contains `source_sha256`. `ensure_datasets` checks that the
+format revision and register match this release and that the renames record
+lists only renames in the stamped register. For managed flat files, it also
+checks that the stamp identifies the source pinned by the bundle. When a
+check fails, it logs why and creates the year files again. `load_datasets`
+refuses the file with the same reason, including any renames the file may
+lack. Both decide from file metadata without reading the tables or the
+source dataset.
 
 A year file is out of date when:
 
@@ -519,6 +523,8 @@ A year file is out of date when:
 - its register has an entry this release lacks, or maps an old name to
   another new name. It may store a new name this release's engine does not
   define, and a run skips any column the engine does not define;
+- it is a managed flat year file whose stored source SHA-256 is missing or
+  differs from the bundle's pin;
 - it has another format revision, or its stamp or record cannot be read.
 
 So any change to `LEGACY_INPUT_RENAMES` makes every year file out of date,

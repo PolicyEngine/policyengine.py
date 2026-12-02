@@ -23,6 +23,7 @@ import importlib
 import shutil
 from functools import partial
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import h5py
 import numpy as np
@@ -55,6 +56,10 @@ from policyengine.tax_benefit_models.us.datasets import (  # noqa: E402
     create_datasets,
     ensure_datasets,
     load_datasets,
+)
+from policyengine.tax_benefit_models.us.legacy_inputs import (  # noqa: E402
+    write_year_file_stamp,
+    year_file_stamp,
 )
 from policyengine.tax_benefit_models.us.legacy_spm import (  # noqa: E402
     INDEPENDENCE_ROLE,
@@ -638,9 +643,8 @@ def bundle_with_renamed_artifact(request, tmp_path, monkeypatch):
     return suffix, stem
 
 
-@pytest.fixture(params=["us_2024", "us_2024_acs_local"], ids=["national", "local-area"])
-def bundle_with_same_stem_sources(request, tmp_path, monkeypatch):
-    """Cache two distinct verified files whose paths have the same stem."""
+@pytest.fixture
+def extend_only_through_2024(monkeypatch):
     from policyengine_us.data import economic_assumptions
 
     monkeypatch.setattr(
@@ -648,6 +652,13 @@ def bundle_with_same_stem_sources(request, tmp_path, monkeypatch):
         "extend_single_year_dataset",
         partial(economic_assumptions.extend_single_year_dataset, end_year=2024),
     )
+
+
+@pytest.fixture(params=["us_2024", "us_2024_acs_local"], ids=["national", "local-area"])
+def bundle_with_same_stem_sources(
+    request, tmp_path, monkeypatch, extend_only_through_2024
+):
+    """Cache two distinct verified files whose paths have the same stem."""
     monkeypatch.chdir(tmp_path)
     bundled = manifest.get_release_manifest("us")
     old, new = (f"{spelling}_{request.param}" for spelling in ("populace", "microcosm"))
@@ -678,7 +689,63 @@ def bundle_with_same_stem_sources(request, tmp_path, monkeypatch):
         pytest.fail("Both verified sources are already in the local cache")
 
     monkeypatch.setattr(dataset_materialization.requests, "get", unexpected_download)
-    return old, new, references
+    return old, new, bundle.datasets
+
+
+@pytest.mark.parametrize("legacy_flat_file", [False, True], ids=["bound", "legacy"])
+def test_old_flat_year_file_is_refused_when_same_stem_pins_converge(
+    bundle_with_same_stem_sources, legacy_flat_file
+):
+    old, new, references = bundle_with_same_stem_sources
+    new_reference = references.pop(new)
+    key = "source_2024"
+    flat = create_datasets(datasets=[old], years=[2024])[key]
+    flat_path = Path(flat.filepath)
+    assert flat_path == Path("data/source_year_2024.h5")
+    assert pd.DataFrame(flat.data.household)["household_weight"].sum() == 4
+
+    references[new] = new_reference
+    split = ensure_datasets(datasets=[new], years=[2024])[key]
+    assert Path(split.filepath) != flat_path
+    assert pd.DataFrame(split.data.household)["household_weight"].sum() == 12
+
+    if legacy_flat_file:
+        write_year_file_stamp(flat_path, year_file_stamp())
+    old_reference = references[old]
+    old_source_path = Path("data") / old_reference.path
+    shutil.copyfile(Path("data") / new_reference.path, old_source_path)
+    references[old] = old_reference.model_copy(update={"sha256": new_reference.sha256})
+    assert flat_path.exists()
+
+    with pytest.raises(ValueError, match="source SHA-256"):
+        load_datasets(datasets=[old], years=[2024])
+
+    rebuilt = ensure_datasets(datasets=[old], years=[2024])[key]
+    assert Path(rebuilt.filepath) == flat_path
+    assert pd.DataFrame(rebuilt.data.household)["household_weight"].sum() == 12
+    reopened = load_datasets(datasets=[old], years=[2024])[key]
+    assert pd.DataFrame(reopened.data.household)["household_weight"].sum() == 12
+
+
+def test_same_stem_year_file_path_changes_when_its_source_pin_changes(
+    bundle_with_same_stem_sources,
+):
+    _, new, references = bundle_with_same_stem_sources
+    key = "source_2024"
+    before = create_datasets(datasets=[new], years=[2024])[key]
+    uri = manifest.resolve_dataset_reference("us", new)
+    reference = references[new]
+    source_path = Path("data") / reference.path
+    _write_source(source_path, household_weight=4.0)
+    references[new] = reference.model_copy(update={"sha256": sha256_file(source_path)})
+    assert manifest.resolve_dataset_reference("us", new) == uri
+
+    with pytest.raises(FileNotFoundError):
+        load_datasets(datasets=[new], years=[2024])
+
+    after = ensure_datasets(datasets=[new], years=[2024])[key]
+    assert before.filepath != after.filepath
+    assert pd.DataFrame(after.data.household)["household_weight"].sum() == 16
 
 
 def test_same_stem_year_files_retain_their_source(bundle_with_same_stem_sources):
@@ -708,15 +775,126 @@ def test_load_requires_the_requested_same_stem_year_file(bundle_with_same_stem_s
         load_datasets(datasets=[new], years=[2024])
 
 
+@pytest.mark.parametrize("operation", [create_datasets, load_datasets, ensure_datasets])
 def test_same_stem_batch_refuses_distinct_sources_before_writing(
-    bundle_with_same_stem_sources,
+    bundle_with_same_stem_sources, monkeypatch, operation
 ):
     old, new, _ = bundle_with_same_stem_sources
 
+    if operation is ensure_datasets:
+        unexpected_delegation = MagicMock(
+            side_effect=AssertionError("Ensure must reject before delegating")
+        )
+        monkeypatch.setattr(us_datasets, "create_datasets", unexpected_delegation)
+        monkeypatch.setattr(us_datasets, "load_datasets", unexpected_delegation)
+
     with pytest.raises(ValueError, match="share the year-file result stem 'source'"):
-        create_datasets(datasets=[old, new], years=[2024])
+        operation(datasets=[old, new], years=[2024])
 
     assert not list(Path("./data").rglob("*_year_*.h5"))
+
+
+@pytest.fixture
+def stub_explicit_hf_download(tmp_path, monkeypatch):
+    payload = Path(_write_source(tmp_path / "download.h5", household_weight=3.0))
+    response = MagicMock(status_code=200)
+    response.__enter__.return_value = response
+    response.iter_content.return_value = [payload.read_bytes()]
+    download = MagicMock(return_value=response)
+    monkeypatch.setattr(dataset_materialization.requests, "get", download)
+    return download
+
+
+def test_create_requires_matching_bytes_before_stamping_a_managed_flat_year_file(
+    bundle_with_same_stem_sources, monkeypatch, stub_explicit_hf_download
+):
+    old, new, references = bundle_with_same_stem_sources
+    old_reference = references[old]
+    references[old] = old_reference.model_copy(
+        update={"sha256": references[new].sha256}
+    )
+    # This is the non-default URI, so the explicit downloader will serve it.
+    uri = manifest.resolve_dataset_reference("us", new)
+    response = stub_explicit_hf_download.return_value.__enter__.return_value
+    wrong_source = Path("data") / old_reference.path
+    response.iter_content.return_value = [wrong_source.read_bytes()]
+    monkeypatch.setattr(
+        dataset_materialization.requests, "get", stub_explicit_hf_download
+    )
+
+    with pytest.raises(ValueError, match="bundle SHA-256"):
+        create_datasets(datasets=[uri], years=[2024], allow_unmanaged=True)
+
+    stub_explicit_hf_download.assert_called_once()
+    assert not Path("data/source_year_2024.h5").exists()
+
+
+@pytest.mark.usefixtures("extend_only_through_2024")
+def test_create_uses_each_source_before_materializing_the_next(
+    tmp_path, stub_explicit_hf_download
+):
+    data_folder = tmp_path / "data"
+    data_folder.mkdir()
+    cached = Path(_write_source(data_folder / "two.h5"))
+    local = tmp_path / "one.h5"
+    local.symlink_to(cached)
+
+    created = create_datasets(
+        datasets=[str(local), "hf://policyengine/example/two.h5"],
+        years=[2024],
+        data_folder=str(data_folder),
+        allow_unmanaged=True,
+    )
+
+    assert {
+        key: pd.DataFrame(dataset.data.household)["household_weight"].sum()
+        for key, dataset in created.items()
+    } == {"one_2024": 4, "two_2024": 12}
+    stub_explicit_hf_download.assert_called_once()
+
+
+def test_create_refuses_colliding_downloads_before_touching_the_cache(
+    tmp_path, stub_explicit_hf_download
+):
+    data_folder = tmp_path / "data"
+    data_folder.mkdir()
+    cached = Path(_write_source(data_folder / "source.h5"))
+    original = cached.read_bytes()
+
+    with pytest.raises(ValueError, match="share the year-file result stem 'source'"):
+        create_datasets(
+            datasets=[
+                "hf://policyengine/example/a/source.h5",
+                "hf://policyengine/example/b/source.h5",
+            ],
+            years=[2024],
+            data_folder=str(data_folder),
+            allow_unmanaged=True,
+        )
+
+    stub_explicit_hf_download.assert_not_called()
+    assert list(data_folder.iterdir()) == [cached]
+    assert cached.read_bytes() == original
+
+
+@pytest.mark.usefixtures("extend_only_through_2024")
+@pytest.mark.parametrize("operation", [create_datasets, load_datasets, ensure_datasets])
+def test_same_local_source_spellings_share_year_file(tmp_path, monkeypatch, operation):
+    monkeypatch.chdir(tmp_path)
+    source = _write_source(tmp_path / "sample.h5")
+    data_folder = tmp_path / "data"
+    kwargs = {"years": [2024], "data_folder": str(data_folder)}
+    if operation is load_datasets:
+        create_datasets(datasets=[source], allow_unmanaged=True, **kwargs)
+    else:
+        kwargs["allow_unmanaged"] = True
+
+    result = operation(datasets=["sample.h5", source], **kwargs)
+
+    assert list(result) == ["sample_2024"]
+    dataset = result["sample_2024"]
+    assert Path(dataset.filepath) == data_folder / "sample_year_2024.h5"
+    assert pd.DataFrame(dataset.data.household)["household_weight"].sum() == 4
 
 
 def test_managed_microsimulation_uses_each_exact_same_stem_source(
