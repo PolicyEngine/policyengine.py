@@ -1393,7 +1393,7 @@ def publishable_contract_report(report: Mapping[str, Any]) -> dict[str, Any]:
     top-level true/false findings (``_publishable_detail``), and any other
     field is withheld. The gate judges the report as the runner returned it.
     To see a failed population check's figures, rerun the contract with
-    access to the dataset (``docs/engineering/runbooks/uk-qualification.md``).
+    access to the dataset.
     """
 
     published = dict(report)

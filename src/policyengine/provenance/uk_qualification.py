@@ -1,7 +1,7 @@
 """Orchestration for qualifying a UK model/data candidate.
 
-``scripts/check_uk_candidate.py`` is the command-line front end and
-``.github/workflows/certify-uk-release.yaml`` runs it. The steps are:
+``scripts/check_uk_candidate.py`` is the command-line front end. The removed
+``.github/workflows/certify-uk-release.yaml`` workflow ran it. The steps are:
 
 ``resolve``
     Find the candidate pair: the newest (or requested) policyengine-uk wheel

@@ -1,7 +1,7 @@
 """Qualify a UK model/data candidate before it can be promoted.
 
-Run by ``.github/workflows/certify-uk-release.yaml``; every step also runs
-locally. Network access: PyPI, Hugging Face (``HUGGING_FACE_TOKEN``) and, for
+``.github/workflows/certify-uk-release.yaml`` ran it until that workflow was
+removed; every step still runs locally. Network access: PyPI, Hugging Face (``HUGGING_FACE_TOKEN``) and, for
 the replay and promotion steps, GitHub (``GH_TOKEN``).
 
 Each attempt lives in one ledger directory, ``<ledger>/uk/<pair_id>/attempts/

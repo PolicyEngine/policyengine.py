@@ -1,0 +1,203 @@
+# Check each country's newest model release against the Microcosm builds the
+# bundle pins, on Tuesdays and Fridays, and by hand for a named version.
+#
+# The plan job reads the bundle manifest and PyPI. For each country it picks
+# the newest policyengine-us or policyengine-uk release (or the version named
+# by hand) and leaves the country out when the bundle already pins that
+# version or a pull request for it already exists.
+#
+# The check job runs once per remaining country. scripts/bundle.py
+# certify-build runs the compatibility check on the pinned national and
+# local-area builds with that model version and certifies them for it. A pass
+# pushes the result to the new branch certify/<country>/<model
+# package>-<version> and opens a draft pull request, which a person merges.
+# Earlier certification pull requests stay open, so any checked version can
+# still be chosen.
+#
+# Every run uploads a compatibility-<country> result file (the model version,
+# the builds, passed or failed, and the pull request), which the drift report
+# reads to find the version that day's check passed. A failure opens or
+# comments on the country's "Model compatibility check failed" issue; the next
+# pass closes it.
+
+name: Check model compatibility
+
+on:
+  schedule:
+    # 06:17 UTC on Tuesdays and Fridays.
+    - cron: "17 6 * * 2,5"
+  workflow_dispatch:
+    inputs:
+      country:
+        description: Country to check
+        type: choice
+        options: [both, us, uk]
+        default: both
+      model_version:
+        description: Model version to check (default the newest on PyPI); needs one country
+        required: false
+
+permissions:
+  contents: read
+
+# One run at a time, so two runs never push the same branch.
+concurrency:
+  group: check-model-compatibility
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.4"
+  PYTHON_VERSION: "3.13"
+  # Keep equal to PYTHON_VERSION. The repository's .python-version asks for a
+  # newer Python, and every uv command here must use the 3.13 environment the
+  # job installed; each `uv run` passes --no-sync for the same reason.
+  UV_PYTHON: "3.13"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Choose the model version to check for each country
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COUNTRY: ${{ inputs.country || 'both' }}
+          MODEL_VERSION: ${{ inputs.model_version }}
+        run: |
+          python scripts/compatibility_workflow.py plan \
+            --country "$COUNTRY" \
+            --model-version "$MODEL_VERSION" \
+            --repository "$GITHUB_REPOSITORY" \
+            --github-output "$GITHUB_OUTPUT"
+
+  check:
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    runs-on: ${{ vars.CERTIFY_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CERTIFY_RUNNER_X64 || 'ubuntu-latest' }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # Pushes and pull requests made with the App's token start the pull
+      # request's own workflows; the job's token would not.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned environment
+        env:
+          COUNTRY: ${{ matrix.country }}
+        run: uv sync --frozen --extra "$COUNTRY" --extra dev --python "$PYTHON_VERSION"
+      - name: Check and certify the pinned builds for the model version
+        id: certify
+        env:
+          HUGGING_FACE_TOKEN: ${{ secrets.HUGGING_FACE_TOKEN }}
+          COUNTRY: ${{ matrix.country }}
+          NATIONAL_RELEASE: ${{ matrix.national_release }}
+          NATIONAL_BUILD: ${{ matrix.national_build }}
+          LOCAL_AREA_RELEASE: ${{ matrix.local_area_release }}
+          LOCAL_AREA_BUILD: ${{ matrix.local_area_build }}
+          MODEL_VERSION: ${{ matrix.model_version }}
+        run: |
+          uv run --no-sync python scripts/bundle.py certify-build \
+            --country "$COUNTRY" \
+            --national-release "$NATIONAL_RELEASE" \
+            --national-build "$NATIONAL_BUILD" \
+            --local-area-release "$LOCAL_AREA_RELEASE" \
+            --local-area-build "$LOCAL_AREA_BUILD" \
+            --model-version "$MODEL_VERSION"
+      - name: Open a draft certification pull request
+        id: pull-request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ matrix.branch }}
+          COUNTRY: ${{ matrix.country }}
+          MODEL_PACKAGE: ${{ matrix.model_package }}
+          MODEL_VERSION: ${{ matrix.model_version }}
+          PINNED_VERSION: ${{ matrix.pinned_version }}
+          NATIONAL_BUILD: ${{ matrix.national_build }}
+          LOCAL_AREA_BUILD: ${{ matrix.local_area_build }}
+        run: |
+          label="${COUNTRY^^}"
+          git switch -c "$BRANCH"
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Certify $MODEL_PACKAGE $MODEL_VERSION for the pinned $label builds"
+          git push origin "HEAD:refs/heads/$BRANCH"
+          body="Certifies $MODEL_PACKAGE $MODEL_VERSION (the bundle pins $PINNED_VERSION) for the $label builds .py pins: national \`$NATIONAL_BUILD\`, local-area \`$LOCAL_AREA_BUILD\`. The compatibility check passed in ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}.
+
+          Opened by the check-model-compatibility workflow. Each run opens its own pull request and leaves earlier ones open; merge the version you want."
+          url=$(gh pr create --draft --base main --head "$BRANCH" \
+            --title "Certify $MODEL_PACKAGE $MODEL_VERSION for the $label builds" \
+            --body "$body")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Write the result file
+        if: always()
+        env:
+          ENTRY: ${{ toJSON(matrix) }}
+          COUNTRY: ${{ matrix.country }}
+          CERTIFY_OUTCOME: ${{ steps.certify.outcome }}
+          PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
+          PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
+        run: |
+          python scripts/compatibility_workflow.py record \
+            --entry "$ENTRY" \
+            --certify-outcome "$CERTIFY_OUTCOME" \
+            --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
+            --pull-request "$PULL_REQUEST" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --out "$RUNNER_TEMP/compatibility/compatibility-$COUNTRY.json"
+      - name: Upload the result file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compatibility-${{ matrix.country }}
+          path: ${{ runner.temp }}/compatibility/compatibility-${{ matrix.country }}.json
+          if-no-files-found: error
+      - name: Open, update or close the failure issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENTRY: ${{ toJSON(matrix) }}
+          CERTIFY_OUTCOME: ${{ steps.certify.outcome }}
+          PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
+          PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
+        run: |
+          python scripts/compatibility_workflow.py report \
+            --entry "$ENTRY" \
+            --certify-outcome "$CERTIFY_OUTCOME" \
+            --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
+            --pull-request "$PULL_REQUEST" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --repository "$GITHUB_REPOSITORY"
