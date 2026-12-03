@@ -568,10 +568,11 @@ def test_divide_splits_a_long_timedelta_to_the_nanosecond():
 def test_divide_preserves_timedelta_seconds_outside_nanosecond_range():
     data = _one_tax_unit([1, 1, 2], {"value": 0})
     data["tax_unit"]["value"] = np.array([15_000_000_000], dtype="timedelta64[s]")
+    data["household"].loc[2] = {"household_id": 3, "household_weight": 1.0}
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     result = mapped["value"].to_numpy()
     assert result.dtype == np.dtype("timedelta64[s]")
-    assert result.astype(np.int64).tolist() == [10_000_000_000, 5_000_000_000]
+    assert result.astype(np.int64).tolist() == [10_000_000_000, 5_000_000_000, 0]
 
 
 @pytest.mark.parametrize("unit, ticks", [("ns", 2**62 + 1), ("2s", 9)])
@@ -710,9 +711,11 @@ def test_divide_ignores_missing_object_values_in_split_groups():
     assert mapped["value"].tolist() == [0, 0]
 
 
-def test_divide_keeps_numpy_integers_in_object_columns_from_wrapping():
-    amount = 2**62
-    data = _one_tax_unit([1, 1, 2], {"value": np.int64(amount)}, as_object=True)
+@pytest.mark.parametrize(
+    "dtype, amount", [(np.int64, 2**62), (np.uint64, 2**63)], ids=["signed", "unsigned"]
+)
+def test_divide_keeps_numpy_integers_in_object_columns_from_wrapping(dtype, amount):
+    data = _one_tax_unit([1, 1, 2], {"value": dtype(amount)}, as_object=True)
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     assert mapped["value"].tolist() == [2 * amount / 3, amount / 3]
 
@@ -733,16 +736,35 @@ def test_divide_keeps_floats_in_object_columns_finite():
     assert mapped["value"].tolist() == pytest.approx([largest / 3 * 2, largest / 3])
 
 
+@pytest.mark.parametrize("dtype", [np.longdouble, np.clongdouble])
+@pytest.mark.parametrize("pair_count, source_count", [(1, 2), (2, 3)])
 @pytest.mark.skipif(
     np.finfo(np.longdouble).maxexp <= np.finfo(np.float64).maxexp,
     reason="np.longdouble has no wider exponent range on this platform",
 )
-def test_divide_keeps_longdouble_pair_shares_finite():
-    amount = np.longdouble("1e400")
-    share = _split_scalar_share(amount, pair_count=1, source_count=2)
-    assert isinstance(share, np.longdouble)
+def test_divide_keeps_longdouble_pair_shares_finite(dtype, pair_count, source_count):
+    exponent = int(np.finfo(np.longdouble).maxexp) - 2
+    # Two times this amount exceeds even the longdouble range.
+    real_amount = np.ldexp(np.longdouble(3), exponent)
+    share = _split_scalar_share(dtype(real_amount), pair_count, source_count)
+    assert type(share) is dtype
     assert np.isfinite(share)
-    assert share == amount / np.longdouble(2)
+    assert share == (real_amount / np.longdouble(source_count)) * pair_count
+
+
+@pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
+@pytest.mark.parametrize(
+    "amount",
+    [complex(1e308), np.complex64(complex(2e38, -2e38)), np.complex128(1e308 - 1e308j)],
+    ids=["python", "complex64", "complex128"],
+)
+def test_divide_keeps_complex_values_in_object_columns_finite(amount):
+    data = _one_tax_unit([1, 1, 2], {"value": amount}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    shares = mapped["value"].tolist()
+    assert all(np.isfinite(share) for share in shares)
+    one_third = complex(amount) / 3
+    assert shares == pytest.approx([2 * one_third, one_third])
 
 
 @pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
@@ -760,10 +782,10 @@ def test_divide_preserves_a_representable_float16_share_in_an_object_column():
 
 
 @pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
-def test_divide_rounds_a_float16_midpoint_to_even():
-    tick = 2**-24
+@pytest.mark.parametrize("dtype, tick", [(np.float16, 2**-24), (np.float32, 2**-149)])
+def test_divide_rounds_a_narrow_float_midpoint_to_even(dtype, tick):
     data = _one_tax_unit(
-        [1] * 13 + [None] * 17, {"value": np.float16(15 * tick)}, as_object=True
+        [1] * 13 + [None] * 17, {"value": dtype(15 * tick)}, as_object=True
     )
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     # The linked share is 15 * 13 / 30 = 6.5 ticks.
@@ -778,6 +800,21 @@ def test_divide_accepts_float_enum_members_in_object_columns():
     data = _one_tax_unit([1, 2], {"value": Rate.FULL}, as_object=True)
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     assert mapped["value"].tolist() == [0.5, 0.5]
+
+
+@pytest.mark.filterwarnings("ignore:Downcasting object dtype arrays:FutureWarning")
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+def test_divide_accepts_numpy_float_subclasses_in_object_columns(dtype):
+    class FullAmount(dtype):
+        def __init__(self, amount):
+            if amount != 1.0:
+                raise ValueError("FullAmount requires a value of 1.0")
+
+    amount = FullAmount(1.0)
+    data = _one_tax_unit([1, 2], {"value": amount}, as_object=True)
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["value"].tolist() == [0.5, 0.5]
+    assert type(_split_scalar_share(amount, 1, 2)) is dtype
 
 
 def test_divide_gives_integer_columns_float_shares_either_way():

@@ -147,18 +147,24 @@ def _split_narrow_float_share(
     significand_bits = int(info.nmant) + 1
     shift = max(0, (numerator // source_count).bit_length() - significand_bits)
     units = round(Fraction(numerator, source_count << shift))
-    return type(value)(copysign(ldexp(units, tick_exponent + shift), value))
+    return value.dtype.type(copysign(ldexp(units, tick_exponent + shift), value))
 
 
 def _split_scalar_share(value, pair_count: int, source_count: int):
     """Scale an object or timedelta value by the target's member fraction."""
-    if isinstance(value, np.floating):
-        if value.dtype.itemsize < np.dtype(np.float64).itemsize and np.isfinite(value):
+    # For floating-point shares, division by a ratio of at least one keeps
+    # each finite component in range.
+    if isinstance(value, np.floating | np.complexfloating):
+        if (
+            isinstance(value, np.floating)
+            and value.dtype.itemsize < np.dtype(np.float64).itemsize
+            and np.isfinite(value)
+        ):
             return _split_narrow_float_share(value, pair_count, source_count)
-        wide_float = np.result_type(value.dtype, np.float64).type
+        wide_float = np.result_type(value.real.dtype, np.float64).type
         divisor = wide_float(source_count) / wide_float(pair_count)
-        return type(value)(wide_float(value) / divisor)
-    if isinstance(value, float):
+        return value.dtype.type(value / divisor)
+    if isinstance(value, float | complex):
         return value / (source_count / pair_count)
     if isinstance(value, Decimal):
         return _split_decimal_share(value, pair_count, source_count)
@@ -220,6 +226,8 @@ def map_to_entity(
             shares round to the nearest microsecond, with ties to even.
             Finite narrow NumPy floats in object columns round each pair share
             to the nearest value in their scalar dtype, with ties to even.
+            Complex shares divide by the ratio of source members to target
+            members to keep finite shares in range.
 
             With the same valid links, the direct and person-level routes
             agree in exact arithmetic. Rounding per person can change the
