@@ -61,7 +61,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
@@ -221,7 +221,10 @@ class Hub:
 
     def file(self, repo: str, path: str, revision: str) -> bytes:
         url = f"{HUB}/datasets/{repo}/resolve/{revision}/{path}"
-        return self._answer("get", url, f"{path} at {revision} in {repo}").content
+        content: bytes = self._answer(
+            "get", url, f"{path} at {revision} in {repo}"
+        ).content
+        return content
 
     def last_commit(self, repo: str, path: str) -> str:
         """The last commit of ``path`` on ``main``."""
@@ -633,13 +636,15 @@ def constant_replacements(
     """
 
     old, new = certified_values(old_record), certified_values(new_record)
-    pairs = [
-        (old[key], new[key])
-        for key in ("build_id", "revision", "model", "built_with", "data")
-        if old[key] and new[key] and old[key] != new[key]
-    ]
+    pairs: list[tuple[str, str]] = []
+    for key in ("build_id", "revision", "model", "built_with", "data"):
+        before, after = old[key], new[key]
+        if before and after and before != after:
+            pairs.append((before, after))
     if old_local_area is not None and new_local_area is not None:
-        national_commits = {old["revision"], new["revision"]}
+        national_commits = {
+            commit for commit in (old["revision"], new["revision"]) if commit
+        }
         if old_local_area.build != new_local_area.build:
             pairs.append((old_local_area.build, new_local_area.build))
         if (
@@ -648,12 +653,21 @@ def constant_replacements(
         ):
             pairs.append((old_local_area.commit, new_local_area.commit))
     seen: set[str] = set()
-    unique = []
+    unique: list[tuple[str, str]] = []
     for before, after in pairs:
         if before not in seen:
             seen.add(before)
             unique.append((before, after))
     return unique
+
+
+def _keep_quotes_around(after: str) -> Callable[[re.Match[str]], str]:
+    """A substitution that puts ``after`` between the matched delimiters."""
+
+    def substitute(match: re.Match[str]) -> str:
+        return match["pre"] + after + match["post"]
+
+    return substitute
 
 
 def rewrite_constants(
@@ -670,10 +684,7 @@ def rewrite_constants(
         text = updated = path.read_text()
         for before, after in replacements:
             pattern = re.compile(CONSTANT_PATTERN.format(old=re.escape(before)))
-            updated = pattern.sub(
-                lambda match, after=after: match["pre"] + after + match["post"],
-                updated,
-            )
+            updated = pattern.sub(_keep_quotes_around(after), updated)
         if updated != text:
             path.write_text(updated)
             changed.append(relative)
