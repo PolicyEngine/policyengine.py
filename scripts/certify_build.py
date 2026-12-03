@@ -4,8 +4,10 @@
 request for one country's Microcosm national build, and the local-area build
 its regions use, named by release and build:
 
-1. refuse if an open pull request or a branch already certifies this national
-   build for this model version (``--skip-writer-check WHY`` skips this);
+1. refuse if an open pull request or a branch already certifies these builds
+   for this model version (``--skip-writer-check WHY`` skips this); the
+   branch is ``certify/<country>/<national>/<local area>/<package>-<version>``,
+   as the scheduled workflow names its branches;
 2. read each build from its own folder, ``releases/<release>/<build>/``, at
    the commit that published it, after checking that ``releases.json`` at
    ``main`` lists the build and has not withdrawn it, and check that the disk
@@ -504,15 +506,20 @@ def git(checkout: Path, *arguments: str) -> str:
 
 
 def writer_check(
-    checkout: Path, branch: str, national_build: str, model_label: str
+    checkout: Path,
+    branch: str,
+    national_build: str,
+    model_label: str,
+    local_area_build: Optional[str] = None,
 ) -> list[str]:
-    """Open pull requests or branches already certifying this national build
-    for this model version.
+    """Open pull requests or branches already certifying these builds for this
+    model version.
 
-    A writer is an open pull request whose title or body names both the build
-    and ``model_label`` (``"<model package> <version>"``), an open pull
-    request from ``branch``, or ``branch`` on ``origin``. A listing that
-    cannot be read refuses rather than passing.
+    A writer is an open pull request whose title or body names the national
+    build, the local-area build (when there is one) and ``model_label``
+    (``"<model package> <version>"``), an open pull request from ``branch``,
+    or ``branch`` on ``origin``. A listing that cannot be read refuses rather
+    than passing.
     """
 
     found = []
@@ -534,8 +541,12 @@ def writer_check(
         )
     for pull_request in json.loads(listing.stdout or "[]"):
         text = f"{pull_request.get('title') or ''}\n{pull_request.get('body') or ''}"
-        names_pair = national_build in text and model_label in text
-        if names_pair or pull_request.get("headRefName") == branch:
+        names_same = (
+            national_build in text
+            and model_label in text
+            and (local_area_build is None or local_area_build in text)
+        )
+        if names_same or pull_request.get("headRefName") == branch:
             found.append(
                 f"#{pull_request['number']} {pull_request['title']} "
                 f"({pull_request['headRefName']})"
@@ -1193,8 +1204,19 @@ def parse(argv: Optional[Sequence[str]]) -> argparse.Namespace:
 # --- The certification -------------------------------------------------------
 
 
-def branch_name(country: str, national_build: str, model_label: str) -> str:
-    return f"certify/{country}/{national_build}/{model_label.replace(' ', '-')}"
+def branch_name(
+    country: str,
+    national_build: str,
+    local_area_build: Optional[str],
+    model_label: str,
+) -> str:
+    """``certify/<country>/<national>/<local area>/<package>-<version>``, as
+    the scheduled workflow (``scripts/compatibility_workflow.py``) names its
+    branches, so either one finds the other's; without a local-area build,
+    that part is left out."""
+
+    builds = [national_build, *([local_area_build] if local_area_build else [])]
+    return "/".join(["certify", country, *builds, model_label.replace(" ", "-")])
 
 
 def compatibility_check_argv(
@@ -1447,7 +1469,9 @@ def _certify(
             f"local-area build `{local_area.build}` at commit `{local_area.commit}`"
         )
 
-    branch = branch_name(country, national.build, model_label)
+    branch = branch_name(
+        country, national.build, local_area.build if local_area else None, model_label
+    )
     if not args.in_place:
         checkout = args.worktree or (
             repo.parent / "_worktrees" / f"pepy-{branch.replace('/', '-')}"
@@ -1469,7 +1493,13 @@ def _certify(
     if args.skip_writer_check:
         print(f"writer check skipped: {args.skip_writer_check}")
     elif not args.in_place:
-        others = writer_check(repo, branch, national.build, model_label)
+        others = writer_check(
+            repo,
+            branch,
+            national.build,
+            model_label,
+            local_area.build if local_area else None,
+        )
         if others:
             raise CertifyError(
                 "this build is already being certified for this model version: "
