@@ -117,6 +117,18 @@ with `policyengine bundle status`. When run from `uvx` or `pipx`, the installer
 creates or reuses `./.venv`; inside an existing virtualenv or conda environment,
 it installs into the active environment.
 
+Install the optional derivation narration extra with
+`uv pip install "policyengine[narration]"`. `narrate()` and `narrate_async()` default to
+`claude-sonnet-5-5`, low effort, and a 4,096-token budget including thinking.
+The default route requires Anthropic credentials. When you select another
+model with `model=`, use that provider's credentials. The default route omits
+temperature. For other models, narration passes `max_tokens=500` and
+`temperature=0.0` to LiteLLM by default and passes explicit overrides when
+supplied. LiteLLM and the selected model must support the supplied values.
+Narration text can vary between calls.
+Keep `LITELLM_DROP_PARAMS` unset or `false`. Narration rejects parameter dropping
+for Sonnet 5.5 because it can discard the required low-effort setting.
+
 ### For development
 
 ```bash
