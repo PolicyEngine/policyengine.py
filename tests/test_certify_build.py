@@ -624,7 +624,7 @@ CHECK_RECORD = {
 
 
 class FakeShell:
-    """Records each command; runs git and gh for real, imitates the rest."""
+    """Records each command; runs git for real except `git push`, imitates the rest."""
 
     runs: list[list[str]] = []
 
