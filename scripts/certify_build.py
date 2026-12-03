@@ -648,6 +648,28 @@ def certified_values(record: Mapping[str, Any]) -> dict[str, Optional[str]]:
     }
 
 
+#: The certified values whose quoted literals the tests pin, national first.
+CERTIFIED_KEYS = ("build_id", "revision", "model", "built_with", "data")
+
+
+def ambiguous_constants(
+    old_record: Mapping[str, Any], new_record: Mapping[str, Any]
+) -> dict[str, list[str]]:
+    """Old certified values that now stand for more than one value, such as a
+    model version the build was also made with, certified for a new model on
+    the same build. A literal rewrite cannot tell their constants apart."""
+
+    old, new = certified_values(old_record), certified_values(new_record)
+    targets: dict[str, set[str]] = {}
+    for key in CERTIFIED_KEYS:
+        before, after = old[key], new[key]
+        if before and after:
+            targets.setdefault(before, set()).add(after)
+    return {
+        before: sorted(afters) for before, afters in targets.items() if len(afters) > 1
+    }
+
+
 def constant_replacements(
     old_record: Mapping[str, Any],
     new_record: Mapping[str, Any],
@@ -663,10 +685,11 @@ def constant_replacements(
     """
 
     old, new = certified_values(old_record), certified_values(new_record)
+    ambiguous = ambiguous_constants(old_record, new_record)
     pairs: list[tuple[str, str]] = []
-    for key in ("build_id", "revision", "model", "built_with", "data"):
+    for key in CERTIFIED_KEYS:
         before, after = old[key], new[key]
-        if before and after and before != after:
+        if before and after and before != after and before not in ambiguous:
             pairs.append((before, after))
     if old_local_area is not None and new_local_area is not None:
         national_commits = {
@@ -686,6 +709,54 @@ def constant_replacements(
             seen.add(before)
             unique.append((before, after))
     return unique
+
+
+#: The test that pins each country's certificate, basis included.
+BASIS_TEST_FILE = "tests/test_release_manifests.py"
+BASIS_TEST = "test__given_{country}_manifest__then_has_pinned_model_and_data_packages"
+
+
+def rewrite_basis_constant(
+    checkout: Path, country: str, old_basis: Optional[str], new_basis: Optional[str]
+) -> Optional[bool]:
+    """Move the basis literal in the test that pins ``country``'s certificate.
+
+    The same literals name other bases, and fixture keys, elsewhere in the
+    file, so only that test changes. Returns ``None`` when the basis does not
+    move or the file is absent, ``True`` once rewritten, and ``False`` when
+    the test or its literal is not there, which is left to a person.
+    """
+
+    if not old_basis or not new_basis or old_basis == new_basis:
+        return None
+    path = checkout / BASIS_TEST_FILE
+    if not path.exists():
+        return None
+    lines = path.read_text().splitlines(keepends=True)
+    definition = f"def {BASIS_TEST.format(country=country)}("
+    start = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if line.lstrip().startswith(definition)
+        ),
+        None,
+    )
+    if start is None:
+        return False
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = start + 1
+    while end < len(lines) and (
+        not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent
+    ):
+        end += 1
+    test = "".join(lines[start:end])
+    literal = f'"{old_basis}"'
+    if literal not in test:
+        return False
+    lines[start:end] = [test.replace(literal, f'"{new_basis}"')]
+    path.write_text("".join(lines))
+    return True
 
 
 def other_country_values(bundle: Mapping[str, Any], country: str) -> set[str]:
@@ -898,6 +969,24 @@ def pr_body(context: Mapping[str, Any]) -> str:
             "person. Check that each national revision constant names "
             f"`{context['national_commit']}` and each local-area one names "
             + (f"`{regional}`." if regional else "the local-area build's commit.")
+        )
+    if context.get("ambiguous_constants"):
+        needs.append(
+            "- [ ] **Constants that hold more than one certified value.** Each of "
+            "these old values now stands for more than one value, so this command "
+            "left constants holding it unchanged; set each to its own value: "
+            + ", ".join(
+                f"`{before}` (now {' and '.join(f'`{after}`' for after in afters)})"
+                for before, afters in context["ambiguous_constants"].items()
+            )
+        )
+    if context.get("basis_left"):
+        old_basis, new_basis = context["basis_left"]
+        needs.append(
+            "- [ ] **Compatibility basis constant.** The certificate's basis moved "
+            f"from `{old_basis}` to `{new_basis}`, but `{BASIS_TEST_FILE}` has no "
+            f'`"{old_basis}"` in `{BASIS_TEST.format(country=context["country"])}`; '
+            "set the basis that test expects by hand."
         )
     if context.get("held_constants"):
         needs.append(
@@ -1192,7 +1281,7 @@ def describe_failure(error: BaseException) -> str:
         return f"`{shown}` exited {error.returncode}."
     if isinstance(error, CertifyError):
         return str(error)
-    return f"could not run a program: {error}."
+    return f"a program or file could not be used: {error}."
 
 
 def local_branch_exists(repo: Path, branch: str) -> bool:
@@ -1219,23 +1308,24 @@ def certify(
     them, since a second run needs neither to exist.
     """
 
-    left_behind: list[str] = []
+    # What a failure from here on leaves, and what to do about it.
+    after_failure: list[str] = []
     try:
         return _certify(
             args,
             hub=hub,
             shell_factory=shell_factory,
             repo=repo,
-            left_behind=left_behind,
+            after_failure=after_failure,
         )
     except (CertifyError, *COMMAND_FAILURES) as error:
-        if not left_behind:
+        if not after_failure:
             raise
-        raise CertifyError(
-            f"{describe_failure(error)} This run left a worktree and a branch; "
-            f"remove them with {' and '.join(f'`{command}`' for command in left_behind)} "
-            "before running again."
-        ) from error
+        raise CertifyError(f"{describe_failure(error)} {after_failure[-1]}") from error
+    except Exception:
+        if after_failure:
+            print(after_failure[-1], file=sys.stderr)
+        raise
 
 
 def _certify(
@@ -1244,7 +1334,7 @@ def _certify(
     hub: Optional[Hub],
     shell_factory: Any,
     repo: Path,
-    left_behind: list[str],
+    after_failure: list[str],
 ) -> int:
     hub = Hub(hub_token()) if hub is None else hub
     country = args.country
@@ -1366,9 +1456,9 @@ def _certify(
         if local_branch_exists(repo, branch):
             raise CertifyError(
                 f"branch {branch} exists in this clone, left by an earlier run; "
-                f"remove it with `git branch -D {branch}`, and its worktree with "
-                "`git worktree remove --force <path>` if one remains, before "
-                "running again."
+                "remove its worktree, if one remains, with `git worktree remove "
+                f"--force <path>`, then the branch with `git branch -D {branch}`, "
+                "before running again."
             )
     output_dir = args.output_dir or checkout.parent
     log = output_dir / f"{checkout.name}.certify.log"
@@ -1415,10 +1505,11 @@ def _certify(
             cwd=repo,
             check=True,
         )  # fmt: skip
-        left_behind += [
-            f"git worktree remove --force {shlex.quote(str(checkout))}",
-            f"git branch -D {shlex.quote(branch)}",
-        ]
+        after_failure.append(
+            "This run left a worktree and a branch; remove them with "
+            f"`git worktree remove --force {shlex.quote(str(checkout))}` and "
+            f"`git branch -D {shlex.quote(branch)}` before running again."
+        )
     run = shell_factory(checkout, log)
     python = str(checkout / ".venv/bin/python")
     sync = ["uv", "sync", "--frozen", "--extra", country, "--extra", "dev",
@@ -1506,6 +1597,11 @@ def _certify(
         other_country_values(old_bundle, country),
     )
     constants = rewrite_constants(checkout, replacements)
+    old_basis = (record.get("certification") or {}).get("compatibility_basis")
+    new_basis = new_certification.get("compatibility_basis")
+    basis_moved = rewrite_basis_constant(checkout, country, old_basis, new_basis)
+    if basis_moved and BASIS_TEST_FILE not in constants:
+        constants = sorted([*constants, BASIS_TEST_FILE])
     run(
         [python, "-m", "pytest", "tests/test_household_calculator_snapshot.py", "-q"],
         env={"PE_UPDATE_SNAPSHOTS": "1"},
@@ -1566,6 +1662,8 @@ def _certify(
         "constants": ", ".join(constants),
         "shared_old_commit": shared_old_commit,
         "held_constants": held_constants,
+        "ambiguous_constants": ambiguous_constants(record, new_record),
+        "basis_left": (old_basis, new_basis) if basis_moved is False else None,
         "dropped_overlays": dropped_overlays(country, old_bundle, new_bundle),
         "warnings": warnings,
         "footer": args.pr_body_footer,
@@ -1589,14 +1687,26 @@ def _certify(
         step="commit",
     )
     print(f"\ncommitted on {branch} in {checkout}; pull request body: {body}")
+    open_pr = ["gh", "pr", "create", "--draft", "--repo", PEPY_REPO, "--base",
+               args.pr_base, "--head", branch, "--title", title, "--body-file",
+               str(body)]  # fmt: skip
+    open_instruction = f"open the pull request with `{shlex.join(open_pr)}`"
+    after_failure.append(
+        f"The certification is committed on branch {branch} in {checkout}; push "
+        f"it with `git -C {shlex.quote(str(checkout))} push -u origin "
+        f"{shlex.quote(branch)}`"
+        + (f" and {open_instruction}" if args.open_pr else "")
+        + ". Running this command again is refused once the branch is on origin."
+    )
     if args.push:
         run(["git", "push", "-u", "origin", branch], step="push")
+        after_failure.append(
+            f"Branch {branch} is pushed"
+            + (f"; {open_instruction}" if args.open_pr else "")
+            + "."
+        )
     if args.open_pr:
-        run(
-            ["gh", "pr", "create", "--draft", "--repo", PEPY_REPO, "--base", args.pr_base,
-             "--head", branch, "--title", title, "--body-file", str(body)],
-            step="pull request",
-        )  # fmt: skip
+        run(open_pr, step="pull request")
     return 0
 
 
