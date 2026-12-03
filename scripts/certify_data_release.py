@@ -39,6 +39,15 @@ from policyengine.provenance.certification import (  # noqa: E402
     REGIONAL_RELEASE_KINDS,
     certify_data_release,
 )
+from policyengine.provenance.compatibility_record import (  # noqa: E402
+    CompatibilityRecord,
+)
+
+
+def _read_record(path: Path | None) -> CompatibilityRecord | None:
+    if path is None:
+        return None
+    return CompatibilityRecord.model_validate_json(path.read_bytes())
 
 
 def main(argv=None) -> int:
@@ -136,6 +145,23 @@ def main(argv=None) -> int:
             "the regional bytes, its build model and the exact target model."
         ),
     )
+    parser.add_argument(
+        "--compatibility-record",
+        type=Path,
+        help=(
+            "Record from bundle.py check-compatibility: certify exactly its "
+            "model, core and build on the basis compatibility_checked_exact_pair. "
+            "The core defaults to the record's."
+        ),
+    )
+    parser.add_argument(
+        "--regional-compatibility-record",
+        type=Path,
+        help=(
+            "Record from bundle.py check-compatibility for the regional release "
+            "named by --regional-manifest-uri."
+        ),
+    )
     parser.add_argument("--no-changelog", action="store_true")
     parser.add_argument(
         "--skip-artifact-check",
@@ -175,6 +201,8 @@ def main(argv=None) -> int:
             if args.regional_input_surface_evidence is not None
             else None
         ),
+        compatibility_record=_read_record(args.compatibility_record),
+        regional_compatibility_record=_read_record(args.regional_compatibility_record),
     )
     print(result.summary())
 

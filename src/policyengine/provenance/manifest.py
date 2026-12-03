@@ -22,6 +22,12 @@ from policyengine.provenance.bundle_validation import (
     shadowed_dataset_overlays,
     shadowing_overlays_message,
 )
+from policyengine.provenance.compatibility_record import (
+    BASIS_COMPATIBILITY_CHECKED,
+    bundled_compatibility_records,
+    compatibility_record_problems,
+    matching_compatibility_record,
+)
 
 HF_REQUEST_TIMEOUT_SECONDS = 30
 PYPI_REQUEST_TIMEOUT_SECONDS = 30
@@ -338,8 +344,19 @@ CLAIM_BASED_COMPATIBILITY = frozenset(
     {
         "legacy_compatible_model_package",
         "qualified_exact_pair",
+        BASIS_COMPATIBILITY_CHECKED,
         "legacy_compatible_model_package_local_manifest",
         "qualified_exact_pair_local_manifest",
+        f"{BASIS_COMPATIBILITY_CHECKED}_local_manifest",
+    }
+)
+#: Bases that hold for one model, one core and one data build only.
+EXACT_PAIR_COMPATIBILITY = frozenset(
+    {
+        "qualified_exact_pair",
+        "qualified_exact_pair_local_manifest",
+        BASIS_COMPATIBILITY_CHECKED,
+        f"{BASIS_COMPATIBILITY_CHECKED}_local_manifest",
     }
 )
 
@@ -455,6 +472,10 @@ class CountryReleaseManifest(BaseModel):
     model mismatch rather than its own build or claims."""
     regional_source_manifest_sha256: Optional[str] = None
     """SHA-256 of the original regional release manifest bytes."""
+    regional_compatibility_basis: Optional[str] = None
+    """``compatibility_checked_exact_pair`` when the regional release serves
+    the certified model and core on a compatibility check's record, which
+    ``data/compatibility/<country>.json`` must hold; otherwise absent."""
     certified_data_artifact: Optional[CertifiedDataArtifact] = None
     certification: Optional[DataCertification] = None
     source_sha256: Optional[str] = Field(default=None, exclude=True)
@@ -1106,28 +1127,92 @@ def _specifier_matches(version: str, specifier: str) -> bool:
         return False
 
 
+def _installed_core_version(runtime_core_version: Optional[str]) -> Optional[str]:
+    """The running core: the one given, else the installed one, else ``None``."""
+
+    if runtime_core_version is not None:
+        return runtime_core_version
+    from importlib import metadata
+
+    try:
+        return metadata.version("policyengine-core")
+    except metadata.PackageNotFoundError:
+        return None
+
+
 def _runtime_core_is_certified(
     certification: DataCertification, runtime_core_version: Optional[str]
 ) -> bool:
     """Whether the running core is the one an exact-pair certificate tested.
 
-    Other bases make no claim about the core at run time. An exact pair was
-    tested with one core, so it holds only for that core.
+    Other bases make no claim about the core at run time. An exact pair (a
+    qualified pair, or a compatibility check's record) was tested with one
+    core, so it holds only for that core.
     """
 
-    if certification.compatibility_basis not in {
-        "qualified_exact_pair",
-        "qualified_exact_pair_local_manifest",
-    }:
+    if certification.compatibility_basis not in EXACT_PAIR_COMPATIBILITY:
         return True
+    runtime_core_version = _installed_core_version(runtime_core_version)
     if runtime_core_version is None:
-        from importlib import metadata
-
-        try:
-            runtime_core_version = metadata.version("policyengine-core")
-        except metadata.PackageNotFoundError:
-            return False
+        return False
     return certification.certified_for_core_version == runtime_core_version
+
+
+def _compatibility_record_gaps(
+    country_id: str,
+    country_manifest: CountryReleaseManifest,
+    **expected: Optional[str],
+) -> list[str]:
+    """Why no installed compatibility record covers ``expected``; empty if one does.
+
+    Every record must also be for this country, the bundle's model package
+    and the SHA-256 of the wheel the bundle pins.
+    """
+    records = bundled_compatibility_records(country_id)
+    expected = {
+        "country": country_id,
+        "model_package": country_manifest.model_package.name,
+        "wheel_sha256": country_manifest.model_package.sha256,
+        **expected,
+    }
+    if matching_compatibility_record(records, **expected) is not None:
+        return []
+    if not records:
+        return ["the installed package holds no compatibility record"]
+    return [
+        f"the record of build {record.build} differs ("
+        f"{', '.join(compatibility_record_problems(record, **expected))})"
+        for record in records
+    ]
+
+
+def _require_regional_compatibility_record(
+    country_id: str,
+    country_manifest: CountryReleaseManifest,
+    runtime_model_version: str,
+    runtime_core_version: Optional[str],
+) -> None:
+    """Refuse a regional release on a record that does not cover this run.
+
+    The record was checked with one model and one core, so it must name the
+    running model and the running core, as the national certificate's
+    record must.
+    """
+    if country_manifest.regional_compatibility_basis != BASIS_COMPATIBILITY_CHECKED:
+        return
+    gaps = _compatibility_record_gaps(
+        country_id,
+        country_manifest,
+        manifest_sha256=country_manifest.regional_source_manifest_sha256,
+        model_version=runtime_model_version,
+        core_version=_installed_core_version(runtime_core_version),
+    )
+    if gaps:
+        raise ValueError(
+            f"The bundle serves country '{country_id}''s regional release on a "
+            "compatibility check, and no installed record covers it with this "
+            f"model and core: {'; '.join(gaps)}."
+        )
 
 
 def certify_data_release_compatibility(
@@ -1137,6 +1222,9 @@ def certify_data_release_compatibility(
     runtime_core_version: Optional[str] = None,
 ) -> DataCertification:
     country_manifest = get_release_manifest(country_id)
+    _require_regional_compatibility_record(
+        country_id, country_manifest, runtime_model_version, runtime_core_version
+    )
     try:
         data_release_manifest = get_data_release_manifest(country_id)
     except DataReleaseManifestUnavailableError as exc:
@@ -1154,11 +1242,24 @@ def certify_data_release_compatibility(
                     "Runtime data build fingerprint does not match the bundled "
                     "data certification."
                 )
+            # Without the manifest, a compatibility check's certificate holds
+            # only with its record for the certified build, model and core.
             if (
                 bundled_certification.certified_for_model_version
                 == runtime_model_version
                 and _runtime_core_is_certified(
                     bundled_certification, runtime_core_version
+                )
+                and (
+                    bundled_certification.compatibility_basis
+                    != BASIS_COMPATIBILITY_CHECKED
+                    or not _compatibility_record_gaps(
+                        country_id,
+                        country_manifest,
+                        build=bundled_certification.data_build_id,
+                        model_version=runtime_model_version,
+                        core_version=bundled_certification.certified_for_core_version,
+                    )
                 )
             ):
                 return bundled_certification
@@ -1237,6 +1338,43 @@ def _certify_available_data_release(
                 f"build {remote_build_id} in country '{country_id}'; the exact "
                 f"pair requires {bundled_certification.data_build_id}."
             )
+    # A compatibility check ran one build, model wheel and core; nothing else
+    # the remote manifest says can stand in for its record.
+    if (
+        bundled_certification is not None
+        and bundled_certification.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+    ):
+        gaps = []
+        if bundled_certification.certified_for_model_version != runtime_model_version:
+            gaps.append(
+                f"the check ran {bundled_certification.certified_for_model_version}"
+            )
+        if not _runtime_core_is_certified(bundled_certification, runtime_core_version):
+            gaps.append(
+                "the check ran policyengine-core "
+                f"{bundled_certification.certified_for_core_version}"
+            )
+        if bundled_certification.data_build_id != remote_build_id:
+            gaps.append(
+                f"the check ran build {bundled_certification.data_build_id}, "
+                f"not {remote_build_id}"
+            )
+        if not gaps:
+            gaps = _compatibility_record_gaps(
+                country_id,
+                country_manifest,
+                manifest_sha256=data_release_manifest.source_sha256,
+                build=remote_build_id,
+                model_version=runtime_model_version,
+                core_version=bundled_certification.certified_for_core_version,
+            )
+        if gaps:
+            raise ValueError(
+                "Data release manifest is not certified for the runtime model "
+                f"version {runtime_model_version} in country '{country_id}' on "
+                f"its compatibility check: {'; '.join(gaps)}."
+            )
+        return bundled_certification
     built_with_model = (
         data_release_manifest.build.built_with_model_package
         if data_release_manifest.build is not None
