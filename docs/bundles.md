@@ -209,7 +209,8 @@ python scripts/bundle.py certify-build \
   --model-version <policyengine-uk-version>
 ```
 
-It runs the compatibility check on each build, then `certify-data` with each
+It runs the compatibility check on each build not made with that model
+version, then `certify-data` with each
 build's own folder, `releases/<release>/<build>/release_manifest.json`, at
 the commit that published it; tagged addresses are refused. See the
 [Microcosm certification runbook](engineering/runbooks/microcosm-certification.md)

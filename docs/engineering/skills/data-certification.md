@@ -28,7 +28,7 @@ python scripts/bundle.py certify-build --country <us|uk> \
   --push --open-pr
 ```
 
-It checks each build against the model version, certifies the national build
+It checks each build not made with the model version against it, certifies the national build
 with its regional route, regenerates everything derived from the bundle, and
 opens a draft pull request. The model version defaults to the national
 build's own; `--model-version` certifies the builds for another. The
@@ -120,6 +120,9 @@ pinned model version. Certification refuses a build that has none of them:
   build, model, wheel or core, and a record given with `--qualified-pair-id`.
   Commit the records file with the bundle.
   `certify-build` uses this basis whenever the model is not the build's own.
+  Such a certificate always binds its core (`core_binding: certified`), and
+  the record's core takes the place of the release's core claims: the core
+  claim check below doesn't apply to it.
 - **`legacy_compatible_model_package`.** The publisher's
   `compatible_model_packages` claim covers the model version. It is recorded
   with a warning; the claim is made good only by this repository's test suite
@@ -176,10 +179,12 @@ result. A failure exits 1 and says why.
 ### The scheduled workflow
 
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
-Tuesdays and Fridays, and by hand for one country and a named version. For
+Tuesdays and Fridays, and by hand for one or both countries, with an
+optional model version for a single country. For
 each country whose newest `policyengine-us` or `policyengine-uk` release the
-bundle doesn't pin yet, and whose certification branch doesn't exist yet, it
-runs `certify-build --in-place` on the builds the bundle pins with that
+bundle doesn't pin yet, and whose certification branch has never had a pull
+request and doesn't exist, it runs `certify-build --in-place` on the builds
+the bundle pins with that
 version. A pass opens a draft pull request from branch
 `certify/<country>/<national build>/<model package>-<version>`; a failure
 opens or comments on the country's "Model compatibility check failed" issue.
@@ -211,7 +216,8 @@ local-area dataset. Certify a national build with one of these routes
 
 Certification checks that the local-area build serves the pinned model, by
 its own build model, a compatibility record or its compatibility claims;
-checks its core claims as for the national build (below); and HEAD-checks
+checks its core claims as for the national build (below), unless a
+compatibility record names the core it ran with instead; and HEAD-checks
 every artifact it carries.
 
 Certification writes each dataset's path in its build folder, for example
@@ -379,10 +385,15 @@ country. A certificate says how it covers it:
   pin that differs from the named core, so moving the core needs a
   re-certification first. `certify-build --core-version` also moves the
   bundle's core pin to it.
+- **A certificate on a compatibility record** always has `core_binding:
+  certified`, naming the core the check ran with (the bundle's pin, unless
+  `--core-version` named another), even without `--core-version`. The record
+  takes the place of the release's core claims, and a model accepts the
+  certificate only with that core. So every certification the
+  [scheduled workflow](#the-scheduled-workflow) makes for a model other than
+  the build's own must be made again before the core pin moves.
 
-A compatibility record names the core it ran with, and a model accepts a
-certificate on that record only with that core. Use the default unless a
-release must not run on any other core.
+Use the default unless a release must not run on any other core.
 
 ### Re-certifying a routed bundle
 

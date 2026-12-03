@@ -204,7 +204,8 @@ python scripts/bundle.py certify-build --country us \
   --model-version "<policyengine-us-version>"
 ```
 
-It runs the [compatibility check](#compatibility-rule) on each build, then
+It runs the [compatibility check](#compatibility-rule) on each build not made
+with that model version, then
 `certify-data` with each build's own folder at the commit that published it:
 
 ```bash
@@ -261,13 +262,11 @@ installation downloads only that national default; a regional runtime is
 responsible for materializing the additional certified dataset.
 
 `data_releases.{country}.regional_release_kind` records how certification
-routed those region types: `local_area` for a non-default local-area release,
-and `area_coded_national` (UK only) for another release's national dataset
-whose households carry area codes, certified together with that release's
-area weight matrices at their own repo and revision. It is absent when nothing
-is routed, for a legacy US per-state release, and in an entry certified before
-the field existed (as the US ACS-local routing is until its next
-certification).
+routed those region types: `local_area` for a Microcosm local-area build, as
+both countries' bundle entries record now. It is absent when nothing is
+routed, for a legacy US per-state release, and in an entry certified before
+the field existed. Earlier UK certifications also used `area_coded_national`
+(see the data certification skill's "Earlier certifications").
 
 Cross-package overlays must declare `data_package_name` and `repo_type`
 explicitly. Ordinary artifacts inherit these values from the country release's
@@ -370,7 +369,8 @@ Abridged example (`data_releases.uk` in `src/policyengine/data/bundle/manifest.j
     "compatibility_basis": "compatibility_checked_exact_pair",
     "built_with_model_version": "<build's model version>",
     "certified_for_model_version": "<model version>",
-    "core_binding": "bundle_pin",
+    "core_binding": "certified",
+    "certified_for_core_version": "<core version>",
     "data_build_id": "<build>",
     "certified_by": "policyengine.py bundle certification"
   },
@@ -667,7 +667,8 @@ The same for the US and the UK:
 2. At 06:17 UTC on the next Tuesday or Friday,
    `.github/workflows/check-model-compatibility.yaml` runs `certify-build` for
    `M` on the national and local-area builds the bundle pins: the
-   compatibility check on each build, then certification on its record.
+   compatibility check on each build not made with `M`, then certification
+   on its record.
 3. A pass opens a draft pull request from branch
    `certify/<country>/<national build>/<model package>-M`; a failure opens or comments on the
    country's "Model compatibility check failed" issue, and no data rebuild

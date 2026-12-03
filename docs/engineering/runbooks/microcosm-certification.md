@@ -105,15 +105,15 @@ them. Never run the full test suite locally for a certification.
 | `--country us\|uk` | The country (required). |
 | `--national-build BUILD` | The national build to certify (required). |
 | `--national-release RELEASE` | The national build's release (default: the bundle's). |
-| `--national-data-commit COMMIT` | Read the national build at this commit on `main` instead of the last commit of its manifest. |
+| `--national-data-commit COMMIT` | Read the national build at this commit on `main` (a full 40-character commit) instead of the last commit of its manifest. |
 | `--local-area-build BUILD` | Route state, district, constituency and local-authority regions to this local-area build. |
 | `--keep-regional-release` | Keep the local-area build the bundle routes to now. |
 | `--drop-regional-release` | Route no regions to a local-area build. |
 | `--local-area-release RELEASE` | The local-area build's release (default: the bundle's). |
-| `--local-area-data-commit COMMIT` | With `--local-area-build`: read it at this commit on `main`. |
+| `--local-area-data-commit COMMIT` | With `--local-area-build`: read it at this commit on `main` (a full 40-character commit). |
 | `--model-version VERSION` | The model version to certify for (default: the national build's own). |
-| `--core-version VERSION` | Bind the certificate to this policyengine-core and move the bundle's core pin to it (default: the bundle's pin, unbound). |
-| `--in-place` | Change this checkout's files; make no worktree, branch or commit. |
+| `--core-version VERSION` | Run the check with this policyengine-core, bind the certificate to it and move the bundle's core pin to it (default: the bundle's pin; see the note below). |
+| `--in-place` | Change this checkout's files, which must have no changes to tracked files; make no worktree, branch or commit, and skip the check for another pull request or branch certifying the same build and model. Not with `--worktree`, `--push`, `--co-author` or a `--base-ref` other than `origin/main`. |
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
 | `--output-dir PATH` | Where the command log and the pull request body go. |
@@ -125,6 +125,13 @@ them. Never run the full test suite locally for a certification.
 
 Pass exactly one of `--local-area-build`, `--keep-regional-release` and
 `--drop-regional-release`.
+
+A certificate made on a compatibility record always names the core the check
+ran with (`core_binding: certified`), even without `--core-version`. So
+after the bundle's core pin moves, `bundle.py check --strict-tros` refuses
+that certificate until the build is certified again with the new core. Only a
+build certified for its own model, without `--core-version`, follows the pin
+(`core_binding: bundle_pin`).
 
 ## Step 3: review the pull request
 
@@ -153,15 +160,17 @@ Follow [github-prs](../skills/github-prs.md) for the tracking issue and the
 
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
 Tuesdays and Fridays, and by hand (`workflow_dispatch`, with `country` set to
-`both`, `us` or `uk`, and an optional `model_version` that needs one
+`both`, `us` or `uk`, and an optional `model_version`, which needs a single
 country).
 
 - A planning job picks, for each country, the newest `policyengine-us` or
   `policyengine-uk` release on PyPI (or the version given by hand). It leaves
-  a country out when the bundle already pins that version, or when the
-  version's branch already exists, with or without a pull request (open or
-  closed). A branch pushed without a pull request holds that version back
-  until someone opens the pull request or deletes the branch.
+  a country out when the bundle already pins that version, when any pull
+  request (open or closed) has come from the version's branch, or when the
+  branch exists without one. So a version whose pull request was closed is
+  not checked again, even after its branch is deleted; a branch pushed
+  without a pull request holds the version back until someone opens the pull
+  request or deletes the branch.
 - For each remaining country, a job runs `scripts/bundle.py certify-build
   --in-place` on the national and local-area builds the bundle pins, with
   that model version. The checkout holds no GitHub token while the check
