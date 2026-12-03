@@ -76,6 +76,8 @@ The helper warns about unused columns and well-formed county FIPS codes absent f
 
 When the file records its own geography, preparation validates state and county inputs for every covered year. When no supplied county takes precedence, the active model's county formula infers the county. The simulation keeps inferred values out of county storage, including during input loading. A simulation that loads the prepared frame directly can carry a county it infers for one year into another. Pass the original frame to `pe.us.flat_file_microsimulation` for results.
 
+Preparation puts `state_fips`, `county_fips`, `county` and `county_str` first. The simulation then loads ordinary inputs before variables whose custom period-conversion handlers will run. These variables keep their file order, so a handler that reads another handler's output needs the producing column first. The dataset year is the default calculation period during loading. The simulation discards provisional calculation state between inputs and retains values that handlers explicitly store as inputs. Compute results that depend on the completed US simulation, such as behavioral responses, after construction.
+
 ## Reading results back
 
 Each person-level result follows the rows of your file. Group-level results come back in the order your file first names each group, so pass `map_to="person"` for one value per row:

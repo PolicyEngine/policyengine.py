@@ -23,6 +23,10 @@ import numpy as np
 import pandas as pd
 from policyengine_core import periods
 from policyengine_core.enums import EnumArray
+from policyengine_core.holders import (
+    set_input_dispatch_by_period,
+    set_input_divide_by_period,
+)
 
 from policyengine.countries.us.data import US_STATE_FIPS
 from policyengine.tax_benefit_models.common.model_version import (
@@ -746,7 +750,47 @@ def _prepare_flat_file(people: pd.DataFrame, year: int, state, system) -> pd.Dat
         _require_coherent_geography(frame, year, years, default_state)
         _warn_unknown_county_fips(frame)
     _require_group_values_agree(frame, year, variables)
-    return frame
+    # Core loads in frame order. Input handlers can read these fields as they
+    # run, so load the prepared geography before the other model inputs.
+    geography = [
+        column
+        for name in ("state_fips", "county_fips", *COUNTY_NAMES)
+        for column in _columns_of(frame, name)
+    ]
+    geography_columns = set(geography)
+    columns = geography + [
+        column for column in frame if column not in geography_columns
+    ]
+    return frame.loc[:, columns]
+
+
+def _has_custom_input_handler(variable) -> bool:
+    handler = getattr(variable, "set_input", None)
+    return bool(handler) and handler not in (
+        set_input_dispatch_by_period,
+        set_input_divide_by_period,
+    )
+
+
+def _with_custom_inputs_last(frame: pd.DataFrame, variables, year: int) -> pd.DataFrame:
+    """Load ordinary inputs before variables whose custom handler will run."""
+    custom_variables = set()
+    for column in frame:
+        name, _, suffix = column.partition("__")
+        variable = variables.get(name)
+        if (
+            _has_custom_input_handler(variable)
+            and periods.period(suffix or year).unit != variable.definition_period
+        ):
+            custom_variables.add(name)
+    if not custom_variables:
+        return frame
+    # Keep all periods of a variable in order so overlapping inputs are
+    # allocated as Core would allocate them in the original column order.
+    columns = sorted(
+        frame.columns, key=lambda column: _variable_of(column) in custom_variables
+    )
+    return frame.loc[:, columns]
 
 
 def flat_file_microsimulation(
@@ -765,7 +809,8 @@ def flat_file_microsimulation(
 
     Pass the original frame for inputs added by ``reform=`` on the default
     system. With an explicit tax-benefit system, register those inputs on that
-    system before calling this helper.
+    system before calling this helper. Variables with custom period-conversion
+    handlers load after ordinary inputs, in file order.
 
     Args:
         people: The flat file, as ``prepare_flat_file`` describes.
@@ -798,24 +843,61 @@ def flat_file_microsimulation(
             prepared = _prepare_flat_file(
                 self.dataset.load(), year, state, self.tax_benefit_system
             )
+            prepared = _with_custom_inputs_last(
+                prepared, self.tax_benefit_system.variables, year
+            )
             self.dataset = Dataset.from_dataframe(prepared, year)
-            self._loading_flat_file = True
+            self.default_calculation_period = self.dataset.time_period
+            # Core's subsample rebuild needs the preexisting baseline's policy.
+            baseline = self.baseline
+            registered_baseline = (
+                baseline is not None and self.branches.get("baseline") is baseline
+            )
+            self.baseline = None
+            self.branches.clear()
+            self._fast_cache.clear()
+            self._requested_variables = None
+            self.__dict__.pop("_behavioral_response_measurements", None)
+            self._flat_file_loader_id = id(self)
             try:
                 super().build_from_dataset()
             finally:
-                self._loading_flat_file = False
+                self._flat_file_loader_id = None
+                self.branches.clear()
+                self.baseline = baseline
+                if registered_baseline:
+                    self.branches["baseline"] = baseline
 
         def set_input(self, variable_name, period, value):
-            calculations_started = self._calculations_started
-            result = super().set_input(variable_name, period, value)
-            if (
-                getattr(self, "_loading_flat_file", False)
-                and self._calculations_started != calculations_started
+            # Core copies attributes onto clones. Only the loader itself
+            # should discard state, once the outer input handler has returned.
+            if getattr(self, "_flat_file_loader_id", None) != id(self) or getattr(
+                self, "_user_input_contexts", ()
             ):
-                # A handler can calculate with only part of the file loaded.
-                # Clear those results before a later input handler can reuse them.
-                self.drop_computed_arrays()
-            return result
+                return super().set_input(variable_name, period, value)
+            if _has_custom_input_handler(
+                self.tax_benefit_system.variables.get(variable_name)
+            ):
+                # US branch cloning and formulas read this metadata before
+                # Core would normally populate it at the end of construction.
+                self.input_variables = sorted(
+                    {name for name, _, _ in self._user_input_keys}
+                )
+            calculations_started = self._calculations_started
+            try:
+                return super().set_input(variable_name, period, value)
+            finally:
+                # Branches are snapshots and a handler can calculate on one
+                # without starting any calculation on the loader.
+                self.branches.clear()
+                self.__dict__.pop("_behavioral_response_measurements", None)
+                if self._calculations_started != calculations_started:
+                    self.drop_computed_arrays()
+                    self._requested_variables = None
+                    # SPM receipts live on the provider, outside Core's caches.
+                    provider = self.tax_benefit_system.spm_forecast_provider
+                    self.tax_benefit_system.spm_forecast_provider = provider.snapshot()
+                    self._record_county_input_types()
 
     microsim = FlatFileMicrosimulation(
         dataset=Dataset.from_dataframe(people, year),

@@ -532,8 +532,27 @@ def test_county_and_benefit_between_recorded_geography_years(calculate_2026_firs
     assert sim.get_holder("county").get_known_periods() == []
 
 
+@pytest.fixture
+def county_recording_system():
+    class research_county(Variable):
+        label = "Research county"
+        value_type = str
+        entity = Household
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, _array):
+            county = holder.simulation.household("county_str", period.this_year)
+            set_input_dispatch_by_period(holder, period, county)
+
+    system = CountryTaxBenefitSystem()
+    system.add_variable(research_county)
+    return system
+
+
 @pytest.mark.parametrize("handler_first", [False, True], ids=["after", "before"])
-def test_county_calculated_by_an_input_handler_is_not_reused(handler_first):
+def test_county_calculated_by_an_input_handler_is_not_reused(
+    handler_first, county_recording_system
+):
     seen = []
 
     class research_payment(Variable):
@@ -547,18 +566,7 @@ def test_county_calculated_by_an_input_handler_is_not_reused(handler_first):
             seen.extend(county.decode_to_str().tolist())
             set_input_dispatch_by_period(holder, period, array)
 
-    class research_county(Variable):
-        label = "Research county"
-        value_type = str
-        entity = Household
-        definition_period = periods.MONTH
-
-        def set_input(holder, period, _array):
-            county = holder.simulation.household("county", period.this_year)
-            set_input_dispatch_by_period(holder, period, county.decode_to_str())
-
-    system = CountryTaxBenefitSystem()
-    system.add_variables(research_payment, research_county)
+    county_recording_system.add_variable(research_payment)
     geography = {
         "state_fips__2024": 50,
         "county_fips__2024": "50007",
@@ -571,10 +579,11 @@ def test_county_calculated_by_an_input_handler_is_not_reused(handler_first):
     people = one_person_households([40]).assign(
         **inputs, research_county__2026="record"
     )
-    sim = pe.us.flat_file_microsimulation(people, year=2024, tax_benefit_system=system)
+    sim = pe.us.flat_file_microsimulation(
+        people, year=2024, tax_benefit_system=county_recording_system
+    )
 
-    expected = County.ALAMEDA_COUNTY_CA if handler_first else County.ADAMS_COUNTY_MS
-    assert seen == [expected.name]
+    assert seen == [County.ADAMS_COUNTY_MS.name]
     assert sim.calculate("research_payment", "2026-01").tolist() == [1250]
     assert sim.calculate("research_county", "2026-01").tolist() == [
         County.ADAMS_COUNTY_MS.name
@@ -586,6 +595,43 @@ def test_county_calculated_by_an_input_handler_is_not_reused(handler_first):
         County.ADAMS_COUNTY_MS.name
     ]
     assert sim.get_holder("county").get_known_periods() == []
+
+
+@pytest.mark.parametrize(
+    "state, geography, expected",
+    [
+        pytest.param("MS", {}, County.ADAMS_COUNTY_MS, id="moved-state"),
+        pytest.param(
+            None,
+            {"state_fips": 6, "county_fips": LOS_ANGELES_COUNTY},
+            County.LOS_ANGELES_COUNTY_CA,
+            id="county-fips",
+        ),
+        pytest.param(
+            None,
+            {"state_fips": 6, "county": County.LOS_ANGELES_COUNTY_CA.name},
+            County.LOS_ANGELES_COUNTY_CA,
+            id="county",
+        ),
+        pytest.param(
+            None,
+            {"state_fips": 6, "county_str": County.LOS_ANGELES_COUNTY_CA.name},
+            County.LOS_ANGELES_COUNTY_CA,
+            id="county-str",
+        ),
+    ],
+)
+def test_an_input_handler_records_prepared_geography(
+    state, geography, expected, county_recording_system
+):
+    people = one_person_households([40]).assign(
+        research_county__2026="record", **geography
+    )
+    sim = pe.us.flat_file_microsimulation(
+        people, year=2026, state=state, tax_benefit_system=county_recording_system
+    )
+
+    assert sim.calculate("research_county", "2026-01").tolist() == [expected.name]
 
 
 def test_a_missing_county_uses_the_reformed_in_state_fallback():
@@ -604,6 +650,166 @@ def test_a_missing_county_uses_the_reformed_in_state_fallback():
     sim = pe.us.flat_file_microsimulation(people, year=YEAR, reform=ChittendenFallback)
     assert sim.calculate("county", YEAR).tolist() == [County.CHITTENDEN_COUNTY_VT.name]
     assert sim.calculate("vt_reach_up_housing_allowance", "2024-01").tolist() == [450]
+
+
+@pytest.mark.parametrize("calculate_on_branch", [False, True], ids=["parent", "branch"])
+def test_a_load_time_tax_calculation_leaves_no_branches(calculate_on_branch):
+    class research_payment(Variable):
+        label = "Research payment"
+        value_type = float
+        entity = Person
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, array):
+            simulation = holder.simulation
+            if calculate_on_branch:
+                simulation = simulation.get_branch("research")
+            simulation.tax_unit("income_tax", period.this_year)
+            assert "itemizing" in simulation.branches
+            set_input_dispatch_by_period(holder, period, array)
+
+    class research_probe(Variable):
+        label = "Research probe"
+        value_type = float
+        entity = Person
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, array):
+            assert holder.simulation.branches == {}
+            set_input_dispatch_by_period(holder, period, array)
+
+    system = CountryTaxBenefitSystem()
+    system.add_variables(research_payment, research_probe)
+    people = one_person_households([40]).assign(
+        employment_income__2026=100_000,
+        research_payment__2026=1250,
+        charitable_cash_donations__2026=40_000,
+        research_probe__2026=1,
+    )
+    options = dict(year=2026, state="NV", spm=NATIONAL_SPM, tax_benefit_system=system)
+    sim = pe.us.flat_file_microsimulation(people, **options)
+    assert sim.branches == {}
+    clean = pe.us.flat_file_microsimulation(
+        people.drop(columns=["research_payment__2026", "research_probe__2026"]),
+        **options,
+    )
+    assert sim.calculate("research_payment", "2026-01").tolist() == [1250]
+    assert sim.calculate("tax_unit_itemizes", 2026).tolist() == [True]
+    np.testing.assert_array_equal(
+        sim.calculate("income_tax", 2026), clean.calculate("income_tax", 2026)
+    )
+
+
+@pytest.mark.parametrize("use_default_period", [False, True])
+def test_a_custom_input_handler_reads_the_files_age(use_default_period):
+    class research_age(Variable):
+        label = "Recorded research age"
+        value_type = int
+        entity = Person
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, _array):
+            read_period = None if use_default_period else period.this_year
+            age = holder.simulation.calculate("age", read_period, use_weights=False)
+            set_input_dispatch_by_period(holder, period, age)
+
+    system = CountryTaxBenefitSystem()
+    system.add_variable(research_age)
+    ages = {"age__2024": 41, "age__2026": 57}
+    handler = {"research_age__2026": 0}
+    inputs = {**ages, **handler} if use_default_period else {**handler, **ages}
+    people = one_person_households([57]).drop(columns="age").assign(**inputs)
+    sim = pe.us.flat_file_microsimulation(
+        people,
+        year=2026,
+        state="NV",
+        default_calculation_period=2024,
+        tax_benefit_system=system,
+    )
+
+    assert sim.calculate("research_age", "2026-01").tolist() == [57]
+
+
+def test_load_time_behavioral_measurements_are_discarded():
+    from policyengine_us.variables.gov.simulation.behavioral_response_measurements import (
+        get_behavioral_response_measurements,
+    )
+
+    class research_measure(Variable):
+        label = "Research measurement"
+        value_type = float
+        entity = Person
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, _array):
+            person = holder.simulation.person
+            person("labor_supply_behavioral_response", period.this_year)
+            measurements = get_behavioral_response_measurements(
+                person, period.this_year
+            )
+            set_input_dispatch_by_period(
+                holder, period, measurements["reform_net_income"]
+            )
+
+    class research_income(Variable):
+        label = "Updated research income"
+        value_type = float
+        entity = Person
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, array):
+            holder.simulation.set_input("household_net_income", period.this_year, array)
+            set_input_dispatch_by_period(holder, period, array)
+
+    system = CountryTaxBenefitSystem()
+    system.add_variables(research_measure, research_income)
+    people = one_person_households([40]).assign(
+        household_net_income=20_000,
+        marginal_tax_rate=0.1,
+        marginal_tax_rate_on_capital_gains=0.2,
+        research_measure=0,
+        research_income=50_000,
+    )
+    sim = pe.us.flat_file_microsimulation(
+        people, year=2026, state="NV", tax_benefit_system=system
+    )
+
+    assert sim.calculate("research_measure", "2026-01").tolist() == [20_000]
+    with pytest.raises(ValueError, match="requires labor_supply_behavioral_response"):
+        sim.calculate("relative_income_change", 2026)
+    measurements = get_behavioral_response_measurements(
+        sim.person, periods.period(2026)
+    )
+    assert measurements["reform_net_income"].tolist() == [50_000]
+
+
+def test_load_time_spm_measurements_are_discarded():
+    class research_threshold(Variable):
+        label = "Research threshold"
+        value_type = float
+        entity = Person
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, _array):
+            threshold = holder.simulation.spm_unit(
+                "spm_unit_spm_threshold", period.this_year
+            )
+            set_input_dispatch_by_period(holder, period, threshold)
+
+    system = CountryTaxBenefitSystem()
+    system.add_variable(research_threshold)
+    people = one_person_households([40]).assign(research_threshold=0)
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="NV", spm=NATIONAL_SPM, tax_benefit_system=system
+    )
+
+    assert sim.spm_provenance()["years"] == {}
+    assert sim.spm_provenance()["geographies"] == []
+    np.testing.assert_allclose(
+        sim.calculate("research_threshold", "2024-01"),
+        sim.calculate("spm_unit_spm_threshold", YEAR),
+    )
+    assert str(YEAR) in sim.spm_provenance()["years"]
 
 
 class TestMovingToAState:
@@ -1497,6 +1703,18 @@ def test_keywords_reach_the_simulation():
     )
     reformed = sim.calculate("ctc", YEAR).sum()
     assert reformed > sim.baseline.calculate("ctc", YEAR).sum()
+
+
+def test_subsampling_a_flat_file_keeps_its_reform_baseline():
+    people = one_person_households([30, 40])
+    reform = {"gov.irs.deductions.standard.amount.SINGLE": {"2024-01-01": 1234}}
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="NV", reform=reform)
+
+    sim.subsample(n=1, seed=1)
+
+    assert sim.get_branch("baseline") is sim.baseline
+    assert sim.calculate("standard_deduction", YEAR).tolist() == [1234]
+    assert sim.baseline.calculate("standard_deduction", YEAR).tolist() == [14_600]
 
 
 @pytest.mark.parametrize("column", ["person_tax_unit_role__2024", "role"])
