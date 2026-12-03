@@ -7,6 +7,9 @@ AI agents while preserving the smaller implementation modules underneath.
 Examples:
 
     python scripts/bundle.py update-packages --us 1.730.0 --uk 2.91.0
+    python scripts/bundle.py check-compatibility --country uk \
+        --manifest-uri hf://... --model-version 2.180.0 \
+        --work-dir /tmp/check --output record.json
     python scripts/bundle.py certify-data --country uk --manifest-uri hf://...
     python scripts/bundle.py generate
     python scripts/bundle.py generate --include-tros
@@ -66,7 +69,53 @@ def _certify_data(args: argparse.Namespace) -> int:
         argv.extend(["--core-version", args.core_version])
     if args.qualified_pair_id:
         argv.extend(["--qualified-pair-id", args.qualified_pair_id])
+    if args.compatibility_record:
+        argv.extend(["--compatibility-record", args.compatibility_record])
+    if args.regional_compatibility_record:
+        argv.extend(
+            ["--regional-compatibility-record", args.regional_compatibility_record]
+        )
     return certify_data_release_main(argv)
+
+
+def _check_compatibility(args: argparse.Namespace) -> int:
+    """Check one build against one model version; write the record of a pass."""
+    from policyengine.provenance import compatibility_check
+
+    if not (REPO_ROOT / "pyproject.toml").is_file():
+        raise ValueError(
+            "check-compatibility runs from a checkout of policyengine.py: the "
+            "sample run installs this checkout."
+        )
+    token = os.environ.get("HUGGING_FACE_TOKEN") or os.environ.get("HF_TOKEN")
+    try:
+        record = compatibility_check.check_build_compatibility(
+            country=args.country,
+            manifest_uri=args.manifest_uri,
+            model_version=args.model_version,
+            core_version=args.core_version,
+            token=token,
+            work_dir=Path(args.work_dir),
+            policyengine_source=REPO_ROOT,
+            bundle_path=REPO_ROOT
+            / "src"
+            / "policyengine"
+            / "data"
+            / "bundle"
+            / "manifest.json",
+        )
+    except compatibility_check.CompatibilityCheckError as exc:
+        print(f"The build does not pass: {exc}", file=sys.stderr)
+        return 1
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(record.model_dump_json(indent=2) + "\n")
+    print(
+        f"{args.country.upper()} build {record.build} passes with "
+        f"{record.model_package.name} {record.model_package.version} and "
+        f"policyengine-core {record.core_version}; record: {output}"
+    )
+    return 0
 
 
 def _update_packages(args: argparse.Namespace) -> int:
@@ -281,7 +330,56 @@ def _parser() -> argparse.ArgumentParser:
         "--qualified-pair-id",
         help="Admit the exact pair on automated qualification (needs --core-version).",
     )
+    certify.add_argument(
+        "--compatibility-record",
+        help=(
+            "Record from check-compatibility: certify exactly its model, core "
+            "and build on the basis compatibility_checked_exact_pair."
+        ),
+    )
+    certify.add_argument(
+        "--regional-compatibility-record",
+        help=(
+            "Record from check-compatibility for the regional release: route "
+            "regions to it on that record."
+        ),
+    )
     certify.set_defaults(func=_certify_data)
+
+    compatibility = subparsers.add_parser(
+        "check-compatibility",
+        help=(
+            "Check one Microcosm build against one model version and write the "
+            "record certify-data --compatibility-record reads."
+        ),
+    )
+    compatibility.add_argument("--country", required=True, choices=["us", "uk"])
+    compatibility.add_argument(
+        "--manifest-uri",
+        required=True,
+        help="hf://dataset/<repo_id>@<revision>/<path-to-release_manifest.json>",
+    )
+    compatibility.add_argument(
+        "--model-version",
+        required=True,
+        help="The model package version to check, installed from its PyPI wheel.",
+    )
+    compatibility.add_argument(
+        "--core-version",
+        help="policyengine-core version to run (default: the bundle's pin).",
+    )
+    compatibility.add_argument(
+        "--work-dir",
+        required=True,
+        help=(
+            "Folder for the downloaded wheel and H5 files and the sample run; "
+            "files already there with the expected SHA-256 are reused."
+        ),
+    )
+    compatibility.add_argument(
+        "--output", required=True, help="Where to write the record of a pass."
+    )
+    compatibility.set_defaults(func=_check_compatibility)
 
     packages = subparsers.add_parser(
         "update-packages",

@@ -26,6 +26,11 @@ from policyengine.provenance.certification import (
     core_claim_warning,
     validate_release_manifest,
 )
+from policyengine.provenance.compatibility_record import (
+    BASIS_COMPATIBILITY_CHECKED,
+    bundled_compatibility_records,
+    matching_compatibility_record,
+)
 from policyengine.provenance.manifest import (
     CountryReleaseManifest,
     DataReleaseManifest,
@@ -78,6 +83,25 @@ def _validate_reviewed_inputs(
         != country.model_package.version
     ):
         raise ValueError(f"{prefix} requires certification for the pinned model")
+    compatibility_record = None
+    if country.certification.compatibility_basis == BASIS_COMPATIBILITY_CHECKED:
+        # The certificate stands only with the record of the check that ran
+        # exactly these manifest bytes, model wheel and core.
+        compatibility_record = matching_compatibility_record(
+            bundled_compatibility_records(country.country_id),
+            country=country.country_id,
+            manifest_sha256=data.source_sha256,
+            build=country.certification.data_build_id,
+            model_package=country.model_package.name,
+            model_version=country.model_package.version,
+            wheel_sha256=country.model_package.sha256,
+            core_version=country.certification.certified_for_core_version,
+        )
+        if compatibility_record is None:
+            raise ValueError(
+                f"{prefix} requires the stored compatibility record of the "
+                "certified build, model wheel and core"
+            )
     validate_release_manifest(
         data,
         country.model_package.name,
@@ -90,6 +114,7 @@ def _validate_reviewed_inputs(
             if country.certification.compatibility_basis == "qualified_exact_pair"
             else None
         ),
+        compatibility_record=compatibility_record,
     )
     certified = country.certified_data_artifact
     artifact = data.artifacts.get(certified.dataset) if certified else None
@@ -151,6 +176,14 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
     ):
         raise ValueError(
             f"{prefix}: a qualified exact pair must name its pair and core"
+        )
+    if (
+        certification is not None
+        and certification.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+        and not certification.certified_for_core_version
+    ):
+        raise ValueError(
+            f"{prefix}: a compatibility check's certificate must name its core"
         )
     if (
         certification is not None
