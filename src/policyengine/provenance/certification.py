@@ -62,6 +62,13 @@ from policyengine.data.uk_geography_assets import (
     LOCAL_AUTHORITY_ASSET_SPEC,
 )
 from policyengine.provenance.bundle_validation import shadowed_dataset_overlays
+from policyengine.provenance.compatibility_record import (
+    BASIS_COMPATIBILITY_CHECKED,
+    CompatibilityRecord,
+    compatibility_record_problems,
+    compatibility_records_path,
+    write_compatibility_records,
+)
 from policyengine.provenance.manifest import (
     HF_REQUEST_TIMEOUT_SECONDS,
     RELEASES_RECORD_NAME,
@@ -406,6 +413,7 @@ def validate_release_manifest(
     *,
     core_version: Optional[str] = None,
     qualified_pair_id: Optional[str] = None,
+    compatibility_record: Optional[CompatibilityRecord] = None,
 ) -> tuple[str, list[str]]:
     """Hard checks raise; returns ``(compatibility_basis, warnings)``.
 
@@ -423,6 +431,13 @@ def validate_release_manifest(
     qualified pair. A core admitted only by the qualification makes the
     basis ``qualified_exact_pair`` whatever the model's own claim, so the
     certificate names the pair and its ledger evidence is enforced.
+
+    ``compatibility_record`` (``bundle.py check-compatibility``) admits
+    exactly the model, core and build the check ran, on the basis
+    ``compatibility_checked_exact_pair``. It replaces a publisher claim and
+    covers a core outside the release's core claims, but never applies to
+    the build's own model, which is certified on its build. It cannot be
+    combined with a qualified pair.
     """
     warnings: list[str] = []
     if "national" not in manifest.default_datasets:
@@ -439,6 +454,21 @@ def validate_release_manifest(
             raise CertificationError(f"Artifact {name!r} has no revision pin.")
         if not artifact.sha256:
             warnings.append(f"artifact {name!r} has no sha256")
+
+    if compatibility_record is not None:
+        if qualified_pair_id is not None:
+            raise CertificationError(
+                "A compatibility record and a qualified pair are two different "
+                "bases; pass one of them."
+            )
+        return _compatibility_record_basis(
+            manifest,
+            model_package,
+            model_version,
+            core_version,
+            compatibility_record,
+            warnings,
+        )
 
     basis, basis_warning, refusal = _release_model_basis(
         manifest, model_package, model_version
@@ -525,18 +555,73 @@ def _release_model_basis(
     )
 
 
+def _compatibility_record_basis(
+    manifest: DataReleaseManifest,
+    model_package: str,
+    model_version: str,
+    core_version: Optional[str],
+    record: CompatibilityRecord,
+    warnings: list[str],
+) -> tuple[str, list[str]]:
+    """Certify exactly the model, core and build a compatibility check ran."""
+
+    if core_version is None:
+        raise CertificationError(
+            "A compatibility record names its core version; pass core_version."
+        )
+    problems = compatibility_record_problems(
+        record,
+        build=release_build_id(manifest.build),
+        model_package=model_package,
+        model_version=model_version,
+        core_version=core_version,
+    )
+    if problems:
+        raise CertificationError(
+            "The compatibility record is for another build, model or core: "
+            f"{'; '.join(problems)}."
+        )
+    basis, _, _ = _release_model_basis(manifest, model_package, model_version)
+    if basis == BASIS_BUILT_WITH:
+        raise CertificationError(
+            f"The build was built with {model_package} {model_version}; certify "
+            "it without a compatibility record."
+        )
+    warnings.append(
+        f"certifying exactly {model_package}=={model_version} with "
+        f"policyengine-core=={core_version} on the compatibility check of build "
+        f"{record.build} at {record.checked_at}; the certificate stands only "
+        f"with that record stored in data/compatibility/{record.country}.json"
+    )
+    return BASIS_COMPATIBILITY_CHECKED, warnings
+
+
 def model_compatibility_basis(
     manifest: DataReleaseManifest,
     model_package: str,
     model_version: str,
+    compatibility_record: Optional[CompatibilityRecord] = None,
+    *,
+    core_version: Optional[str] = None,
 ) -> tuple[str, list[str]]:
     """Return the basis on which a release serves a model version by itself.
 
     The release must be built with ``model_version`` or claim compatibility
     with it; automated qualification of a pair does not apply. Certification
-    uses this for a regional release, which no qualification names. Returns
+    uses this for a regional release, which no qualification names. A
+    ``compatibility_record`` of the release admits exactly the checked model
+    and core (``core_version``, by default the record's). Returns
     ``(compatibility_basis, warnings)``.
     """
+    if compatibility_record is not None:
+        return _compatibility_record_basis(
+            manifest,
+            model_package,
+            model_version,
+            core_version or compatibility_record.core_version,
+            compatibility_record,
+            [],
+        )
     basis, warning, refusal = _release_model_basis(
         manifest, model_package, model_version
     )
@@ -1490,6 +1575,7 @@ def build_bundle_data_release_payload(
     regional_release_kind: Optional[RegionalReleaseKind] = None,
     regional_certification: Optional[dict] = None,
     regional_manifest_sha256: Optional[str] = None,
+    regional_compatibility_basis: Optional[str] = None,
 ) -> dict:
     """Map the country certification payload into bundle ``data_releases``."""
     payload = copy.deepcopy(country_payload)
@@ -1513,8 +1599,38 @@ def build_bundle_data_release_payload(
         payload["regional_release_kind"] = regional_release_kind
     if regional_certification is not None:
         payload["regional_certification"] = regional_certification
+    if regional_compatibility_basis is not None:
+        payload["regional_compatibility_basis"] = regional_compatibility_basis
     payload["default_dataset_uri"] = certified_artifact.get("uri")
     return payload
+
+
+def _require_record_binds(
+    record: CompatibilityRecord, label: str, **expected: Optional[str]
+) -> None:
+    """Refuse a compatibility record of another build, model, core or wheel."""
+
+    problems = compatibility_record_problems(record, **expected)
+    if problems:
+        raise CertificationError(
+            f"The {label}'s compatibility record does not match it: "
+            f"{'; '.join(problems)}."
+        )
+
+
+def _as_compatibility_record(
+    value: Optional[CompatibilityRecord | dict], label: str
+) -> Optional[CompatibilityRecord]:
+    """Read a record given as a model or as its JSON object."""
+
+    if value is None or isinstance(value, CompatibilityRecord):
+        return value
+    try:
+        return CompatibilityRecord.model_validate(value)
+    except ValidationError as exc:
+        raise CertificationError(
+            f"The {label} is not a compatibility record: {exc}"
+        ) from exc
 
 
 class DataProducerCertificationStrategy:
@@ -1538,6 +1654,8 @@ class DataProducerCertificationStrategy:
         bundle_core_version: Optional[str] = None,
         regional_model_mismatch_reason: Optional[str] = None,
         regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
+        compatibility_record: Optional[CompatibilityRecord] = None,
+        regional_compatibility_record: Optional[CompatibilityRecord] = None,
     ) -> tuple[dict, str, list[str]]:
         raise NotImplementedError
 
@@ -1563,6 +1681,8 @@ class LegacyDataProducerCertificationStrategy(DataProducerCertificationStrategy)
         bundle_core_version: Optional[str] = None,
         regional_model_mismatch_reason: Optional[str] = None,
         regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
+        compatibility_record: Optional[CompatibilityRecord] = None,
+        regional_compatibility_record: Optional[CompatibilityRecord] = None,
     ) -> tuple[dict, str, list[str]]:
         raise CertificationError(
             "Legacy data-producer certification updates are not implemented in "
@@ -1591,11 +1711,21 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
         bundle_core_version: Optional[str] = None,
         regional_model_mismatch_reason: Optional[str] = None,
         regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
+        compatibility_record: Optional[CompatibilityRecord] = None,
+        regional_compatibility_record: Optional[CompatibilityRecord] = None,
     ) -> tuple[dict, str, list[str]]:
         manifest, manifest_sha256, uri_parts = fetch_release_manifest(
             manifest_uri, token=token
         )
         require_tagged_layout(manifest, uri_parts, token)
+        if compatibility_record is not None:
+            _require_record_binds(
+                compatibility_record,
+                "data release",
+                country=country,
+                manifest_sha256=manifest_sha256,
+                build=release_build_id(manifest.build),
+            )
         primary_manifest = manifest
         regional_manifest = None
         regional_manifest_sha256 = None
@@ -1604,12 +1734,24 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
         regional_artifacts: dict[str, DataReleaseArtifact] = {}
         regional_warnings: list[str] = []
         regional_certification: Optional[dict] = None
+        regional_compatibility_basis: Optional[str] = None
         mismatch_warning: Optional[str] = None
         if regional_model_mismatch_reason is not None and regional_manifest_uri is None:
             raise CertificationError(
                 "--accept-regional-model-mismatch applies to a regional release; "
                 "pass --regional-manifest-uri."
             )
+        if regional_compatibility_record is not None:
+            if regional_manifest_uri is None:
+                raise CertificationError(
+                    "A regional compatibility record applies to a regional "
+                    "release; pass --regional-manifest-uri."
+                )
+            if regional_model_mismatch_reason is not None:
+                raise CertificationError(
+                    "A regional compatibility record and an accepted regional "
+                    "model mismatch are two different bases; pass one of them."
+                )
         if regional_manifest_uri is not None:
             regional_manifest, regional_manifest_sha256, regional_uri_parts = (
                 fetch_release_manifest(regional_manifest_uri, token=token)
@@ -1617,13 +1759,32 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
             require_tagged_layout(regional_manifest, regional_uri_parts, token)
             _regional_build_model_version(regional_manifest, model_package)
             # The regional release runs on the same model and core, so it must
-            # cover the pinned versions by its own build or claims. A qualified
+            # cover the pinned versions by its own build or claims, or by a
+            # compatibility check of exactly this model and core. A qualified
             # pair names the primary release only, so it does not extend here.
             try:
-                _, regional_warnings = model_compatibility_basis(
-                    regional_manifest, model_package, model_version
+                if regional_compatibility_record is not None:
+                    _require_record_binds(
+                        regional_compatibility_record,
+                        "regional release",
+                        country=country,
+                        manifest_sha256=regional_manifest_sha256,
+                        build=release_build_id(regional_manifest.build),
+                    )
+                regional_compatibility_basis, regional_warnings = (
+                    model_compatibility_basis(
+                        regional_manifest,
+                        model_package,
+                        model_version,
+                        regional_compatibility_record,
+                        core_version=core_version,
+                    )
                 )
             except CertificationError as exc:
+                if regional_compatibility_record is not None:
+                    raise CertificationError(
+                        f"Regional release {regional_manifest_uri}: {exc}"
+                    ) from exc
                 if regional_model_mismatch_reason is None:
                     raise CertificationError(
                         f"Regional release {regional_manifest_uri}: {exc}"
@@ -1647,7 +1808,8 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
                         "certificate does not record a mismatch that is not there."
                     )
             try:
-                if core_version is not None:
+                # A compatibility record ran exactly this core.
+                if core_version is not None and regional_compatibility_record is None:
                     _check_core_compatibility(
                         regional_manifest, core_version, None, regional_warnings
                     )
@@ -1681,6 +1843,7 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
             model_version,
             core_version=core_version,
             qualified_pair_id=qualified_pair_id,
+            compatibility_record=compatibility_record,
         )
         warnings = warnings + regional_warnings
         if core_version is None and bundle_core_version is not None:
@@ -1718,6 +1881,19 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
                     )
 
         model_wheel = fetch_pypi_wheel_metadata(model_package, model_version)
+        # A record holds only for the wheel the check installed.
+        for label, record in (
+            ("data release", compatibility_record),
+            ("regional release", regional_compatibility_record),
+        ):
+            if record is not None:
+                _require_record_binds(
+                    record,
+                    label,
+                    model_package=model_package,
+                    model_version=model_version,
+                    wheel_sha256=(model_wheel or {}).get("sha256"),
+                )
         country_payload = build_country_manifest_payload(
             country=country,
             manifest=manifest,
@@ -1755,6 +1931,11 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
                 regional_release_kind=recorded_release_kind,
                 regional_certification=regional_certification,
                 regional_manifest_sha256=regional_manifest_sha256,
+                regional_compatibility_basis=(
+                    regional_compatibility_basis
+                    if regional_compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+                    else None
+                ),
             ),
             manifest_sha256,
             warnings,
@@ -1807,6 +1988,9 @@ def certify_data_release(
     qualified_pair_id: Optional[str] = None,
     regional_model_mismatch_reason: Optional[str] = None,
     regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
+    compatibility_record: Optional[CompatibilityRecord | dict] = None,
+    regional_compatibility_record: Optional[CompatibilityRecord | dict] = None,
+    records_path: Optional[Path] = None,
 ) -> CertificationResult:
     """Certify a data release into the bundle manifest.
 
@@ -1831,8 +2015,36 @@ def certify_data_release(
     never-modelled column, defaulted input and limitation is recorded in
     ``regional_certification`` alongside the reason and both model versions.
     The core must still be covered; area receipts remain uncertified.
+
+    ``compatibility_record`` and ``regional_compatibility_record``
+    (``bundle.py check-compatibility``) certify the data release or the
+    regional release on the basis ``compatibility_checked_exact_pair``: each
+    must name the fetched manifest's SHA-256 and build, the model version, the
+    SHA-256 of the wheel PyPI lists for it, and the core. ``core_version``
+    defaults to the records' core. Certification replaces the country's
+    records file (``records_path``, by default
+    ``data/compatibility/<country>.json`` beside the bundle's ``bundle``
+    folder) with the records it used, and removes it when it used none.
     """
     certified_country = _certified_country(country)
+    compatibility_record = _as_compatibility_record(
+        compatibility_record, "data release's record"
+    )
+    regional_compatibility_record = _as_compatibility_record(
+        regional_compatibility_record, "regional release's record"
+    )
+    records = [
+        record
+        for record in (compatibility_record, regional_compatibility_record)
+        if record is not None
+    ]
+    record_cores = sorted({record.core_version for record in records})
+    if len(record_cores) > 1:
+        raise CertificationError(
+            f"The compatibility records name different cores: {record_cores}."
+        )
+    if core_version is None and record_cores:
+        core_version = record_cores[0]
     if (
         regional_input_surface_evidence is not None
         and regional_model_mismatch_reason is None
@@ -1886,6 +2098,8 @@ def certify_data_release(
         ).get("version"),
         regional_model_mismatch_reason=regional_model_mismatch_reason,
         regional_input_surface_evidence=regional_input_surface_evidence,
+        compatibility_record=compatibility_record,
+        regional_compatibility_record=regional_compatibility_record,
     )
     previous_release = (bundle.get("data_releases") or {}).get(country) or {}
     bundle.setdefault("data_releases", {})[country] = data_release
@@ -1924,6 +2138,11 @@ def certify_data_release(
     if core_version is not None and "policyengine-core" in bundle.get("packages", {}):
         bundle["packages"]["policyengine-core"]["version"] = core_version
     bundle_path.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n")
+    write_compatibility_records(
+        records_path or compatibility_records_path(bundle_path.parent.parent, country),
+        country,
+        records,
+    )
 
     return CertificationResult(
         country=country,

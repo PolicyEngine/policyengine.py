@@ -640,11 +640,26 @@ Things that should usually not affect the fingerprint:
    (`compatibility_basis: legacy_compatible_model_package` — the publisher's claim,
    recorded with a warning and made good by the test suite passing on the
    pinned pair)
+3. a compatibility check of exactly this build, model wheel and core passed
+   (`compatibility_basis: compatibility_checked_exact_pair`). `python
+   scripts/bundle.py check-compatibility` runs it from a checkout, for one
+   UK or US Microcosm build and one model version: `certify-data`'s metadata
+   checks, the input columns of every microdata H5 file (a column the build's
+   model defines and the new model does not refuses), and a 2,000-household
+   sample run through .py under the new model's PyPI wheel. A pass writes a
+   record naming the build by the SHA-256 of its `release_manifest.json` and
+   the model by its wheel's SHA-256. `certify-data --compatibility-record`
+   (or `--regional-compatibility-record` for the regional release) certifies
+   on it and stores it in `src/policyengine/data/compatibility/<country>.json`;
+   a model loads the certificate only for that build, wheel and core. The
+   record replaces a publisher claim, but never applies to the build's own
+   model or with a qualified pair.
 
-If neither is true, certification fails hard and a new data build or a
-published compatibility claim is required. A `data_build_fingerprint`
-basis (same fingerprint as the build-time model) is a planned third
-basis; it requires fingerprint metadata from the installed model package.
+If none is true, certification fails hard and a new data build, a published
+compatibility claim or a passed compatibility check is required. A
+`data_build_fingerprint` basis (same fingerprint as the build-time model)
+is planned as a further basis; it requires fingerprint metadata from the
+installed model package.
 
 ## Artifact states
 
