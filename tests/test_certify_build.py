@@ -263,7 +263,7 @@ def test_build_is_pinned_at_the_commit_that_published_its_folder(certify_build):
     )
 
     assert build.commit == COMMIT_A
-    assert (build.model, build.core) == ("2.200.0", "3.36.1")
+    assert (build.model, build.core) == ("2.200.0", BUNDLE_CORE)
     assert build.folder_bytes == 1000
     assert build.manifest_uri == (
         f"hf://dataset/policyengine/populace-uk-private@{COMMIT_A}"
@@ -648,8 +648,14 @@ class FakeShell:
             country = argv[argv.index("--country") + 1]
             record = bundle["data_releases"][country]
             record["certification"]["data_build_id"] = "nat-b1"
+            on_record = bool(
+                {"--compatibility-record", "--regional-compatibility-record"}
+                & set(argv)
+            )
             record["certification"]["compatibility_basis"] = (
                 "compatibility_checked_exact_pair"
+                if on_record
+                else "built_with_model_package"
             )
             # Like certify-data: a named core, or a record's, binds the
             # certificate to that core.
@@ -1079,7 +1085,10 @@ def test_existing_local_branch_is_refused_before_the_worktree(
         certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
 
     assert raised.type is certify_build.CertifyError
-    assert f"git branch -D {branch}" in str(raised.value)
+    message = str(raised.value)
+    assert f"git branch -D {branch}" in message
+    # A branch checked out in a worktree cannot be deleted, so that goes first.
+    assert message.index("git worktree remove") < message.index("git branch -D")
     assert not worktree.exists()
 
 
@@ -1256,3 +1265,96 @@ def test_disk_check_counts_only_the_builds_the_check_downloads(
 
     plan = json.loads(capsys.readouterr().out)
     assert plan["needed_bytes"] == 3000
+
+
+def test_old_value_that_stands_for_two_new_values_is_left_to_a_person(certify_build):
+    # The UK today: built with and certified for 2.179.2; now certified for
+    # 2.180.0 on the same build.
+    old = record_for("nat-b1", COMMIT_A, "2.179.2", "2.179.2")
+    new = record_for("nat-b1", COMMIT_A, "2.180.0", "2.179.2")
+
+    replacements = certify_build.constant_replacements(old, new, None, None)
+
+    assert ("2.179.2", "2.180.0") not in replacements
+    ambiguous = getattr(certify_build, "ambiguous_constants", None)
+    assert ambiguous is not None, "no way to find values a rewrite cannot place"
+    assert ambiguous(old, new) == {"2.179.2": ["2.179.2", "2.180.0"]}
+    body = certify_build.pr_body(
+        body_context("uk", ambiguous_constants=ambiguous(old, new))
+    )
+    assert "- [ ] **Constants that hold more than one certified value.**" in body
+    assert "`2.179.2` (now `2.179.2` and `2.180.0`)" in body
+
+
+BASIS_TESTS = """class TestBundle:
+    def test__given_us_manifest__then_has_pinned_model_and_data_packages(self):
+        fixture = {"built_with_model_package": {"version": "2.2.1"}}
+        assert manifest.certification.compatibility_basis == (
+            "legacy_compatible_model_package"
+        )
+
+    @pytest.mark.slow
+    def test__given_legacy_manifest__then_keeps_its_basis(self):
+        assert basis == "legacy_compatible_model_package"
+"""
+
+
+def test_basis_moves_only_in_the_test_that_pins_the_countrys_certificate(
+    certify_build, tmp_path
+):
+    rewrite = getattr(certify_build, "rewrite_basis_constant", None)
+    assert rewrite is not None, "the basis constant is never rewritten"
+    (tmp_path / "tests").mkdir()
+    tests = tmp_path / "tests/test_release_manifests.py"
+    tests.write_text(BASIS_TESTS)
+
+    moved = rewrite(
+        tmp_path, "us", "legacy_compatible_model_package", "built_with_model_package"
+    )
+
+    assert moved is True
+    assert tests.read_text() == BASIS_TESTS.replace(
+        '            "legacy_compatible_model_package"\n',
+        '            "built_with_model_package"\n',
+    )
+    assert rewrite(tmp_path, "uk", "built_with_model_package", "x") is False
+    assert rewrite(tmp_path, "us", "same", "same") is None
+    body = certify_build.pr_body(
+        body_context("uk", basis_left=("built_with_model_package", "x"))
+    )
+    assert "- [ ] **Compatibility basis constant.**" in body
+
+
+@pytest.mark.parametrize(
+    ("failing_step", "expected", "advice"),
+    [
+        (["git", "push"], "is committed on branch", "push -u origin"),
+        (["gh", "pr"], "is pushed", "gh pr create --draft"),
+    ],
+    ids=["push", "pull-request"],
+)
+def test_failure_after_the_commit_keeps_the_certification(
+    certify_build, monkeypatch, tmp_path, failing_step, expected, advice
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "uk")
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--drop-regional-release",
+         "--base-ref", "HEAD", "--worktree", str(tmp_path / "certify-worktree"),
+         "--skip-writer-check", "testing", "--push", "--open-pr"]
+    )  # fmt: skip
+
+    class StepFails(FakeShell):
+        def __call__(self, argv, **kwargs):
+            if list(argv[:2]) == failing_step:
+                raise certify_build.CertifyError(f"{' '.join(failing_step)} failed")
+            return super().__call__(argv, **kwargs)
+
+    refusal = certify_outcome(certify_build, args, hub, checkout, StepFails)
+
+    message = str(refusal)
+    assert expected in message
+    assert advice in message
+    assert "git branch -D" not in message
+    assert "git worktree remove" not in message
