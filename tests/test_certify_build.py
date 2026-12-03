@@ -1388,3 +1388,66 @@ def test_rewritten_constant_files_are_formatted(certify_build, monkeypatch, tmp_
     ]  # fmt: skip
     steps = step_names(FakeShell.runs)
     assert steps.index("ruff") < steps.index("snapshots")
+
+
+def test_branch_names_both_builds_like_the_scheduled_workflow(
+    certify_build, monkeypatch, tmp_path
+):
+    # The scheduled workflow (scripts/compatibility_workflow.py) names its
+    # branches certify/<country>/<national>/<local area>/<package>-<version>,
+    # and skips a model version once a pull request from that branch exists.
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "uk")
+    worktree = tmp_path / "certify-worktree"
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--base-ref", "HEAD", "--worktree", str(worktree),
+         "--skip-writer-check", "testing"]
+    )  # fmt: skip
+
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
+
+    branch = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert branch == "certify/uk/nat-b1/loc-b1/policyengine-uk-2.200.0"
+
+
+def test_writer_check_lets_another_local_area_build_be_certified(
+    certify_build, monkeypatch, tmp_path
+):
+    fake_listing(
+        monkeypatch,
+        certify_build,
+        [
+            {
+                "number": 1,
+                "title": "Certify Microcosm UK build nat-b1 for policyengine-uk 2.200.0",
+                "body": "local-area build `loc-b1`",
+                "headRefName": "certify/uk/nat-b1/loc-b1/policyengine-uk-2.200.0",
+            }
+        ],
+    )
+    branch = "certify/uk/nat-b1/loc-b2/policyengine-uk-2.200.0"
+
+    try:
+        found = certify_build.writer_check(
+            tmp_path, branch, "nat-b1", "policyengine-uk 2.200.0", "loc-b2"
+        )
+    except TypeError:
+        found = None
+    same = certify_build.writer_check(
+        tmp_path,
+        "certify/uk/nat-b1/loc-b1/policyengine-uk-2.200.0",
+        "nat-b1",
+        "policyengine-uk 2.200.0",
+        *(["loc-b1"] if found is not None else []),
+    )
+
+    assert found == []
+    assert len(same) == 1 and same[0].startswith("#1 ")
