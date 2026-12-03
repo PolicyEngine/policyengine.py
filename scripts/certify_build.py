@@ -22,7 +22,8 @@ its regions use, named by release and build:
 7. for the UK, the Universal Credit floor (weighted national totals);
 8. a commit on a new branch in a new worktree, and a pull request body that
    lists every judgment left to a person. ``--push`` pushes the branch and
-   ``--open-pr`` opens a draft pull request. It never merges or releases.
+   ``--open-pr`` opens a draft pull request into ``--pr-base`` (``main``
+   unless named). It never merges or releases.
 
 ``--in-place`` changes the files of this checkout instead, and makes no
 worktree, branch or commit, for a job that commits the result itself. It
@@ -71,22 +72,35 @@ import requests
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from policyengine.provenance.certification import (  # noqa: E402
-    COUNTRY_MODEL_PACKAGES,
-    MICROCOSM_RELEASE_REPOS,
-)
-from policyengine.provenance.manifest import (  # noqa: E402
-    HF_REQUEST_TIMEOUT_SECONDS,
-    RELEASE_FOLDER_NAME,
-    RELEASE_MANIFEST_NAME,
-    RELEASES_FOLDER,
-    RELEASES_RECORD_NAME,
-    RELEASES_RECORD_REVISION,
-    DataReleaseManifest,
-    ReleaseBuildFolderError,
-    check_build_listed,
-    release_build_id,
-)
+# This process reads builds and runs .py's commands, and needs no country
+# model, so it skips them while importing .py. The setting is read once, at
+# that import, and is put back as it was for the commands this process runs.
+_SKIP_COUNTRY_IMPORTS = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+_caller_skip_setting = os.environ.get(_SKIP_COUNTRY_IMPORTS)
+os.environ[_SKIP_COUNTRY_IMPORTS] = "1"
+try:
+    from policyengine.provenance.certification import (  # noqa: E402
+        COUNTRY_MODEL_PACKAGES,
+        MICROCOSM_RELEASE_REPOS,
+        core_claim_warning,
+    )
+    from policyengine.provenance.manifest import (  # noqa: E402
+        HF_REQUEST_TIMEOUT_SECONDS,
+        RELEASE_FOLDER_NAME,
+        RELEASE_MANIFEST_NAME,
+        RELEASES_FOLDER,
+        RELEASES_RECORD_NAME,
+        RELEASES_RECORD_REVISION,
+        DataReleaseManifest,
+        ReleaseBuildFolderError,
+        check_build_listed,
+        release_build_id,
+    )
+finally:
+    if _caller_skip_setting is None:
+        os.environ.pop(_SKIP_COUNTRY_IMPORTS, None)
+    else:
+        os.environ[_SKIP_COUNTRY_IMPORTS] = _caller_skip_setting
 
 PEPY_REPO = "PolicyEngine/policyengine.py"
 #: The interpreter the certified environment is made with.
@@ -102,7 +116,9 @@ SNAPSHOT_DIR = "tests/fixtures/household_calculator_snapshots"
 CONSTANT_FILES = (
     "tests/test_models.py",
     "tests/test_release_manifests.py",
+    "tests/test_spm_bundle_tooling.py",
     "tests/test_uk_regions.py",
+    "tests/test_us_regions.py",
 )
 #: A quoted certified value: ``"2.125.1"``, ``"@<commit>"``, ``"/<build>/"``.
 CONSTANT_PATTERN = r'(?P<pre>["@/-]){old}(?P<post>["/])'
@@ -179,6 +195,7 @@ class PublishedBuild:
     model: str
     core: str
     folder_bytes: int
+    manifest: DataReleaseManifest
 
     @property
     def pin(self) -> BuildPin:
@@ -219,6 +236,13 @@ class Hub:
             )
         return response
 
+    @staticmethod
+    def _json(response: Any, what: str) -> Any:
+        try:
+            return response.json()
+        except ValueError as error:
+            raise CertifyError(f"the Hub's answer for {what} is not JSON.") from error
+
     def file(self, repo: str, path: str, revision: str) -> bytes:
         url = f"{HUB}/datasets/{repo}/resolve/{revision}/{path}"
         content: bytes = self._answer(
@@ -230,12 +254,11 @@ class Hub:
         """The last commit of ``path`` on ``main``."""
 
         url = f"{HUB}/api/datasets/{repo}/paths-info/{RELEASES_RECORD_REVISION}"
-        entries = self._answer(
-            "post",
-            url,
-            f"which commit published {path} in {repo}",
-            data={"paths": path, "expand": "true"},
-        ).json()
+        what = f"which commit published {path} in {repo}"
+        entries = self._json(
+            self._answer("post", url, what, data={"paths": path, "expand": "true"}),
+            what,
+        )
         for entry in entries if isinstance(entries, list) else ():
             commit = (entry.get("lastCommit") or {}).get("id")
             if entry.get("path") == path and COMMIT_PATTERN.match(str(commit or "")):
@@ -252,8 +275,9 @@ class Hub:
             f"{HUB}/api/datasets/{repo}/commits/{RELEASES_RECORD_REVISION}"
         )
         while url:
-            response = self._answer("get", url, f"main's history in {repo}")
-            if any(entry.get("id") == commit for entry in response.json()):
+            what = f"main's history in {repo}"
+            response = self._answer("get", url, what)
+            if any(entry.get("id") == commit for entry in self._json(response, what)):
                 return True
             url = (getattr(response, "links", None) or {}).get("next", {}).get("url")
         return False
@@ -264,10 +288,11 @@ class Hub:
         url: Optional[str] = f"{HUB}/api/datasets/{repo}/tree/{revision}/{folder}"
         total = 0
         while url:
-            response = self._answer("get", url, f"the files of {folder} in {repo}")
+            what = f"the files of {folder} in {repo}"
+            response = self._answer("get", url, what)
             total += sum(
                 int(entry.get("size") or 0)
-                for entry in response.json()
+                for entry in self._json(response, what)
                 if entry.get("type") == "file"
             )
             url = (getattr(response, "links", None) or {}).get("next", {}).get("url")
@@ -331,6 +356,7 @@ def read_published_build(
         model=model.version,
         core=core.version,
         folder_bytes=hub.folder_bytes(repo, build_folder(release, build), commit),
+        manifest=manifest,
     )
 
 
@@ -661,6 +687,37 @@ def constant_replacements(
     return unique
 
 
+def other_country_values(bundle: Mapping[str, Any], country: str) -> set[str]:
+    """Every value the bundle certifies for the other countries: their
+    builds, commits, model and data versions and local-area builds."""
+
+    values: set[str] = set()
+    for other_country, other_record in (bundle.get("data_releases") or {}).items():
+        if other_country == country:
+            continue
+        values.update(
+            value for value in certified_values(other_record).values() if value
+        )
+        other_repo = MICROCOSM_RELEASE_REPOS.get(other_country)
+        other_local_area = (
+            pinned_local_area(other_record, other_repo) if other_repo else None
+        )
+        if other_local_area is not None:
+            values.update((other_local_area.build, other_local_area.commit))
+    return values
+
+
+def split_shared_values(
+    replacements: Sequence[tuple[str, str]], shared_values: set[str]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """The replacements to make, and those left to a person because another
+    country's constants hold the same old value."""
+
+    kept = [pair for pair in replacements if pair[0] not in shared_values]
+    held = [pair for pair in replacements if pair[0] in shared_values]
+    return kept, held
+
+
 def _keep_quotes_around(after: str) -> Callable[[re.Match[str]], str]:
     """A substitution that puts ``after`` between the matched delimiters."""
 
@@ -697,15 +754,16 @@ def shared_local_area_commit(
     old_local_area: Optional[BuildPin],
     new_local_area: Optional[BuildPin],
 ) -> Optional[str]:
-    """The old local-area commit when a rewrite cannot move it: it is also
-    the old or new national commit, and the new builds' commits differ."""
+    """The old local-area commit when a rewrite cannot tell its constants
+    from the national build's: it is also the old or new national commit, and
+    the new builds' commits differ. That holds for a kept local-area build
+    too, since moving the national commit would move its constants."""
 
     if old_local_area is None or new_local_area is None:
         return None
     old, new = certified_values(old_record), certified_values(new_record)
     if (
         old_local_area.commit in {old["revision"], new["revision"]}
-        and old_local_area.commit != new_local_area.commit
         and new_local_area.commit != new["revision"]
     ):
         return old_local_area.commit
@@ -840,6 +898,16 @@ def pr_body(context: Mapping[str, Any]) -> str:
             f"`{context['national_commit']}` and each local-area one names "
             + (f"`{regional}`." if regional else "the local-area build's commit.")
         )
+    if context.get("held_constants"):
+        needs.append(
+            "- [ ] **Constants another country shares.** The test constants "
+            "also hold these values for another country, so this command left "
+            "them unchanged; move only this country's: "
+            + ", ".join(
+                f"`{before}` (now `{after}`)"
+                for before, after in context["held_constants"]
+            )
+        )
     if context.get("dropped_overlays"):
         needs.append(
             "- [ ] **Dataset overlays dropped by certification:** "
@@ -955,6 +1023,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--open-pr", action="store_true", help="open a draft pull request; needs --push"
     )
+    parser.add_argument(
+        "--pr-base",
+        default="main",
+        help="the branch the draft pull request merges into (default: main)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the plan only")
     parser.add_argument(
         "--co-author",
@@ -979,6 +1052,7 @@ def validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             ("--push", args.push),
             ("--co-author", bool(args.co_author)),
             ("--base-ref", args.base_ref != "origin/main"),
+            ("--pr-base", args.pr_base != "main"),
         ):
             if given:
                 parser.error(
@@ -1017,6 +1091,11 @@ def parse(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     add_arguments(parser)
     args = parser.parse_args(argv)
     validate(args, parser)
+    # Commands run in the checkout, so a relative path is read here, once.
+    if args.worktree is not None:
+        args.worktree = args.worktree.resolve()
+    if args.output_dir is not None:
+        args.output_dir = args.output_dir.resolve()
     return args
 
 
@@ -1093,12 +1172,78 @@ def check_summary(record: Mapping[str, Any]) -> str:
     )
 
 
+#: Failures of the programs this command runs, which it reports as refusals.
+COMMAND_FAILURES = (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError)
+
+
+def describe_failure(error: BaseException) -> str:
+    """A program's failure in one sentence."""
+
+    if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        command = error.cmd
+        shown = (
+            shlex.join(str(part) for part in command)
+            if isinstance(command, (list, tuple))
+            else str(command)
+        )
+        if isinstance(error, subprocess.TimeoutExpired):
+            return f"`{shown}` did not finish within {error.timeout} seconds."
+        return f"`{shown}` exited {error.returncode}."
+    if isinstance(error, CertifyError):
+        return str(error)
+    return f"could not run a program: {error}."
+
+
+def local_branch_exists(repo: Path, branch: str) -> bool:
+    return (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+            cwd=repo,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
 def certify(
     args: argparse.Namespace,
     *,
     hub: Optional[Hub] = None,
     shell_factory: Any = Shell,
     repo: Path = REPO_ROOT,
+) -> int:
+    """Certify the named build; see the module docstring.
+
+    A run that fails after making its worktree and branch says how to remove
+    them, since a second run needs neither to exist.
+    """
+
+    left_behind: list[str] = []
+    try:
+        return _certify(
+            args,
+            hub=hub,
+            shell_factory=shell_factory,
+            repo=repo,
+            left_behind=left_behind,
+        )
+    except (CertifyError, *COMMAND_FAILURES) as error:
+        if not left_behind:
+            raise
+        raise CertifyError(
+            f"{describe_failure(error)} This run left a worktree and a branch; "
+            f"remove them with {' and '.join(f'`{command}`' for command in left_behind)} "
+            "before running again."
+        ) from error
+
+
+def _certify(
+    args: argparse.Namespace,
+    *,
+    hub: Optional[Hub],
+    shell_factory: Any,
+    repo: Path,
+    left_behind: list[str],
 ) -> int:
     hub = Hub(hub_token()) if hub is None else hub
     country = args.country
@@ -1147,7 +1292,6 @@ def certify(
         (old_bundle.get("packages") or {}).get("policyengine-core") or {}
     ).get("version")
     core = args.core_version or pinned_core or national.core
-    core_binding = "certified" if args.core_version else "bundle_pin"
 
     local_area: Optional[PublishedBuild] = None
     if args.local_area_build:
@@ -1174,6 +1318,34 @@ def certify(
             old_local_area.build,
             commit=old_local_area.commit,
         )
+    # A build made with another model version is certified on its compatibility
+    # record. certify-data then binds the certificate to the core the check
+    # ran, as it does to a named --core-version, and refuses a build without a
+    # record that was not made with that core and does not claim it.
+    recorded = [
+        build for build in (national, local_area) if build and build.model != model
+    ]
+    bound_core = core if (args.core_version or recorded) else None
+    if bound_core is not None:
+        reason = (
+            "named by --core-version"
+            if args.core_version
+            else "the core the compatibility check runs, which its record binds "
+            "the certificate to"
+        )
+        for build in (national, local_area):
+            if build is None or build in recorded:
+                continue
+            if core_claim_warning(build.manifest, bound_core) is not None:
+                raise CertifyError(
+                    f"build {build.build} was made with policyengine-core "
+                    f"{build.core} and does not claim {bound_core}, {reason}; "
+                    f"certify-data would refuse it. Pass --core-version "
+                    f"{build.core} to check and certify on the core it was made "
+                    "with, which also moves the bundle's core pin."
+                )
+    core_binding = "certified" if bound_core is not None else "bundle_pin"
+
     if local_area is None:
         regional_flags = ["--drop-regional-release"]
         regional_summary = "no local-area build (`--drop-regional-release`)"
@@ -1190,6 +1362,13 @@ def certify(
         )
         if checkout.exists():
             raise CertifyError(f"{checkout} exists; choose another --worktree.")
+        if local_branch_exists(repo, branch):
+            raise CertifyError(
+                f"branch {branch} exists in this clone, left by an earlier run; "
+                f"remove it with `git branch -D {branch}`, and its worktree with "
+                "`git worktree remove --force <path>` if one remains, before "
+                "running again."
+            )
     output_dir = args.output_dir or checkout.parent
     log = output_dir / f"{checkout.name}.certify.log"
     # The check downloads the builds' files here, so the disk check is here.
@@ -1238,6 +1417,10 @@ def certify(
             cwd=repo,
             check=True,
         )  # fmt: skip
+        left_behind += [
+            f"git worktree remove --force {shlex.quote(str(checkout))}",
+            f"git branch -D {shlex.quote(branch)}",
+        ]
     run = shell_factory(checkout, log)
     python = str(checkout / ".venv/bin/python")
     sync = ["uv", "sync", "--frozen", "--extra", country, "--extra", "dev",
@@ -1304,14 +1487,19 @@ def certify(
 
     new_bundle = json.loads((checkout / BUNDLE_MANIFEST).read_text())
     new_record = new_bundle["data_releases"][country]
+    # What the certificate says, which certify-data decides.
+    new_certification = new_record.get("certification") or {}
+    core_binding = new_certification.get("core_binding") or core_binding
+    core = new_certification.get("certified_for_core_version") or core
     new_local_area = None if local_area is None else local_area.pin
     shared_old_commit = shared_local_area_commit(
         record, new_record, old_local_area, new_local_area
     )
-    constants = rewrite_constants(
-        checkout,
+    replacements, held_constants = split_shared_values(
         constant_replacements(record, new_record, old_local_area, new_local_area),
+        other_country_values(old_bundle, country),
     )
+    constants = rewrite_constants(checkout, replacements)
     run(
         [python, "-m", "pytest", "tests/test_household_calculator_snapshot.py", "-q"],
         env={"PE_UPDATE_SNAPSHOTS": "1"},
@@ -1371,6 +1559,7 @@ def certify(
         "uc_floor_passed": uc_passed,
         "constants": ", ".join(constants),
         "shared_old_commit": shared_old_commit,
+        "held_constants": held_constants,
         "dropped_overlays": dropped_overlays(country, old_bundle, new_bundle),
         "warnings": warnings,
         "footer": args.pr_body_footer,
@@ -1398,7 +1587,7 @@ def certify(
         run(["git", "push", "-u", "origin", branch], step="push")
     if args.open_pr:
         run(
-            ["gh", "pr", "create", "--draft", "--repo", PEPY_REPO, "--base", "main",
+            ["gh", "pr", "create", "--draft", "--repo", PEPY_REPO, "--base", args.pr_base,
              "--head", branch, "--title", title, "--body-file", str(body)],
             step="pull request",
         )  # fmt: skip
@@ -1408,8 +1597,8 @@ def certify(
 def run_command(args: argparse.Namespace) -> int:
     try:
         return certify(args)
-    except CertifyError as error:
-        print(f"REFUSED: {error}", file=sys.stderr)
+    except (CertifyError, *COMMAND_FAILURES) as error:
+        print(f"REFUSED: {describe_failure(error)}", file=sys.stderr)
         return 2
 
 
