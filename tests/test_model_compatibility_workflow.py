@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -214,6 +217,32 @@ def test_plan_skips_a_version_that_already_has_a_pull_request():
     ]
 
 
+def test_plan_skips_a_version_whose_branch_was_pushed_without_a_pull_request():
+    """A run that pushed its branch but failed to open the pull request.
+
+    Pushing to the same branch again would fail, so the version is left out
+    until someone opens the pull request or deletes the branch.
+    """
+
+    script = load_script()
+
+    entries = script.plan_countries(
+        make_bundle(),
+        countries=["us", "uk"],
+        model_version=None,
+        newest_version=newest_versions(
+            **{"policyengine-us": "2.150.0", "policyengine-uk": "2.180.0"}
+        ),
+        pull_request_exists=no_pull_requests,
+        branch_exists=lambda branch: branch.startswith("certify/us/"),
+    )
+
+    by_country = {entry["country"]: entry for entry in entries}
+    assert by_country["us"]["action"] == "skip"
+    assert by_country["us"]["reason"] == "branch_exists"
+    assert by_country["uk"]["action"] == "check"
+
+
 def test_plan_checks_a_named_version_for_one_country_without_asking_pypi():
     script = load_script()
 
@@ -308,6 +337,9 @@ def test_plan_command_writes_the_matrix_of_countries_to_check(tmp_path, monkeypa
         "pull_request_exists",
         lambda repository, branch: False,
     )
+    monkeypatch.setattr(
+        script, "remote_branch_exists", lambda branch: False, raising=False
+    )
 
     exit_code = script.main(
         [
@@ -339,6 +371,9 @@ def test_plan_command_reports_nothing_to_check(tmp_path, monkeypatch):
     monkeypatch.setattr(script, "BUNDLE_PATH", bundle_path)
     monkeypatch.setattr(script, "newest_pypi_version", lambda package: "2.150.0")
     monkeypatch.setattr(script, "pull_request_exists", lambda repository, branch: False)
+    monkeypatch.setattr(
+        script, "remote_branch_exists", lambda branch: False, raising=False
+    )
 
     exit_code = script.main(
         [
@@ -358,6 +393,145 @@ def test_plan_command_reports_nothing_to_check(tmp_path, monkeypatch):
     )
     assert json.loads(outputs["matrix"]) == []
     assert outputs["any"] == "false"
+
+
+def test_plan_command_skips_a_branch_already_on_github(tmp_path, monkeypatch):
+    script = load_script()
+    bundle_path = tmp_path / "manifest.json"
+    bundle_path.write_text(json.dumps(make_bundle()))
+    github_output = tmp_path / "github_output"
+    asked = []
+    monkeypatch.setattr(script, "BUNDLE_PATH", bundle_path)
+    monkeypatch.setattr(script, "newest_pypi_version", lambda package: "2.150.0")
+    monkeypatch.setattr(script, "pull_request_exists", lambda repository, branch: False)
+    monkeypatch.setattr(
+        script,
+        "remote_branch_exists",
+        lambda branch: asked.append(branch) or True,
+        raising=False,
+    )
+
+    exit_code = script.main(
+        [
+            "plan",
+            "--country",
+            "us",
+            "--repository",
+            "PolicyEngine/policyengine.py",
+            "--github-output",
+            str(github_output),
+        ]
+    )
+
+    assert exit_code == 0
+    assert asked == ["certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"]
+    outputs = dict(
+        line.split("=", 1) for line in github_output.read_text().splitlines()
+    )
+    assert json.loads(outputs["matrix"]) == []
+    assert outputs["any"] == "false"
+
+
+class FakeRun:
+    """Stands in for subprocess.run and records the commands it is given."""
+
+    def __init__(self, stdout):
+        self.stdout = stdout
+        self.commands = []
+
+    def __call__(self, command, **options):
+        self.commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=self.stdout, stderr="")
+
+
+def test_pull_request_exists_lists_this_repositorys_pull_requests_from_the_branch(
+    monkeypatch,
+):
+    script = load_script()
+    branch = "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+    one_pull_request = FakeRun("1\n")
+    monkeypatch.setattr(script.subprocess, "run", one_pull_request)
+
+    assert script.pull_request_exists("PolicyEngine/policyengine.py", branch) is True
+    assert one_pull_request.commands == [
+        [
+            "gh",
+            "api",
+            "-X",
+            "GET",
+            "repos/PolicyEngine/policyengine.py/pulls",
+            "-f",
+            f"head=PolicyEngine:{branch}",
+            "-f",
+            "state=all",
+            "--jq",
+            "length",
+        ]
+    ]
+
+    monkeypatch.setattr(script.subprocess, "run", FakeRun("0\n"))
+    assert script.pull_request_exists("PolicyEngine/policyengine.py", branch) is False
+
+
+def test_remote_branch_exists_asks_origin_for_that_branch_only(monkeypatch):
+    script = load_script()
+    branch = "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+    listed = FakeRun(f"0123abcd\trefs/heads/{branch}\n")
+    monkeypatch.setattr(script.subprocess, "run", listed)
+
+    assert script.remote_branch_exists(branch) is True
+    assert listed.commands == [
+        [
+            "git",
+            "-C",
+            str(script.REPO_ROOT),
+            "ls-remote",
+            "--heads",
+            "origin",
+            f"refs/heads/{branch}",
+        ]
+    ]
+
+    # git ls-remote matches the end of a ref's name, so a longer branch name
+    # that ends the same way is listed too; it is not this branch.
+    monkeypatch.setattr(
+        script.subprocess,
+        "run",
+        FakeRun(f"0123abcd\trefs/heads/someone/refs/heads/{branch}\n"),
+    )
+    assert script.remote_branch_exists(branch) is False
+
+    monkeypatch.setattr(script.subprocess, "run", FakeRun(""))
+    assert script.remote_branch_exists(branch) is False
+
+
+# ── The outcome of a run ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("certify", "pull_request", "job_status", "expected"),
+    [
+        ("success", "success", "success", ("passed", None)),
+        ("failure", "skipped", "failure", ("failed", "certification")),
+        # A setup step (checkout, install) failed before certification ran.
+        ("skipped", "skipped", "failure", ("failed", "setup")),
+        ("success", "failure", "failure", ("failed", "pull_request")),
+        # The App token step failed, so the pull request step was skipped.
+        ("success", "skipped", "failure", ("failed", "pull_request")),
+        ("cancelled", "skipped", "cancelled", ("cancelled", None)),
+        # Cancelled during setup: both steps were skipped.
+        ("skipped", "skipped", "cancelled", ("cancelled", None)),
+        ("success", "cancelled", "cancelled", ("cancelled", None)),
+        # Cancelled after the pull request was opened.
+        ("success", "success", "cancelled", ("passed", None)),
+    ],
+)
+def test_outcome_of_a_run_from_its_steps_and_the_job(
+    certify, pull_request, job_status, expected
+):
+    script = load_script()
+
+    assert script.outcome_of(certify, pull_request, job_status) == expected
 
 
 # ── The result file each run uploads per country ──────────────────────────
@@ -445,6 +619,41 @@ def test_record_names_the_step_that_failed(tmp_path):
     assert record["result"] == "failed"
     assert record["failed_step"] == "certification"
     assert record["pull_request"] is None
+
+
+def test_record_marks_a_cancelled_run_as_cancelled(tmp_path):
+    script = load_script()
+    entry = script.plan_countries(
+        make_bundle(),
+        countries=["us"],
+        model_version="2.150.0",
+        newest_version=newest_versions(),
+        pull_request_exists=no_pull_requests,
+    )[0]
+    out = tmp_path / "compatibility-us.json"
+
+    exit_code = script.main(
+        [
+            "record",
+            "--entry",
+            json.dumps(entry),
+            "--certify-outcome",
+            "skipped",
+            "--pull-request-outcome",
+            "skipped",
+            "--job-status",
+            "cancelled",
+            "--run-url",
+            "https://github.com/PolicyEngine/policyengine.py/actions/runs/4",
+            "--out",
+            str(out),
+        ]
+    )
+
+    assert exit_code == 0
+    record = json.loads(out.read_text())
+    assert record["result"] == "cancelled"
+    assert record["failed_step"] is None
 
 
 # ── The failure issue ─────────────────────────────────────────────────────
@@ -576,6 +785,24 @@ def test_a_pass_with_no_open_issue_changes_nothing():
     assert [call[0] for call in issues.calls] == ["list"]
 
 
+def test_a_cancelled_run_leaves_the_issue_alone():
+    script = load_script()
+    issues = FakeIssues(
+        open_issues=[{"number": 7, "title": "Model compatibility check failed: US"}]
+    )
+
+    script.report(
+        make_entry(script, "us"),
+        outcome="cancelled",
+        failed_step=None,
+        run_url=RUN_URL,
+        repository=REPOSITORY,
+        issues=issues,
+    )
+
+    assert issues.calls == []
+
+
 # ── The workflow file ─────────────────────────────────────────────────────
 
 
@@ -686,9 +913,6 @@ def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
     assert app_token["uses"].startswith("actions/create-github-app-token@")
     assert app_token["with"]["app-id"] == "${{ secrets.APP_ID }}"
     assert app_token["with"]["private-key"] == "${{ secrets.APP_PRIVATE_KEY }}"
-    # Pushes and pull requests made with the App's token start the pull
-    # request's own workflows; the job's token would not.
-    assert checkout["with"]["token"] == "${{ steps.app-token.outputs.token }}"
     assert checkout["with"]["ref"] == "main"
     assert pull_request["env"]["GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
     assert pull_request["env"]["BRANCH"] == "${{ matrix.branch }}"
@@ -714,6 +938,147 @@ def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
     ) in pull_request["run"]
 
 
+def test_a_github_hosted_runner_frees_disk_space_before_installing():
+    """The US check downloads about 11 GB and certify-build wants 5 GB more
+    free; a GitHub-hosted runner starts with about 14 GB."""
+
+    check = workflow()["jobs"]["check"]
+    steps = steps_of(check)
+    free = step_named(check, "Free disk space on a GitHub-hosted runner")
+    install = step_running(check, "uv sync")
+
+    # A self-hosted runner's directories are not this job's to delete.
+    assert free["if"] == "runner.environment == 'github-hosted'"
+    for directory in ("/usr/share/dotnet", "/usr/local/lib/android", "/opt/ghc"):
+        assert directory in free["run"], directory
+    assert steps.index(free) < steps.index(install)
+
+
+def test_the_app_token_is_made_after_certification_for_the_push_only():
+    """App tokens last an hour and the check can take several, so the token is
+    made when the check has passed. Until then the checkout keeps no token."""
+
+    check = workflow()["jobs"]["check"]
+    steps = steps_of(check)
+    checkout = next(
+        step for step in steps if step.get("uses", "").startswith("actions/checkout@")
+    )
+    certify = step_running(check, "scripts/bundle.py certify-build")
+    app_token = step_named(check, "Generate GitHub App token")
+    pull_request = step_running(check, "gh pr create")
+    script = pull_request["run"]
+
+    # Checked out first, so the result and issue steps always have the script.
+    assert steps.index(checkout) == 0
+    assert checkout["with"].get("persist-credentials") is False
+    assert "token" not in checkout["with"]
+    assert steps.index(certify) < steps.index(app_token) < steps.index(pull_request)
+    assert "gh auth setup-git" in script
+    assert script.index("gh auth setup-git") < script.index("git push")
+
+
+GITHUB_BASH = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+FAKE_COMMAND = """#!/bin/sh
+{{
+  printf '%s' '{name}'
+  for argument in "$@"; do printf ' [%s]' "$argument"; done
+  printf '\\n'
+}} >> "$CALL_LOG"
+if [ '{name}' = gh ] && [ "$1" = pr ] && [ "$2" = create ]; then
+  echo https://github.com/PolicyEngine/policyengine.py/pull/901
+fi
+"""
+US_BRANCH = "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+
+
+def run_pull_request_step(tmp_path, *, bodies=1, changed_lists=1):
+    """Run the pull request step's script as GitHub runs it, with stand-in
+    ``git`` and ``gh`` commands that log their arguments."""
+
+    step = step_running(workflow()["jobs"]["check"], "gh pr create")
+    output_dir = tmp_path / "certification"
+    output_dir.mkdir()
+    for index in range(bodies):
+        (output_dir / f"py{index}.pr-body.md").write_text("Body\n")
+    for index in range(changed_lists):
+        (output_dir / f"py{index}.changed-paths.txt").write_text("changelog.d/x.md\n")
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    for name in ("git", "gh"):
+        command = commands / name
+        command.write_text(FAKE_COMMAND.format(name=name))
+        command.chmod(0o755)
+    call_log = tmp_path / "calls.log"
+    github_output = tmp_path / "github_output"
+    github_output.write_text("")
+    step_script = tmp_path / "step.sh"
+    step_script.write_text(step["run"])
+    environment = {
+        "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
+        "CALL_LOG": str(call_log),
+        "GITHUB_OUTPUT": str(github_output),
+        "GH_TOKEN": "app-token-for-test",
+        "BRANCH": US_BRANCH,
+        "COUNTRY": "us",
+        "MODEL_PACKAGE": "policyengine-us",
+        "MODEL_VERSION": "2.150.0",
+        "NATIONAL_BUILD": "populace-us-2024-spm-20260915",
+        "OUTPUT_DIR": str(output_dir),
+    }
+    assert set(step["env"]) <= set(environment), set(step["env"]) - set(environment)
+
+    result = subprocess.run(
+        [*GITHUB_BASH, str(step_script)],
+        env=environment,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    calls = call_log.read_text().splitlines() if call_log.exists() else []
+    return result, calls, github_output.read_text()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_pull_request_step_commits_the_listed_files_and_pushes_as_the_app(
+    tmp_path,
+):
+    result, calls, outputs = run_pull_request_step(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    title = (
+        "Certify Microcosm US build populace-us-2024-spm-20260915 "
+        "for policyengine-us 2.150.0"
+    )
+    changed = tmp_path / "certification" / "py0.changed-paths.txt"
+    body = tmp_path / "certification" / "py0.pr-body.md"
+    assert calls == [
+        f"git [switch] [-c] [{US_BRANCH}]",
+        f"git [add] [--pathspec-from-file={changed}]",
+        "git [-c] [user.name=github-actions[bot]] "
+        "[-c] [user.email=41898282+github-actions[bot]@users.noreply.github.com] "
+        f"[commit] [-q] [-m] [{title}]",
+        "gh [auth] [setup-git]",
+        f"git [push] [origin] [HEAD:refs/heads/{US_BRANCH}]",
+        f"gh [pr] [create] [--draft] [--base] [main] [--head] [{US_BRANCH}] "
+        f"[--title] [{title}] [--body-file] [{body}]",
+    ]
+    assert outputs == "url=https://github.com/PolicyEngine/policyengine.py/pull/901\n"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("bodies", "changed_lists"), [(0, 1), (2, 1), (1, 0), (1, 2)])
+def test_the_pull_request_step_needs_one_body_and_one_list_of_changed_files(
+    tmp_path, bodies, changed_lists
+):
+    result, calls, outputs = run_pull_request_step(
+        tmp_path, bodies=bodies, changed_lists=changed_lists
+    )
+
+    assert result.returncode == 1
+    assert calls == []
+    assert outputs == ""
+
+
 def test_every_run_records_and_reports_its_result():
     check = workflow()["jobs"]["check"]
     record = step_running(check, "scripts/compatibility_workflow.py record")
@@ -732,3 +1097,8 @@ def test_every_run_records_and_reports_its_result():
         assert step["env"]["ENTRY"] == "${{ toJSON(matrix) }}"
         assert "steps.certify.outcome" in step["env"]["CERTIFY_OUTCOME"]
         assert "steps.pull-request.outcome" in step["env"]["PULL_REQUEST_OUTCOME"]
+        # A cancelled job is recorded as cancelled, whichever step it stopped.
+        assert step["env"].get("JOB_STATUS") == "${{ job.status }}"
+        assert '--job-status "$JOB_STATUS"' in step["run"]
+        # The runner's own Python, in case the setup-python step failed.
+        assert "python3 scripts/compatibility_workflow.py" in step["run"]
