@@ -70,6 +70,7 @@ def test_us_create_datasets_passes_verified_bundle_source_to_country_package(
         "populace_us_2024",
         allow_unmanaged=False,
         data_dir=Path("./data"),
+        publish_legacy_basename=False,
     )
     microsimulation.assert_called_once_with(
         dataset="/tmp/populace_us_2024.h5", spm=resolve_spm_selection()

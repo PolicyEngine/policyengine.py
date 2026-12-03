@@ -59,7 +59,9 @@ print(result.bundle_dataset.sha256)
 `materialize_dataset` returns the selected source URI and local path. For a
 bundle-managed input, `bundle_dataset` also contains the selected source
 package, repository type, revision, verified SHA-256, and optional metadata
-path.
+path. Runtime materialization uses pin-specific paths for verified files.
+Bundle keys and the default selection also populate the repository-relative raw
+cache paths used by bundle installation.
 `policyengine-*-data` and `populace-data` artifacts use the repository type
 recorded in the bundle. Callers do not infer repository type from the repository
 name.

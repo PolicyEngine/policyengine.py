@@ -500,6 +500,7 @@ class CountryReleaseManifest(BaseModel):
                 reference.sha256,
                 reference.repo_type or self.data_package.repo_type,
                 reference.metadata_sha256,
+                reference.data_package_name or self.data_package.name,
             )
             for reference in matches.values()
         }
@@ -1395,6 +1396,12 @@ def resolve_bundled_dataset_key(
     return dataset
 
 
+def _is_explicit_local_path(dataset: str) -> bool:
+    return Path(dataset).expanduser().is_absolute() or dataset.startswith(
+        ("./", "../", f".{os.sep}", f"..{os.sep}")
+    )
+
+
 def resolve_dataset_reference(country_id: str, dataset: str) -> str:
     if "://" in dataset:
         return dataset
@@ -1407,6 +1414,8 @@ def resolve_dataset_reference(country_id: str, dataset: str) -> str:
     local_path = Path(dataset).expanduser()
     if local_path.exists():
         return str(local_path)
+    if _is_explicit_local_path(dataset):
+        raise ValueError(f"{country_id.upper()} dataset file not found: {local_path}")
 
     data_release_manifest = get_data_release_manifest(country_id)
     artifact = data_release_manifest.artifacts.get(dataset)

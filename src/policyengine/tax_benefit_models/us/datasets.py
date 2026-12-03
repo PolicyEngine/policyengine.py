@@ -3,6 +3,7 @@ import importlib.util
 import json
 import logging
 import os
+import shutil
 import warnings
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -17,9 +18,12 @@ from pydantic import ConfigDict, Field
 from policyengine.core import Dataset, YearData
 from policyengine.provenance.dataset_materialization import (
     MaterializedDataset,
+    _bundle_destination,
+    _runtime_bundle_spec,
     materialize_dataset,
 )
 from policyengine.provenance.manifest import (
+    _is_explicit_local_path,
     dataset_logical_name,
     get_release_manifest,
     resolve_dataset_reference,
@@ -452,19 +456,15 @@ def create_datasets(
             dataset,
             allow_unmanaged=allow_unmanaged,
             data_dir=Path(data_folder),
+            publish_legacy_basename=allow_unmanaged,
         )
-        if digest is not None:
-            # Confirm that the materialized source still matches the plan.
-            actual_digest = (
-                source.bundle_dataset.sha256
-                if source.bundle_dataset is not None
-                else sha256_file(source.path)
+        if digest is not None and (
+            source.bundle_dataset is None or source.bundle_dataset.sha256 != digest
+        ):
+            raise ValueError(
+                f"US dataset {source.source_uri!r} was not materialized "
+                "with its bundle SHA-256."
             )
-            if actual_digest != digest:
-                raise ValueError(
-                    f"US dataset {source.source_uri!r} does not match "
-                    "its bundle SHA-256."
-                )
         sim = Microsimulation(dataset=source.path, spm=resolve_spm_selection())
         flat_source_sha256 = digest if location.folder == data_folder else None
         stamp = year_file_stamp(source_sha256=flat_source_sha256)
@@ -685,14 +685,11 @@ def _legacy_spm_declarations(
 def _managed_source_sha256(dataset: Optional[str]) -> Optional[str]:
     """Return the bundle pin for a year-file source, when it has one."""
     manifest = get_release_manifest("us")
-    name: Optional[str]
-    if dataset is None:
-        name = manifest.default_dataset
-    elif "://" in dataset:
-        name = manifest.bundled_dataset_key_for_uri(dataset)
+    if dataset is not None and "://" in dataset:
+        key = manifest.bundled_dataset_key_for_uri(dataset)
     else:
-        name = manifest.bundled_dataset_key(dataset)
-    reference = manifest.datasets.get(name) if name is not None else None
+        key = manifest.bundled_dataset_key(dataset or manifest.default_dataset)
+    reference = manifest.datasets.get(key) if key is not None else None
     return reference.sha256 if reference is not None else None
 
 
@@ -709,18 +706,9 @@ class _YearFileLocation(NamedTuple):
     folder: str
     source_sha256: Optional[str]
     source_uri: str
-    legacy_flat_folder: Optional[str] = None
 
     def filepath(self, year: int) -> str:
         return f"{self.folder}/{self.stem}_year_{year}.h5"
-
-    def cached_filepath(self, year: int) -> str:
-        filepath = self.filepath(year)
-        if self.legacy_flat_folder is not None and not Path(filepath).exists():
-            legacy_path = f"{self.legacy_flat_folder}/{Path(filepath).name}"
-            if Path(legacy_path).exists():
-                return legacy_path
-        return filepath
 
 
 def _cache_file_address(path: Path) -> Path:
@@ -763,14 +751,24 @@ def _resolve_year_file_locations(
     local_replacements = planned_files if allow_unmanaged else set()
     default_uri = manifest.default_dataset_uri
     for dataset in datasets:
-        selector = manifest.default_dataset if dataset == default_uri else dataset
+        if dataset == default_uri:
+            # An explicit URI must identify one unambiguous artifact, even
+            # when it is also the managed default.
+            manifest.bundled_dataset_key_for_uri(dataset)
+            selector = manifest.default_dataset
+        else:
+            selector = dataset
+        bundle_key = manifest.bundled_dataset_key(selector)
+        reference = manifest.datasets.get(bundle_key)
+        if reference is not None and not reference.sha256:
+            raise ValueError(f"US dataset {dataset!r} is missing a bundle SHA-256.")
         local_path = Path(selector).expanduser()
         explicit_local = (
             allow_unmanaged is not False
             and "://" not in selector
-            and manifest.bundled_dataset_key(selector) not in manifest.datasets
+            and reference is None
             and (
-                local_path.is_absolute()
+                _is_explicit_local_path(selector)
                 or local_path.is_symlink()
                 or _cache_file_address(local_path) in planned_files
             )
@@ -785,10 +783,13 @@ def _resolve_year_file_locations(
             uri = resolve_managed_dataset_reference(
                 "us", selector, allow_unmanaged=allow_unmanaged
             )
-        digest = _managed_source_sha256(dataset)
-        if digest is None and uri != selector and "://" in uri:
-            digest = _managed_source_sha256(uri)
         is_uri = "://" in uri
+        uri_key = (
+            manifest.bundled_dataset_key_for_uri(uri)
+            if is_uri and reference is None
+            else None
+        )
+        digest = _managed_source_sha256(uri_key or bundle_key)
         if is_uri:
             stem = dataset_logical_name(uri)
             identity = digest or uri
@@ -811,35 +812,37 @@ def _resolve_year_file_locations(
             )
         folder = data_folder
         pin_count = len(bundled_digests.get(stem, ()))
-        legacy_flat_folder = None
         if pin_count > 1 or (pin_count == 1 and digest is None):
             # Protect the flat managed cache from same-stem unpinned writes.
             directory = hashlib.sha256(identity.encode()).hexdigest()
             folder = f"{data_folder}/.policyengine-us-year-files/{directory}"
-            if pin_count == 1:
-                # The readers still validate a legacy flat file as unbound.
-                legacy_flat_folder = data_folder
-        location = _YearFileLocation(stem, folder, digest, uri, legacy_flat_folder)
+        location = _YearFileLocation(stem, folder, digest, uri)
         locations.append(location)
         if allow_unmanaged and uri.startswith("hf://"):
-            reference = manifest.datasets.get(manifest.bundled_dataset_key(selector))
-            raw_relative = (
-                reference.path
-                if reference is not None
-                else Path(uri.rsplit("@", 1)[0]).name
-            )
-            raw_path = Path(data_folder) / raw_relative
-            # Treat a managed link as replaceable when a predecessor may
-            # change the bytes behind it. Collision checks must finish before
-            # we download or write those bytes.
-            if (
-                reference is None
-                or not raw_path.is_symlink()
-                or _local_identity(raw_path, planned_files) in planned_files
-                or not raw_path.is_file()
-                or sha256_file(raw_path) != reference.sha256
-            ):
+            key = bundle_key if reference is not None else uri_key
+            if key is None:
+                raw_path = Path(data_folder) / Path(uri.rsplit("@", 1)[0]).name
                 planned_files.add(_cache_file_address(raw_path))
+            else:
+                raw_spec = _runtime_bundle_spec(
+                    "us",
+                    key,
+                    data_dir=Path(data_folder),
+                    manifest=manifest,
+                    explicit_uri=reference is None,
+                    publish_legacy_basename=True,
+                )
+                for candidate in (raw_spec.destination, raw_spec.publish_raw_to):
+                    # A managed symlink may be replaced if its target is
+                    # scheduled for an earlier write in this batch.
+                    if candidate is not None and (
+                        candidate == raw_spec.destination
+                        or not candidate.is_symlink()
+                        or _local_identity(candidate, planned_files) in planned_files
+                        or not candidate.is_file()
+                        or sha256_file(candidate) != raw_spec.sha256
+                    ):
+                        planned_files.add(_cache_file_address(candidate))
         if allow_unmanaged is not False and years_to_create:
             planned_files.update(
                 _cache_file_address(Path(location.filepath(year)))
@@ -879,7 +882,7 @@ def load_datasets(
     WIC take-up draw. The error says why, and names the renames the file may
     lack when its register is the reason. A managed flat year file must also
     record the source SHA-256 pinned by the bundle. An unpinned request
-    refuses a hash-stamped file, including at the legacy flat path.
+    refuses a file with a source hash in its stamp.
 
     Args:
         datasets: List of HuggingFace dataset paths (used to derive file names)
@@ -895,27 +898,37 @@ def load_datasets(
     for location in locations:
         dataset_stem = location.stem
         for year in years:
-            filepath = location.cached_filepath(year)
-            try:
-                Path(filepath).stat()
-            except FileNotFoundError as error:
-                raise FileNotFoundError(
-                    f"US year file {filepath} does not exist. "
-                    "Create it with ensure_datasets() or create_datasets()."
-                ) from error
-            problem = _cached_year_file_problem(filepath, location, data_folder)
-            if problem is not None:
-                raise ValueError(
-                    f"US year file {filepath} is out of date: {problem}. "
-                    "Regenerate it with ensure_datasets() or create_datasets()."
+            filepath = location.filepath(year)
+            with TemporaryDirectory() as directory:
+                snapshot = Path(directory) / Path(filepath).name
+                try:
+                    # Published year files are replaced atomically. Give the
+                    # HDF5 and pandas readers a private name for the same inode.
+                    source = Path(filepath).resolve(strict=True)
+                    try:
+                        os.link(source, snapshot)
+                    except OSError:
+                        # The system temporary directory can be on another
+                        # filesystem, and some mounts do not allow hard links.
+                        shutil.copyfile(source, snapshot)
+                except FileNotFoundError as error:
+                    raise FileNotFoundError(
+                        f"US year file {filepath} does not exist. "
+                        "Create it with ensure_datasets() or create_datasets()."
+                    ) from error
+                problem = _cached_year_file_problem(snapshot, location, data_folder)
+                if problem is not None:
+                    raise ValueError(
+                        f"US year file {filepath} is out of date: {problem}. "
+                        "Regenerate it with ensure_datasets() or create_datasets()."
+                    )
+                us_dataset = PolicyEngineUSDataset(
+                    name=f"{dataset_stem}-year-{year}",
+                    description=f"US Dataset for year {year} based on {dataset_stem}",
+                    filepath=str(snapshot),
+                    year=year,
                 )
-            us_dataset = PolicyEngineUSDataset(
-                name=f"{dataset_stem}-year-{year}",
-                description=f"US Dataset for year {year} based on {dataset_stem}",
-                filepath=filepath,
-                year=year,
-            )
-            us_dataset.load()
+            us_dataset.filepath = filepath
 
             dataset_key = f"{dataset_stem}_{year}"
             result[dataset_key] = us_dataset
@@ -1497,7 +1510,19 @@ def load_managed_long_term_datasets(
         )
         dataset_uri = source.source_uri
         path = Path(source.path)
-        metadata, metadata_path = _load_dataset_metadata(path, require_metadata)
+        metadata_source = path
+        if (
+            path_reference.metadata_sha256 is None
+            and not _metadata_path_for_h5(path).exists()
+        ):
+            # Older bundles allowed a locally supplied sidecar alongside
+            # the now separate, legacy dataset cache.
+            metadata_source = _bundle_destination(
+                Path(data_folder), path_reference.path
+            )
+        metadata, metadata_path = _load_dataset_metadata(
+            metadata_source, require_metadata
+        )
         _validate_loaded_long_term_metadata(
             metadata=metadata,
             metadata_path=metadata_path,
@@ -1557,7 +1582,8 @@ def ensure_datasets(
     Reuse year files that carry this release's register of renamed stored
     inputs, year-file format revision and any required legacy SPM declarations.
     Managed flat year files must also record the bundle's source SHA-256.
-    An exact URI for a pinned bundle artifact can rebuild through its key.
+    Exact pinned URIs rebuild through the bundle key by default. With opt-in,
+    a rebuild follows the explicit URI's raw-cache publication order.
     With opt-in, rebuilding an unpinned source with a managed stem writes to
     a source-specific directory.
     Inspect file metadata to make this decision. If any year file is missing
@@ -1584,7 +1610,7 @@ def ensure_datasets(
     )
     for location in locations:
         for year in years:
-            filepath = Path(location.cached_filepath(year))
+            filepath = Path(location.filepath(year))
             if not filepath.exists():
                 all_current = False
                 continue
@@ -1601,12 +1627,14 @@ def ensure_datasets(
     if all_current:
         return load_datasets(datasets=datasets, years=years, data_folder=data_folder)
 
-    rebuild_requests = [
-        dataset
-        if manifest.bundled_dataset_key(dataset) in manifest.datasets
-        else manifest.bundled_dataset_key_for_uri(location.source_uri) or dataset
-        for dataset, location in zip(datasets, locations, strict=True)
-    ]
+    rebuild_requests = datasets
+    if not allow_unmanaged:
+        rebuild_requests = [
+            dataset
+            if manifest.bundled_dataset_key(dataset) in manifest.datasets
+            else manifest.bundled_dataset_key_for_uri(location.source_uri) or dataset
+            for dataset, location in zip(datasets, locations, strict=True)
+        ]
     return create_datasets(
         datasets=rebuild_requests,
         years=years,

@@ -171,7 +171,7 @@ def test_exact_us_selectors_resolve_to_their_own_artifacts(
     monkeypatch, tmp_path, suffix
 ):
     bundled = get_release_manifest("us")
-    original = bundled.datasets[f"populace_{suffix}"]
+    original = bundled.datasets[bundled.bundled_dataset_key(f"microcosm_{suffix}")]
     references = {}
     for spelling in ("populace", "microcosm"):
         path = tmp_path / f"{spelling}.h5"
@@ -201,7 +201,8 @@ def test_exact_us_selectors_resolve_to_their_own_artifacts(
         source = materialize_dataset("us", selector, data_dir=tmp_path)
         artifact = source.bundle_dataset
         assert artifact is not None
-        assert artifact.path == tmp_path / reference.path
+        assert artifact.path.name == reference.path
+        assert artifact.path.read_bytes() == (tmp_path / reference.path).read_bytes()
         assert artifact.sha256 == reference.sha256
         expected_uri = f"hf://{reference.repo_id}/{reference.path}@{reference.revision}"
         assert source.source_uri == expected_uri

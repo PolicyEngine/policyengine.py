@@ -10,11 +10,13 @@ import pytest
 from microdf import MicroDataFrame
 
 import policyengine.tax_benefit_models.us.datasets as us_datasets_module
+from policyengine.provenance import dataset_materialization
 from policyengine.provenance.dataset_materialization import (
     DatasetMaterializationError,
     DatasetSource,
     MaterializedDataset,
 )
+from policyengine.provenance.manifest import ArtifactPathReference, get_release_manifest
 from policyengine.tax_benefit_models.us.datasets import (
     PolicyEngineUSDataset,
     USYearData,
@@ -438,6 +440,38 @@ def test__load_managed_long_term_datasets__requests_file_in_data_folder(
         "long_term_cps_2100",
         data_dir=tmp_path,
     )
+
+
+def test_managed_long_term_reads_local_metadata_with_a_verified_raw_copy(
+    monkeypatch, tmp_path
+):
+    h5_path = tmp_path / "long_term" / "2100.h5"
+    h5_path.parent.mkdir()
+    _write_us_h5(h5_path, 2100)
+    _write_metadata(h5_path, 2100)
+    bundle = get_release_manifest("us").model_copy(deep=True)
+    key = "long_term_cps_2100"
+    bundle.datasets[key] = ArtifactPathReference(
+        path=h5_path.relative_to(tmp_path).as_posix(),
+        sha256=_sha256(h5_path),
+    )
+    for module in (dataset_materialization, us_datasets_module):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: bundle)
+    download = Mock(side_effect=AssertionError("The verified inputs are already local"))
+    monkeypatch.setattr(dataset_materialization.requests, "get", download)
+
+    dataset = load_managed_long_term_datasets(
+        [2100],
+        data_folder=str(tmp_path),
+        required_policyengine_us_version="1.691.10",
+        require_runtime_policyengine_us_match=False,
+    )[key]
+
+    assert Path(dataset.filepath) != h5_path
+    assert _sha256(Path(dataset.filepath)) == _sha256(h5_path)
+    assert dataset.metadata_filepath == f"{h5_path}.metadata.json"
+    assert dataset.metadata["profile"]["name"] == "ss-payroll-tob"
+    download.assert_not_called()
 
 
 def test__load_long_term_datasets__rejects_policyengine_us_version_mismatch(

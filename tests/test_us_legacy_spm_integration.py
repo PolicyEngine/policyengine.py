@@ -601,9 +601,9 @@ def legacy_files(tmp_path, monkeypatch):
 
 
 def _bundle_acs_local_sha256() -> str:
-    from policyengine.provenance.manifest import get_release_manifest
-
-    return get_release_manifest("us").datasets["populace_us_2024_acs_local"].sha256
+    bundled = manifest.get_release_manifest("us")
+    key = bundled.bundled_dataset_key("microcosm_us_2024_acs_local")
+    return bundled.datasets[key].sha256
 
 
 class SimpleSources:
@@ -622,7 +622,7 @@ def bundle_with_renamed_artifact(request, tmp_path, monkeypatch):
     key = f"populace_{suffix}"
     source = Path(_write_source(tmp_path / f"{stem}.h5"))
     bundled = manifest.get_release_manifest("us")
-    reference = bundled.datasets[key].model_copy(
+    reference = bundled.datasets[bundled.bundled_dataset_key(key)].model_copy(
         update={
             "path": source.name,
             "sha256": sha256_file(source),
@@ -665,13 +665,14 @@ def bundle_with_same_stem_sources(
     monkeypatch.chdir(tmp_path)
     bundled = manifest.get_release_manifest("us")
     old, new = (f"{spelling}_{request.param}" for spelling in ("populace", "microcosm"))
+    original = bundled.datasets[bundled.bundled_dataset_key(new)]
     references = {}
     for key, folder, weight in [(old, "old", 1.0), (new, "new", 3.0)]:
         relative = Path(folder) / "source.h5"
         path = tmp_path / "data" / relative
         path.parent.mkdir(parents=True)
         _write_source(path, household_weight=weight)
-        references[key] = bundled.datasets[old].model_copy(
+        references[key] = original.model_copy(
             update={
                 "path": relative.as_posix(),
                 "sha256": sha256_file(path),
@@ -817,6 +818,13 @@ def test_a_same_stem_entry_without_a_pin_does_not_split_the_cache(
     assert Path(flat.filepath) == Path("data/source_year_2024.h5")
     write_year_file_stamp(flat.filepath, year_file_stamp())
 
+    uri = manifest.resolve_dataset_reference("us", new)
+    for request in (new, uri):
+        for operation in (load_datasets, ensure_datasets, create_datasets):
+            options = {} if operation is load_datasets else {"allow_unmanaged": True}
+            with pytest.raises(ValueError, match="missing a bundle SHA-256"):
+                operation(datasets=[request], years=[2024], **options)
+
     with pytest.raises(ValueError, match="no source SHA-256"):
         load_datasets(datasets=[old], years=[2024])
     (rebuilt,) = ensure_datasets(datasets=[old], years=[2024]).values()
@@ -824,10 +832,6 @@ def test_a_same_stem_entry_without_a_pin_does_not_split_the_cache(
     assert read_year_file_stamp(rebuilt.filepath)["source_sha256"] == (
         references[old].sha256
     )
-    with pytest.raises(ValueError, match="missing a bundle SHA-256"):
-        load_datasets(
-            datasets=[manifest.resolve_dataset_reference("us", new)], years=[2024]
-        )
 
 
 def test_same_stem_year_files_retain_their_source(bundle_with_same_stem_sources):
@@ -894,22 +898,40 @@ def test_create_requires_matching_bytes_before_stamping_a_managed_flat_year_file
     old_reference = references[old]
     new_reference = references[new]
     cached = Path("data/source.h5")
-    shutil.copyfile(Path("data") / new_reference.path, cached)
+    wrong_source = Path("data") / old_reference.path
+    shutil.copyfile(wrong_source, cached)
     original = cached.read_bytes()
     references[new] = new_reference.model_copy(update={"path": cached.name})
     references[old] = old_reference.model_copy(update={"sha256": new_reference.sha256})
-    # This is the non-default URI, so the explicit downloader will serve it.
+    # The wrong bytes already cached at the top-level path cannot seed the pin.
     uri = manifest.resolve_dataset_reference("us", new)
     response = stub_explicit_hf_download.return_value.__enter__.return_value
-    wrong_source = Path("data") / old_reference.path
     response.iter_content.return_value = [wrong_source.read_bytes()]
 
-    with pytest.raises(ValueError, match="bundle SHA-256"):
+    with pytest.raises(ValueError, match="Downloaded .* has sha256 .* expected"):
         create_datasets(datasets=[uri], years=[2024], allow_unmanaged=True)
 
     stub_explicit_hf_download.assert_called_once()
     assert cached.read_bytes() == original
     assert not Path("data/source_year_2024.h5").exists()
+
+
+def test_pinned_year_file_requires_a_verified_model_input(
+    bundle_with_same_stem_sources, monkeypatch
+):
+    old, _, references = bundle_with_same_stem_sources
+    raw = Path("data") / references[old].path
+    assert sha256_file(raw) == references[old].sha256
+    monkeypatch.setattr(
+        us_datasets,
+        "materialize_dataset",
+        lambda *args, **kwargs: DatasetSource(source_uri=str(raw), path=str(raw)),
+    )
+
+    with pytest.raises(
+        ValueError, match="was not materialized with its bundle SHA-256"
+    ):
+        create_datasets(datasets=[old], years=[2024])
 
 
 @pytest.mark.usefixtures("extend_only_through_2024")
@@ -934,6 +956,47 @@ def test_create_uses_each_source_before_materializing_the_next(
         for key, dataset in created.items()
     } == {"one_2024": 4, "two_2024": 12}
     stub_explicit_hf_download.assert_called_once()
+
+
+def test_create_uses_verified_raw_bytes_after_a_same_basename_download(
+    bundle_with_same_stem_sources, monkeypatch
+):
+    old, new, references = bundle_with_same_stem_sources
+    # Give both sources nondefault URIs so each uses exact-URI materialization.
+    bundle = manifest.get_release_manifest("us")
+    references["other"] = references[old].model_copy(update={"path": "other.h5"})
+    monkeypatch.setattr(bundle, "default_dataset", "other")
+    uris = {key: manifest.resolve_dataset_reference("us", key) for key in (old, new)}
+
+    def download(url, **kwargs):
+        (raw,) = (
+            Path("data") / reference.path
+            for key, reference in references.items()
+            if key != "other" and url.endswith(f"/{reference.path}")
+        )
+        response = MagicMock(status_code=200)
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [raw.read_bytes()]
+        return response
+
+    monkeypatch.setattr(dataset_materialization.requests, "get", download)
+    materialize = dataset_materialization.materialize_dataset
+
+    def materialize_and_replace_legacy_basename(country, dataset, **kwargs):
+        source = materialize(country, dataset, **kwargs)
+        competitor = materialize(country, uris[old], **kwargs)
+        assert sha256_file(competitor.path) == references[old].sha256
+        assert sha256_file(Path("data/source.h5")) == references[old].sha256
+        return source
+
+    monkeypatch.setattr(
+        us_datasets, "materialize_dataset", materialize_and_replace_legacy_basename
+    )
+    (created,) = create_datasets(
+        datasets=[uris[new]], years=[2024], allow_unmanaged=True
+    ).values()
+
+    assert pd.DataFrame(created.data.household)["household_weight"].sum() == 12
 
 
 @pytest.mark.usefixtures("extend_only_through_2024")
@@ -974,9 +1037,15 @@ def test_batch_accepts_local_input_materialized_by_earlier_request(
 
 @pytest.mark.usefixtures("extend_only_through_2024")
 @pytest.mark.parametrize("operation", [create_datasets, ensure_datasets])
+@pytest.mark.parametrize("missing_path", ["absolute", "./missing.h5", "../missing.h5"])
 def test_batch_rejects_missing_local_input_before_materializing(
-    tmp_path, monkeypatch, operation
+    tmp_path, monkeypatch, operation, missing_path
 ):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    if missing_path == "absolute":
+        missing_path = str(tmp_path / "missing.h5")
     source = _write_source(tmp_path / "source.h5")
     data_folder = tmp_path / "data"
     kwargs = {
@@ -988,11 +1057,14 @@ def test_batch_rejects_missing_local_input_before_materializing(
         create_datasets(datasets=[source], **kwargs)
     materialize = MagicMock(side_effect=AssertionError("Must reject during planning"))
     monkeypatch.setattr(us_datasets, "materialize_dataset", materialize)
+    catalog = MagicMock(side_effect=AssertionError("Must not query the catalog"))
+    monkeypatch.setattr(manifest, "get_data_release_manifest", catalog)
 
     with pytest.raises(ValueError, match=r"US dataset file not found: .*missing\.h5"):
-        operation(datasets=[source, str(tmp_path / "missing.h5")], **kwargs)
+        operation(datasets=[source, missing_path], **kwargs)
 
     materialize.assert_not_called()
+    catalog.assert_not_called()
 
 
 @pytest.mark.usefixtures("extend_only_through_2024")
@@ -1441,10 +1513,15 @@ def test_a_run_straight_over_a_legacy_source_derives_the_declarations(
     "selector", ["populace_us_2024_acs_local", "microcosm_us_2024_acs_local"]
 )
 def test_a_managed_simulation_of_a_legacy_source_applies_the_declarations(
-    legacy_files, selector
+    legacy_files, monkeypatch, selector
 ):
+    materialize_list = MagicMock(wraps=declarations.materialize_dataset)
+    monkeypatch.setattr(declarations, "materialize_dataset", materialize_list)
     simulation = pe.us.managed_microsimulation(dataset=selector)
     assert legacy_files.requests == [selector, LIST_PIN.bundle_dataset]
+    materialize_list.assert_called_once_with(
+        "us", LIST_PIN.bundle_dataset, data_dir=dataset_materialization.DEFAULT_DATA_DIR
+    )
     assert simulation.policyengine_bundle["runtime_dataset"] == (
         "populace_us_2024_acs_local"
     )
@@ -1473,14 +1550,15 @@ def legacy_acs_uri(tmp_path, monkeypatch, extend_only_through_2024):
         lambda *args, **kwargs: _bundle_source(independence_list, LIST_PIN.sha256),
     )
     bundle = manifest.get_release_manifest("us").model_copy(deep=True)
-    reference = bundle.datasets[key].model_copy(
+    installed_key = bundle.bundled_dataset_key(key)
+    reference = bundle.datasets[installed_key].model_copy(
         update={
             "path": f"release/fixture/{source.name}",
             "sha256": registered.source_sha256,
             "metadata_sha256": None,
         }
     )
-    bundle.datasets[key] = reference
+    bundle.datasets[installed_key] = reference
     for module in (manifest, dataset_materialization, us_datasets):
         monkeypatch.setattr(module, "get_release_manifest", lambda country: bundle)
 
@@ -1491,6 +1569,69 @@ def legacy_acs_uri(tmp_path, monkeypatch, extend_only_through_2024):
     monkeypatch.setattr(dataset_materialization.requests, "get", download)
     uri = manifest.resolve_dataset_reference("us", key)
     return key, uri, reference, source, registered, download
+
+
+@pytest.mark.parametrize("operation", [load_datasets, ensure_datasets])
+@pytest.mark.parametrize("force_copy", [False, True], ids=["link", "copy-fallback"])
+def test_year_file_hydrates_the_validated_snapshot(
+    tmp_path, monkeypatch, legacy_acs_uri, operation, force_copy
+):
+    key, _, _, _, _, _ = legacy_acs_uri
+    kwargs = {"datasets": [key], "years": [2024], "data_folder": str(tmp_path / "data")}
+    (created,) = create_datasets(**kwargs).values()
+    shared_path = Path(created.filepath)
+    replacement_path = shared_path.with_name("replacement.h5")
+    other_record = _record()
+    different_households = pd.DataFrame(created.data.household).assign(
+        household_weight=3.0
+    )
+    replacement = created.model_copy(
+        update={
+            "filepath": str(replacement_path),
+            "metadata": {
+                **created.metadata,
+                RECORD_KEY: other_record.model_dump(mode="json"),
+            },
+            "data": created.data.model_copy(
+                update={
+                    "household": MicroDataFrame(
+                        different_households, weights="household_weight"
+                    )
+                }
+            ),
+        }
+    )
+    replacement.save()
+    replacement_stamp = year_file_stamp(
+        source_sha256=other_record.profile.source.source_sha256
+    )
+    write_year_file_stamp(replacement_path, replacement_stamp)
+
+    if force_copy:
+        monkeypatch.setattr(
+            us_datasets.os,
+            "link",
+            MagicMock(side_effect=OSError("test cache does not support hard links")),
+        )
+
+    load = PolicyEngineUSDataset.load
+    loads = 0
+
+    def replace_before_loading(dataset):
+        nonlocal loads
+        if loads == 0:
+            replacement_path.replace(shared_path)
+        loads += 1
+        load(dataset)
+
+    monkeypatch.setattr(PolicyEngineUSDataset, "load", replace_before_loading)
+    (loaded,) = operation(**kwargs).values()
+
+    assert read_year_file_stamp(shared_path) == replacement_stamp
+    assert loaded.filepath == created.filepath
+    assert loaded.metadata[RECORD_KEY] == created.metadata[RECORD_KEY]
+    pd.testing.assert_frame_equal(loaded.data.household, created.data.household)
+    assert loads == 1
 
 
 @pytest.mark.parametrize("allow_unmanaged", [False, True])
@@ -1532,11 +1673,15 @@ def test_year_files_load_by_the_sources_uri_as_well_as_its_name(
     ).values()
 
     assert rebuilt.filepath == initial.filepath
-    assert managed_raw.read_bytes() == source.read_bytes()
     if seed == "uri":
         download.assert_called_once()
+        if allow_unmanaged:
+            assert not managed_raw.exists()
+        else:
+            assert managed_raw.read_bytes() == source.read_bytes()
         assert explicit_raw.read_bytes() == source.read_bytes()
     else:
+        assert managed_raw.read_bytes() == source.read_bytes()
         download.assert_not_called()
     assert read_year_file_stamp(rebuilt.filepath)["source_sha256"] == reference.sha256
 
@@ -1576,6 +1721,41 @@ def test_explicit_pinned_legacy_uri_creates_reopenable_year_file(
     assert loaded.metadata == created.metadata
 
 
+@pytest.mark.parametrize("operation", [create_datasets, ensure_datasets])
+@pytest.mark.parametrize("stale", [False, True], ids=["dangling", "stale"])
+def test_pinned_uri_updates_legacy_raw_before_later_local_input(
+    tmp_path, monkeypatch, legacy_acs_uri, operation, stale
+):
+    _, uri, _, source, _, download = legacy_acs_uri
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "data"
+    cache.mkdir()
+    raw = cache / source.name
+    local = Path("local.h5")
+    local.symlink_to(raw)
+    if stale:
+        _write_source(raw, household_weight=7.0)
+    else:
+        assert not local.exists()
+
+    catalog = MagicMock(side_effect=AssertionError("The second input is local"))
+    monkeypatch.setattr(manifest, "get_data_release_manifest", catalog)
+    datasets = operation(
+        datasets=[uri, str(local)],
+        years=[2024],
+        data_folder=str(cache),
+        allow_unmanaged=True,
+    )
+
+    assert raw.read_bytes() == source.read_bytes()
+    assert {
+        key: dataset.data.household["household_weight"].sum()
+        for key, dataset in datasets.items()
+    } == {f"{source.stem}_2024": 4, "local_2024": 4}
+    download.assert_called_once()
+    catalog.assert_not_called()
+
+
 @pytest.mark.parametrize("selector_kind", ["local", "bare-uri", "main-uri"])
 def test_unpinned_year_files_do_not_replace_managed_flat_files(
     bundle_with_same_stem_sources, stub_explicit_hf_download, monkeypatch, selector_kind
@@ -1592,7 +1772,7 @@ def test_unpinned_year_files_do_not_replace_managed_flat_files(
     managed = ensure_datasets(datasets=[managed_key], years=[2024])[result_key]
     flat_path = Path(managed.filepath)
     flat_bytes = flat_path.read_bytes()
-    with pytest.raises(ValueError, match="records a source SHA-256"):
+    with pytest.raises(FileNotFoundError):
         load_datasets(datasets=[selector], years=[2024])
     with pytest.raises(ValueError, match="bypass"):
         ensure_datasets(datasets=[selector], years=[2024])
@@ -1619,23 +1799,31 @@ def test_unpinned_year_files_do_not_replace_managed_flat_files(
             assert loaded.data.household["household_weight"].sum() == weight
 
 
-def test_unpinned_request_reopens_an_existing_unbound_flat_file(
-    bundle_with_same_stem_sources,
+@pytest.mark.parametrize("selector_kind", ["local", "uri"])
+def test_unpinned_request_refuses_an_unrelated_legacy_flat_file(
+    bundle_with_same_stem_sources, stub_explicit_hf_download, selector_kind
 ):
-    _, other_key, references = bundle_with_same_stem_sources
+    managed_key, other_key, references = bundle_with_same_stem_sources
+    uri = manifest.resolve_dataset_reference("us", other_key)
     other_reference = references.pop(other_key)
     raw_path = (Path("data") / other_reference.path).resolve()
-    selector = str(raw_path)
-    created = create_datasets(datasets=[selector], years=[2024], allow_unmanaged=True)
-    path = Path(created["source_2024"].filepath)
-    legacy_flat = Path("data/source_year_2024.h5")
-    path.replace(legacy_flat)
-    raw_path.unlink()
+    selector = str(raw_path) if selector_kind == "local" else uri
 
-    for operation in (load_datasets, ensure_datasets):
-        loaded = operation(datasets=[selector], years=[2024])["source_2024"]
-        assert Path(loaded.filepath) == legacy_flat
-        assert loaded.data.household["household_weight"].sum() == 12
+    (legacy,) = create_datasets(datasets=[managed_key], years=[2024]).values()
+    write_year_file_stamp(legacy.filepath, year_file_stamp())
+    assert legacy.data.household["household_weight"].sum() == 4
+    legacy_flat = Path(legacy.filepath)
+    legacy_bytes = legacy_flat.read_bytes()
+    with pytest.raises(FileNotFoundError):
+        load_datasets(datasets=[selector], years=[2024])
+
+    (rebuilt,) = ensure_datasets(
+        datasets=[selector], years=[2024], allow_unmanaged=True
+    ).values()
+    (reopened,) = load_datasets(datasets=[selector], years=[2024]).values()
+    assert reopened.filepath == rebuilt.filepath != legacy.filepath
+    assert reopened.data.household["household_weight"].sum() == 12
+    assert legacy_flat.read_bytes() == legacy_bytes
 
 
 def test_legacy_release_catalog_name_rebuilds_through_its_pinned_uri(
@@ -1697,6 +1885,8 @@ def rebuild_source(tmp_path):
     """Store the rebuilt source's SPM roles and raw measurement evidence."""
     frames = _source_frames()
     frames["person"][INDEPENDENCE_ROLE] = REBUILD_ROLES
+    frames["household"]["state_fips"] = [53, 6, 6, 6]
+    frames["household"]["congressional_district_geoid"] = [5301, 601, 602, 601]
     path = tmp_path / "populace_us_2024_acs_local.h5"
     with pd.HDFStore(path, mode="w") as store:
         for entity, frame in frames.items():
@@ -1788,12 +1978,26 @@ def test_a_managed_simulation_of_the_rebuild_masks_group_quarters(rebuild_files)
 
 
 @pytest.mark.usefixtures("extend_only_through_2024")
+@pytest.mark.parametrize(
+    ("region_code", "expected_spm_units"),
+    [
+        (None, [1, 2, 3, 4, 5]),
+        ("state/ca", [2, 3, 4, 5]),
+        ("congressional_district/CA-01", [2, 4, 5]),
+    ],
+    ids=["unscoped", "state", "district"],
+)
 def test_managed_microsimulation_of_pinned_acs_local_uri_applies_declarations(
-    tmp_path, monkeypatch, rebuild_source
+    tmp_path, monkeypatch, rebuild_source, region_code, expected_spm_units
 ):
+    from policyengine_core.reforms import Reform
+
+    from policyengine.countries.us import us_region_registry
+
     monkeypatch.chdir(tmp_path)
-    key = "populace_us_2024_acs_local"
     bundle = manifest.get_release_manifest("us").model_copy(deep=True)
+    key = bundle.bundled_dataset_key("populace_us_2024_acs_local")
+    assert key is not None
     reference = bundle.datasets[key]
     assert reference.sha256 == REBUILD.source_sha256
     reference.sha256 = sha256_file(rebuild_source)
@@ -1802,14 +2006,34 @@ def test_managed_microsimulation_of_pinned_acs_local_uri_applies_declarations(
     for module in (manifest, dataset_materialization):
         monkeypatch.setattr(module, "get_release_manifest", lambda country: bundle)
     uri = manifest.resolve_dataset_reference("us", key)
-    assert manifest.resolve_region_dataset_path("us", "state", state_code="CA") == uri
+    scoping_strategy = None
+    if region_code is not None:
+        region = us_region_registry.get(region_code)
+        assert region is not None
+        assert region.dataset_path == uri
+        assert region.scoping_strategy is not None
+        uri = region.dataset_path
+        scoping_strategy = region.scoping_strategy
     response = MagicMock(status_code=200)
     response.__enter__.return_value = response
     response.iter_content.return_value = [rebuild_source.read_bytes()]
     download = MagicMock(return_value=response)
     monkeypatch.setattr(dataset_materialization.requests, "get", download)
 
-    simulation = pe.us.managed_microsimulation(dataset=uri, allow_unmanaged=True)
+    reform = Reform.from_dict(
+        {
+            "gov.irs.deductions.standard.amount.SINGLE": {
+                "2024-01-01.2100-12-31": 100_000
+            }
+        },
+        country_id="us",
+    )
+    simulation = pe.us.managed_microsimulation(
+        dataset=uri,
+        allow_unmanaged=True,
+        scoping_strategy=scoping_strategy,
+        reform=reform,
+    )
 
     download.assert_called_once()
     assert RECORD_KEY in simulation.policyengine_bundle
@@ -1820,8 +2044,17 @@ def test_managed_microsimulation_of_pinned_acs_local_uri_applies_declarations(
     assert recorded.model_mode == "override"
     assert recorded.outside_spm_units == 2
     assert simulation.policyengine_bundle["runtime_dataset_sha256"] == reference.sha256
-    thresholds = simulation.calculate("spm_unit_spm_threshold", 2024).values
-    assert np.isnan(thresholds[[1, 2]]).all()
-    assert np.isfinite(thresholds[[0, 3, 4]]).all()
-    in_poverty = simulation.calculate("spm_unit_is_in_spm_poverty", 2024).values
-    assert np.isnan(in_poverty[[1, 2]]).all()
+    if scoping_strategy is not None:
+        assert (
+            simulation.policyengine_bundle["scoping"]["cache_key"]
+            == scoping_strategy.cache_key
+        )
+    outside = np.isin(expected_spm_units, OUTSIDE_UNITS)
+    for branch in (simulation, simulation.baseline):
+        assert branch.calculate("spm_unit_id", 2024).tolist() == expected_spm_units
+        assert np.isfinite(branch.calculate("income_tax", 2024).values).all()
+        thresholds = branch.calculate("spm_unit_spm_threshold", 2024).values
+        np.testing.assert_array_equal(np.isnan(thresholds), outside)
+        assert np.isfinite(thresholds[~outside]).all()
+        in_poverty = branch.calculate("spm_unit_is_in_spm_poverty", 2024).values
+        np.testing.assert_array_equal(np.isnan(in_poverty), outside)

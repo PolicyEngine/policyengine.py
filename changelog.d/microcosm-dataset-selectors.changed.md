@@ -2,6 +2,6 @@ Managed US flat year files now record their source SHA-256. `load_datasets` refu
 
 US result keys and year filenames now use the full local filename stem. For `sample@local.h5`, the 2024 result is `sample@local_2024` and its file is `sample@local_year_2024.h5`. `create_datasets` raises `ValueError` for a missing explicit local file before writing any year files, except for inputs an earlier request can produce.
 
-Unpinned US requests refuse hash-stamped flat year files. When the bundle has a pin for the same filename stem, new unpinned year files go into a subdirectory keyed by the resolved local path or URI and leave managed files available. If the stem has one bundled SHA-256 and the new file is absent, `load_datasets` and `ensure_datasets` can still reuse a current flat year file whose stamp has no source hash.
+When the bundle pins the same filename stem, unpinned US requests read and write year files only in a subdirectory keyed by the resolved local path or URI. Use `ensure_datasets(..., allow_unmanaged=True)` to build a missing source-specific year file.
 
-`managed_microsimulation` records verified source provenance for explicit Hugging Face URIs that exactly match a bundle pin. US runs also apply any legacy SPM declarations registered for that pin, including those for the ACS-local release. Managed scoping is unavailable for sources that require these declarations.
+`managed_microsimulation` records verified source provenance for explicit Hugging Face URIs that exactly match a bundle pin. Pinned model inputs and any pinned metadata use a pin-specific cache. US managed state and district runs derive registered legacy SPM declarations from the full ACS-local source and align them to the scoped simulation and its branches.
