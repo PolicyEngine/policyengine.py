@@ -1,14 +1,16 @@
 # Release Bundles
 
-> **Current process.** Certification now runs inside this repository:
-> `scripts/bundle.py certify-data` derives the vendored country manifest
-> directly from a country's data release manifest (see the
+> **Current process.** Certification runs inside this repository:
+> `scripts/bundle.py certify-build` checks a US or UK Microcosm build against
+> a model version and certifies it, deriving the vendored country manifest
+> directly from the build's release manifest (see the
 > [data certification](engineering/skills/data-certification.md)
-> engineering skill). The intermediate `policyengine-bundles` repository
-> flow is retired; its published bundles remain the historical record of
-> earlier certifications. The architecture below — country `*-data`
-> repos publish immutable manifests, `policyengine.py` certifies — is
-> unchanged.
+> engineering skill and the
+> [Microcosm certification runbook](engineering/runbooks/microcosm-certification.md)).
+> The intermediate `policyengine-bundles` repository flow is retired; its
+> published bundles remain the historical record of earlier certifications.
+> The architecture below — the data producer publishes immutable build
+> manifests, `policyengine.py` certifies — is unchanged.
 
 This document defines the intended reproducibility boundary for `policyengine.py`.
 
@@ -69,11 +71,11 @@ before merge, and compare the eventual published wheel against that receipt.
 
 The key design decision is:
 
-- country `*-data` repos build and stage immutable data artifacts
+- the data producer (Microcosm) builds and publishes immutable data artifacts
 - `policyengine.py` is the only component that certifies supported runtime bundles
 - `policyengine.py` does not rebuild country data itself
 
-This keeps country-specific data construction in the country data repos while still giving users a single top-level version to cite and pin.
+This keeps country-specific data construction in the data producer while still giving users a single top-level version to cite and pin.
 
 ## Installing a certified bundle
 
@@ -164,7 +166,9 @@ It does not own final runtime bundle certification.
 
 ### Country data package
 
-Examples: `microcosm-data`, `policyengine-uk-data`
+Example: `microcosm-data`, Microcosm's data package, which publishes US
+builds to `policyengine/populace-us` and UK builds to
+`policyengine/populace-uk-private`.
 
 The country data package owns:
 
@@ -172,7 +176,8 @@ The country data package owns:
 - raw input acquisition
 - calibration target snapshots
 - expensive dataset construction
-- staging immutable build artifacts with provenance
+- publishing each build, with its provenance, in its own immutable folder,
+  `releases/<release>/<build>/`, listed in the repository's `releases.json`
 
 It does not define the final supported runtime bundle exposed to users.
 
@@ -189,19 +194,23 @@ It does not rebuild microdata artifacts.
 Certification runs in this repository:
 `src/policyengine/data/bundle/manifest.json` carries the certified
 `data_releases.{country}` entry derived directly from the country's published
-data release manifest. The entrypoint is:
+build manifest. The same command certifies a Microcosm build of either
+country, named by release and build:
 
 ```bash
-python scripts/bundle.py certify-data --country us \
-  --manifest-uri "hf://dataset/policyengine/populace-us@<tag>/releases/<tag>/release_manifest.json"
+python scripts/bundle.py certify-build --country us \
+  --national-build <national build> \
+  --local-area-build <local-area build> \
+  --model-version "<policyengine-us-version>"
 ```
 
-US Microcosm certification uses the Microcosm release manifest directly:
+It runs the [compatibility check](#compatibility-rule) on each build, then
+`certify-data` with each build's own folder at the commit that published it:
 
 ```bash
 python scripts/bundle.py certify-data --country us --data-producer populace \
-  --manifest-uri "hf://dataset/policyengine/populace-us@<tag>/releases/<tag>/release_manifest.json" \
-  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<local-area-tag>/releases/<local-area-tag>/release_manifest.json" \
+  --manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-national/<build>/release_manifest.json" \
+  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-local/<build>/release_manifest.json" \
   --model-version "<policyengine-us-version>"
 ```
 
@@ -209,7 +218,9 @@ That produces one US bundle manifest entry containing the Microcosm national
 default dataset and the certified ACS-local regional dataset. State and
 congressional-district simulations use the latter with runtime row filters, so
 derived `states/*.h5` or `districts/*.h5` files are not vendored into
-`data_releases.us.datasets`.
+`data_releases.us.datasets`. The UK is certified the same way, from
+`policyengine/populace-uk-private`, with its local-area build routing
+constituency and local-authority regions.
 
 ### Non-default dataset overlays
 
@@ -273,61 +284,42 @@ The architecture has two manifest layers with different responsibilities.
 
 ### 1. Data build manifest
 
-Published by the country `*-data` repo.
+Published by the data producer, as each build's `release_manifest.json` in
+its own folder, `releases/<release>/<build>/`.
 
 This answers:
 
 - what bytes were produced
 - how they were produced
-- which exact model and targets produced them
+- which exact model and core produced them
 
-Suggested schema:
+Abridged example (a Microcosm US national build):
 
 ```json
 {
   "schema_version": 1,
-  "country_id": "uk",
-  "data_package": {
-    "name": "policyengine-uk-data",
-    "version": "1.41.0"
-  },
-  "build": {
-    "build_id": "uk-data-2026-04-12T12-30-00Z",
-    "git_sha": "abc123",
-    "built_at": "2026-04-12T12:30:00Z",
-    "built_with_model_package": {
-      "name": "policyengine-uk",
-      "version": "2.81.0",
-      "git_sha": "def456",
-      "data_build_fingerprint": "sha256:..."
-    },
-    "calibration_targets": {
-      "snapshot_id": "2026-04-10",
-      "sha256": "sha256:..."
-    },
-    "raw_inputs": [
-      {
-        "name": "frs_2023_24",
-        "sha256": "sha256:..."
-      }
-    ],
-    "build_environment": {
-      "python_version": "3.13.3",
-      "lockfile_sha256": "sha256:..."
-    }
-  },
-  "default_datasets": {
-    "national": "enhanced_frs_2023_24",
-    "baseline": "frs_2023_24"
-  },
+  "release": "microcosm-us-2024-national",
+  "build": "<build>",
+  "built_at": "<build time>",
+  "built_with_model_package": {"name": "policyengine-us", "version": "<version>"},
+  "built_with_core_package": {"name": "policyengine-core", "version": "<version>"},
+  "compatible_model_packages": [],
+  "compatible_core_packages": [],
+  "data_package": {"name": "microcosm-data", "version": "<version>"},
+  "default_datasets": {"national": "populace_us_2024"},
   "artifacts": {
-    "enhanced_frs_2023_24": {
+    "populace_us_2024": {
       "kind": "microdata",
-      "repo_id": "policyengine/policyengine-uk-data-private",
-      "path": "builds/uk-data-2026-04-12T12-30-00Z/enhanced_frs_2023_24.h5",
-      "revision": "uk-data-2026-04-12T12-30-00Z",
-      "sha256": "sha256:...",
-      "size_bytes": 123456789
+      "role": "dataset",
+      "repo_id": "policyengine/populace-us",
+      "path": "populace_us_2024.h5",
+      "sha256": "<sha256>"
+    },
+    "build_manifest": {
+      "kind": "evidence",
+      "repo_id": "policyengine/populace-us",
+      "path": "build_manifest.json",
+      "sha256": "<sha256>"
     }
   }
 }
@@ -335,8 +327,11 @@ Suggested schema:
 
 Notes:
 
-- `build_id` must be immutable.
-- build artifacts should be staged under a build-specific path or revision, not a floating release tag.
+- a build folder is never changed after it is published, and has no Hugging
+  Face tag; certification pins the commit that holds it.
+- each artifact's `path` is a bare file name inside the build's folder.
+- `releases.json` at the repository root lists every build of each release,
+  which one is current, and which are withdrawn.
 - the build manifest is the authoritative provenance record for the artifact bytes.
 
 ### 2. Certified runtime bundle manifest
@@ -349,40 +344,40 @@ This answers:
 - which exact dataset should be used by default
 - which artifact checksum and provenance should be surfaced to users
 
-Suggested schema:
+Abridged example (`data_releases.uk` in `src/policyengine/data/bundle/manifest.json`):
 
 ```json
 {
   "schema_version": 1,
-  "policyengine_version": "3.5.0",
-  "bundle_id": "uk-3.5.0",
-  "published_at": "2026-04-12T13:00:00Z",
+  "policyengine_version": "<version>",
+  "bundle_id": "uk-<version>",
   "country_id": "uk",
   "model_package": {
     "name": "policyengine-uk",
-    "version": "2.81.1"
+    "version": "<model version>"
   },
   "certified_data_artifact": {
     "data_package": {
-      "name": "policyengine-uk-data",
-      "version": "1.41.0"
+      "name": "microcosm-data",
+      "version": "<version>"
     },
-    "build_id": "uk-data-2026-04-12T12-30-00Z",
-    "dataset": "enhanced_frs_2023_24",
-    "uri": "hf://policyengine/policyengine-uk-data-private/builds/uk-data-2026-04-12T12-30-00Z/enhanced_frs_2023_24.h5@uk-data-2026-04-12T12-30-00Z",
-    "sha256": "sha256:..."
+    "build_id": "<build>",
+    "dataset": "microcosm_uk_2024_25",
+    "uri": "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/<build>/microcosm_uk_2024_25.h5@<commit>",
+    "sha256": "<sha256>"
   },
   "certification": {
-    "compatibility_basis": "matching_data_build_fingerprint",
-    "built_with_model_version": "2.81.0",
-    "certified_for_model_version": "2.81.1",
-    "data_build_fingerprint": "sha256:...",
-    "certified_by": "policyengine.py release workflow"
+    "compatibility_basis": "compatibility_checked_exact_pair",
+    "built_with_model_version": "<build's model version>",
+    "certified_for_model_version": "<model version>",
+    "core_binding": "bundle_pin",
+    "data_build_id": "<build>",
+    "certified_by": "policyengine.py bundle certification"
   },
-  "default_dataset": "enhanced_frs_2023_24",
-  "region_artifacts": {
+  "default_dataset": "microcosm_uk_2024_25",
+  "region_datasets": {
     "national": {
-      "dataset": "enhanced_frs_2023_24"
+      "path_template": "releases/microcosm-uk-2024-25-national/<build>/microcosm_uk_2024_25.h5"
     }
   }
 }
@@ -423,9 +418,9 @@ without parsing prose. Every TRO also carries `pe:emittedIn` set to
 `"github-actions"` or `"local"`; CI-emitted TROs additionally carry
 `pe:ciRunUrl` and `pe:ciGitSha`.
 
-Country `*-data` repos should also emit a matching `trace.tro.jsonld` per
+The data producer should also emit a matching `trace.tro.jsonld` per
 data release covering the release manifest and every staged artifact hash.
-That is a country-data concern and lives in those repos.
+That is a data-producer concern and lives in its repositories.
 
 #### Emitting a bundle TRO
 
@@ -609,84 +604,98 @@ That is why the recommended design is:
 
 ## Compatibility rule
 
-The architecture should avoid forcing a new data build for every harmless country model release.
+The architecture avoids forcing a new data build for every harmless country
+model release. A build made with one model version may be certified for
+another only when compatibility is shown explicitly, and the same rules apply
+to US and UK builds.
 
-To do that safely, compatibility must be explicit.
+### The compatibility check
 
-### Data build fingerprint
+`python scripts/bundle.py check-compatibility` checks one Microcosm build
+against one model version, from a checkout of .py:
 
-Each country model package should expose a `data_build_fingerprint` that covers the subset of logic that affects dataset construction or calibration.
+- the build's manifest passes `certify-data`'s metadata checks;
+- every microdata H5 file, verified against its SHA-256, stores no column
+  that the build's model defines and the new model does not;
+- a fixed 2,000-household sample of each file runs through .py under exactly
+  the new model's PyPI wheel and the core, with finite, positive weighted
+  totals for net income, income tax and the main benefits.
 
-Examples of inputs to the fingerprint:
-
-- variables used in imputations
-- variables used in calibration loss matrices
-- parameters referenced during data construction
-- uprating or target-computation logic used during the build
-
-Things that should usually not affect the fingerprint:
-
-- runtime-only outputs that are not used in data construction
-- UI-oriented metadata
-- code paths unrelated to data construction
+A pass writes a record naming the build by the SHA-256 of its
+`release_manifest.json`, the model by its wheel's SHA-256, and the core. The
+[data certification](engineering/skills/data-certification.md#the-compatibility-check)
+skill describes the check in full.
 
 ### Certification rules
 
-`policyengine.py` may certify a staged data artifact for a model version only if one of the following is true:
+`policyengine.py` may certify a build for a model version only if one of the
+following is true:
 
-1. the model version exactly matches the `built_with_model_package.version`
+1. the model version exactly matches the build's `built_with_model_package`
    (`compatibility_basis: built_with_model_package`)
-2. the data publisher's `compatible_model_packages` covers the model version
-   (`compatibility_basis: legacy_compatible_model_package` — the publisher's claim,
-   recorded with a warning and made good by the test suite passing on the
-   pinned pair)
+2. the compatibility check passed for exactly this build, model wheel and core
+   (`compatibility_basis: compatibility_checked_exact_pair`). `certify-data
+   --compatibility-record` (or `--regional-compatibility-record` for the
+   local-area build) certifies on the record and stores it in
+   `src/policyengine/data/compatibility/<country>.json`; a model loads the
+   certificate only for that build, wheel and core
+3. the data publisher's `compatible_model_packages` covers the model version
+   (`compatibility_basis: legacy_compatible_model_package` — the publisher's
+   claim, recorded with a warning and made good by the test suite passing on
+   the pinned pair)
 
-If neither is true, certification fails hard and a new data build or a
-published compatibility claim is required. A `data_build_fingerprint`
-basis (same fingerprint as the build-time model) is a planned third
-basis; it requires fingerprint metadata from the installed model package.
+If none is true, certification fails hard and a new data build, a passed
+compatibility check or a published compatibility claim is required.
 
 ## Artifact states
 
 Artifacts should move through explicit states:
 
-- `staged`: built by the country data repo and available for inspection or later certification
+- `staged`: built and published by the data producer and available for inspection or later certification
 - `certified`: referenced by a released `policyengine.py` runtime bundle
 - `deprecated`: no longer recommended for new use, but still reproducible
 
 The key point is that `staged` and `certified` are different states. A staged artifact is not automatically part of a supported runtime release.
 
-## UK release workflow
+## Release workflow
 
-### Case 1: model-only release
+The same for the US and the UK:
 
-1. Cut UK model release candidate `M`.
-2. Compute `data_build_fingerprint(M)`.
-3. Compare it to the fingerprint recorded in the previously certified data build manifest.
-4. If the fingerprint matches, skip the expensive UK data rebuild.
-5. Release `policyengine.py` with a new certified runtime bundle that points to the existing staged UK artifact.
+### A new model release
 
-### Case 2: data-affecting release
+1. The country model package publishes version `M` to PyPI.
+2. At 06:17 UTC on the next Tuesday or Friday,
+   `.github/workflows/check-model-compatibility.yaml` runs `certify-build` for
+   `M` on the national and local-area builds the bundle pins: the
+   compatibility check on each build, then certification on its record.
+3. A pass opens a draft pull request from branch
+   `certify/<country>/<model package>-M`; a failure opens or comments on the
+   country's "Model compatibility check failed" issue, and no data rebuild
+   starts.
+4. A person reviews and merges the pull request, and the next
+   `policyengine.py` release ships a runtime bundle certifying the existing
+   builds for `M`. Pull requests for earlier versions stay open, so any
+   version that passed can be chosen.
 
-1. Cut UK model release candidate `M`.
-2. Compute `data_build_fingerprint(M)`.
-3. If the fingerprint changed, build a new UK data artifact in `policyengine-uk-data` against:
-   - exact `policyengine-uk==M`
-   - exact target snapshot
-   - exact raw input hashes
-4. Stage the new artifact under a build-specific immutable path or revision.
-5. Publish the UK data build manifest.
-6. Release `policyengine.py` with a certified runtime bundle that points to the new staged artifact.
+### A new data build
+
+1. Microcosm publishes a build in its own folder and lists it in
+   `releases.json`.
+2. A person runs `certify-build` with the new national build, the local-area
+   build and the model version (the build's own by default), following the
+   [Microcosm certification runbook](engineering/runbooks/microcosm-certification.md).
+3. Its draft pull request is reviewed and merged, and the next
+   `policyengine.py` release ships a runtime bundle that points to the new
+   build.
 
 ## Implementation guidance
 
-The current `release_manifest.json` mechanism in country data repos is a good starting point, but it is not yet enough on its own. The target implementation should add:
+Microcosm's build manifests record the build's model and core
+(`built_with_model_package`, `built_with_core_package`) and publish each build
+in an immutable folder. They could still add:
 
-- `built_with_model_package.version`
-- `built_with_model_package.git_sha`
-- `built_with_model_package.data_build_fingerprint`
+- the model package's git SHA
 - calibration target snapshot metadata
-- immutable staged artifact paths or revisions
 
 The target implementation in `policyengine.py` should add:
 

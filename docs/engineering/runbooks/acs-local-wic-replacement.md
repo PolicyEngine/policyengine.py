@@ -40,7 +40,7 @@ certified. Do not invent its revision or hash or relax its failing check.
 
 Once the replacement is available:
 
-1. Follow the [US certification runbook](build-m-us-populace-certification.md)
+1. Follow the [Microcosm certification runbook](microcosm-certification.md)
    with its actual immutable regional manifest. Keep national defaults and
    model pins unchanged unless separately approved.
 2. Verify complete current-name participation on the replacement and record

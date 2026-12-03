@@ -197,31 +197,31 @@ certificate that binds its core (`certify-data --core-version`,
 re-certified for the new core. See "The core" in the data certification
 skill.
 
-To certify a new data release from a data-producer manifest, run:
+To certify a US or UK Microcosm build, name it by build (the release defaults
+to the one the bundle pins) together with the local-area build its regions
+use:
 
 ```bash
-python scripts/bundle.py certify-data \
+python scripts/bundle.py certify-build \
   --country uk \
-  --data-producer populace \
-  --manifest-uri hf://dataset/policyengine/populace-uk-private@<release>/releases/<release>/release_manifest.json
+  --national-build <national build> \
+  --local-area-build <local-area build> \
+  --model-version <policyengine-uk-version>
 ```
 
-For US Microcosm releases, certify the Microcosm release manifest directly:
+It runs the compatibility check on each build, then `certify-data` with each
+build's own folder, `releases/<release>/<build>/release_manifest.json`, at
+the commit that published it; tagged addresses are refused. See the
+[Microcosm certification runbook](engineering/runbooks/microcosm-certification.md)
+for every option, and the data certification skill for what certification
+checks. On Tuesdays and Fridays the `Check model compatibility` workflow does
+this for each country's newest model release and opens a draft pull request.
 
-```bash
-python scripts/bundle.py certify-data \
-  --country us \
-  --data-producer populace \
-  --manifest-uri hf://dataset/policyengine/populace-us@<release>/releases/<release>/release_manifest.json \
-  --regional-manifest-uri hf://dataset/policyengine/populace-us@<local-area-release>/releases/<local-area-release>/release_manifest.json \
-  --model-version <policyengine-us-version>
-```
-
-US state and congressional-district regions scope one certified ACS-local
-Microcosm dataset with row filters. Pass its non-default local-area release
-manifest through `--regional-manifest-uri`; certification adds the pinned H5
-artifact to `data_releases.us.datasets` and writes both regional path templates
-under `data_releases.us.region_datasets`. If a legacy release publishes derived
+US state and congressional-district regions, and UK constituency and
+local-authority regions, scope one certified local-area Microcosm dataset with
+row filters. Certification adds its pinned H5 artifact to
+`data_releases.<country>.datasets` and writes the regional path templates
+under `data_releases.<country>.region_datasets`. If a legacy release publishes derived
 `states/*.h5` or `districts/*.h5` slices, certification still omits them.
 
 `policyengine bundle install` continues to materialize only each country's
@@ -240,6 +240,6 @@ bumps the package and bundle versions together after merge.
 CI checks derived bundle metadata, installs the package scaffold from the
 bundle manifest, runs `pip check`, and verifies the packaged bundle metadata
 with lightweight URI checks. Dataset downloads are handled by
-`policyengine bundle install`, so certified UK data can be pinned by manifest
-version and downloaded from Hugging Face even when the matching
-`policyengine-uk-data` package is not published to PyPI.
+`policyengine bundle install`, so certified data is pinned by its build folder
+and commit and downloaded from Hugging Face; no data package is installed from
+PyPI.
