@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -84,7 +85,11 @@ def releases_record(release, build, *, withdrawn=False, current=None):
     }
 
 
-def folder_manifest(release, build, *, model="2.200.0", core="3.36.1"):
+#: The bundle's policyengine-core pin, which the fake builds were made with.
+BUNDLE_CORE = BUNDLE["packages"]["policyengine-core"]["version"]
+
+
+def folder_manifest(release, build, *, model="2.200.0", core=BUNDLE_CORE):
     return {
         "schema_version": 1,
         "data_package": {"name": "microcosm-data", "version": "0.1.0"},
@@ -109,11 +114,19 @@ class FakeHubSession:
         self.sizes = {}
 
     def add_build(
-        self, release, build, commit, *, model="2.200.0", size=1000, manifest=None
+        self,
+        release,
+        build,
+        commit,
+        *,
+        model="2.200.0",
+        core=BUNDLE_CORE,
+        size=1000,
+        manifest=None,
     ):
         path = f"releases/{release}/{build}/release_manifest.json"
         self.files[(path, commit)] = manifest or folder_manifest(
-            release, build, model=model
+            release, build, model=model, core=core
         )
         self.last_commits[path] = commit
         self.sizes[(f"releases/{release}/{build}", commit)] = size
@@ -621,7 +634,9 @@ class FakeShell:
 
     def __call__(self, argv, *, step, env=None, check=True, credentials=True):
         self.argvs.append(list(argv))
-        if argv[0] == "git":
+        if argv[:2] == ["git", "push"]:
+            pass
+        elif argv[0] == "git":
             subprocess.run(argv, cwd=self.cwd, check=True)
         elif "certify-data" in argv:
             bundle_path = self.cwd / "src/policyengine/data/bundle/manifest.json"
@@ -632,6 +647,19 @@ class FakeShell:
             record["certification"]["compatibility_basis"] = (
                 "compatibility_checked_exact_pair"
             )
+            # Like certify-data: a named core, or a record's, binds the
+            # certificate to that core.
+            if "--core-version" in argv:
+                bound = argv[argv.index("--core-version") + 1]
+            elif {"--compatibility-record", "--regional-compatibility-record"} & set(
+                argv
+            ):
+                bound = BUNDLE_CORE
+            else:
+                bound = None
+            if bound is not None:
+                record["certification"]["core_binding"] = "certified"
+                record["certification"]["certified_for_core_version"] = bound
             bundle_path.write_text(json.dumps(bundle))
             (self.cwd / "changelog.d").mkdir(exist_ok=True)
             (self.cwd / f"changelog.d/certify-{country}-nat-b1.changed.md").write_text(
@@ -901,3 +929,285 @@ def test_in_place_run_refuses_a_checkout_with_changed_files(certify_build, tmp_p
 
     with pytest.raises(certify_build.CertifyError, match="no changes to tracked files"):
         certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+
+# --- Cores, constants and failures -------------------------------------------
+
+
+def test_us_certification_rewrites_the_us_region_and_model_pins(
+    certify_build, tmp_path
+):
+    old = record_for("nat-old", COMMIT_A, "2.2.2", "2.2.1")
+    new = record_for("nat-new", COMMIT_C, "2.3.0", "2.3.0")
+    old_local = certify_build.BuildPin("loc", "loc-old", COMMIT_B)
+    new_local = certify_build.BuildPin("loc", "loc-new", "d" * 40)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_us_regions.py").write_text(
+        f'LOCAL = ("releases/loc/" "loc-old/" "x.h5@{COMMIT_B}")\n'
+        f'NATIONAL = ("releases/nat/" "nat-old/x.h5" "@{COMMIT_A}")\n'
+    )
+    (tmp_path / "tests/test_spm_bundle_tooling.py").write_text(
+        'assert version == "2.2.2"\n'
+    )
+
+    changed = certify_build.rewrite_constants(
+        tmp_path, certify_build.constant_replacements(old, new, old_local, new_local)
+    )
+
+    assert changed == ["tests/test_spm_bundle_tooling.py", "tests/test_us_regions.py"]
+    assert (tmp_path / "tests/test_us_regions.py").read_text() == (
+        f'LOCAL = ("releases/loc/" "loc-new/" "x.h5@{"d" * 40}")\n'
+        f'NATIONAL = ("releases/nat/" "nat-new/x.h5" "@{COMMIT_C}")\n'
+    )
+    assert (tmp_path / "tests/test_spm_bundle_tooling.py").read_text() == (
+        'assert version == "2.3.0"\n'
+    )
+    for relative in changed:
+        assert certify_build.certification_path(relative, "us", "nat-new")
+
+
+def test_kept_local_area_build_on_the_old_national_commit_is_left_to_a_person(
+    certify_build,
+):
+    old = record_for("nat-old", COMMIT_A, "2.199.0", "2.199.0")
+    new = record_for("nat-new", COMMIT_C, "2.200.0", "2.200.0")
+    kept = certify_build.BuildPin("loc", "loc-b1", COMMIT_A)
+
+    assert certify_build.shared_local_area_commit(old, new, kept, kept) == COMMIT_A
+
+
+def test_values_shared_with_the_other_country_are_left_to_a_person(certify_build):
+    split = getattr(certify_build, "split_shared_values", None)
+    shared_values = getattr(certify_build, "other_country_values", None)
+    assert split is not None and shared_values is not None, (
+        "no way to hold back values another country also certifies"
+    )
+    uk_values = shared_values(BUNDLE, "us")
+
+    kept, held = split([("0.1.0", "0.2.0"), ("nat-old", "nat-new")], uk_values)
+
+    assert BUNDLE["data_releases"]["uk"]["data_package"]["version"] in uk_values
+    assert BUNDLE["data_releases"]["uk"]["model_package"]["version"] in uk_values
+    assert kept == [("nat-old", "nat-new")]
+    assert held == [("0.1.0", "0.2.0")]
+    body = certify_build.pr_body(body_context("us", held_constants=held))
+    assert "- [ ] **Constants another country shares.**" in body
+    assert "`0.1.0` (now `0.2.0`)" in body
+
+
+def test_certificate_bound_to_the_checked_core_is_reported_as_certified(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
+    args = certify_build.parse(
+        ["--country", "us", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--model-version", "2.201.0", "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    body = (tmp_path / "out" / "py.pr-body.md").read_text()
+    assert f"policyengine-core {BUNDLE_CORE} (`core_binding: certified`)" in body
+
+
+def test_build_without_a_record_outside_the_bound_core_is_refused_first(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "us")
+    session.add_build(RELEASES["us"][0], "nat-b1", COMMIT_A, core="3.32.5")
+    args = certify_build.parse(
+        ["--country", "us", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--in-place", "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+    FakeShell.runs = []
+
+    with pytest.raises(Exception) as raised:
+        certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    assert raised.type is certify_build.CertifyError
+    assert "--core-version 3.32.5" in str(raised.value)
+    assert FakeShell.runs == []
+
+
+def test_existing_local_branch_is_refused_before_the_worktree(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    branch = "certify/uk/nat-b1/policyengine-uk-2.200.0"
+    subprocess.run(["git", "branch", branch], cwd=checkout, check=True)
+    hub, _ = hub_for(certify_build, "uk")
+    worktree = tmp_path / "second-try"
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--drop-regional-release",
+         "--base-ref", "HEAD", "--worktree", str(worktree), "--skip-writer-check",
+         "testing"]
+    )  # fmt: skip
+
+    with pytest.raises(Exception) as raised:
+        certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    assert raised.type is certify_build.CertifyError
+    assert f"git branch -D {branch}" in str(raised.value)
+    assert not worktree.exists()
+
+
+def test_failed_step_names_the_commands_that_clean_up(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "uk")
+    worktree = tmp_path / "certify-worktree"
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--drop-regional-release",
+         "--base-ref", "HEAD", "--worktree", str(worktree), "--skip-writer-check",
+         "testing"]
+    )  # fmt: skip
+
+    class StepFails(FakeShell):
+        """Fails at certify-data, as a real step can."""
+
+        def __call__(self, argv, **kwargs):
+            if "certify-data" in argv:
+                raise certify_build.CertifyError("certify-data exited 1")
+            return super().__call__(argv, **kwargs)
+
+    with pytest.raises(certify_build.CertifyError) as raised:
+        certify_build.certify(args, hub=hub, shell_factory=StepFails, repo=checkout)
+
+    message = str(raised.value)
+    assert message.startswith("certify-data exited 1")
+    assert f"git worktree remove --force {worktree}" in message
+    assert "git branch -D certify/uk/nat-b1/policyengine-uk-2.200.0" in message
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.CalledProcessError(128, ["git", "fetch"]),
+        subprocess.TimeoutExpired(["gh", "pr", "list"], 60),
+        FileNotFoundError(2, "No such file or directory", "uv"),
+    ],
+    ids=["exit", "timeout", "missing-program"],
+)
+def test_command_failures_are_refusals(certify_build, monkeypatch, capsys, failure):
+    def fails(args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(certify_build, "certify", fails)
+    args = certify_build.parse(BASE_ARGUMENTS + ["--drop-regional-release"])
+
+    try:
+        code = certify_build.run_command(args)
+    except Exception as error:  # the failure escaped
+        code = error
+
+    assert code == 2
+    assert capsys.readouterr().err.startswith("REFUSED: ")
+
+
+class NotJsonAnswer:
+    status_code = 200
+    content = b"<html>busy</html>"
+    links: dict = {}
+
+    def json(self):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+
+class NotJsonSession:
+    def get(self, url, headers=None, timeout=None):
+        return NotJsonAnswer()
+
+    def post(self, url, headers=None, timeout=None, data=None):
+        return NotJsonAnswer()
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda hub: hub.commit_on_main(REPOS["us"], COMMIT_A),
+        lambda hub: hub.folder_bytes(REPOS["us"], "releases/r/b", COMMIT_A),
+        lambda hub: hub.last_commit(REPOS["us"], "releases/r/b/release_manifest.json"),
+    ],
+    ids=["history", "folder", "publishing-commit"],
+)
+def test_hub_answer_that_is_not_json_is_refused(certify_build, read):
+    hub = certify_build.Hub(token=None, session=NotJsonSession())
+
+    with pytest.raises(Exception) as raised:
+        read(hub)
+
+    assert raised.type is certify_build.CertifyError
+    assert "not JSON" in str(raised.value)
+
+
+def test_relative_paths_are_read_from_where_the_command_runs(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+
+    args = certify_build.parse(
+        BASE_ARGUMENTS
+        + ["--drop-regional-release", "--worktree", "wt", "--output-dir", "out"]
+    )
+
+    assert args.worktree == (tmp_path / "wt").resolve()
+    assert args.output_dir == (tmp_path / "out").resolve()
+
+
+def test_pull_request_opens_against_the_named_base(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "uk")
+    try:
+        args = certify_build.parse(
+            ["--country", "uk", "--national-build", "nat-b1",
+             "--drop-regional-release", "--base-ref", "HEAD", "--worktree",
+             str(tmp_path / "certify-worktree"), "--skip-writer-check", "testing",
+             "--push", "--open-pr", "--pr-base", "claude/earlier-change"]
+        )  # fmt: skip
+    except SystemExit:
+        args = None
+    assert args is not None, "certify-build has no --pr-base"
+
+    certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    opened = next(argv for argv in FakeShell.runs if argv[:3] == ["gh", "pr", "create"])
+    assert opened[opened.index("--base") + 1] == "claude/earlier-change"
+
+
+def test_importing_the_script_skips_the_country_models_only_while_importing():
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key != "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+    }
+    probe = (
+        "import importlib.util, os, sys\n"
+        f"spec = importlib.util.spec_from_file_location('probe', {str(SCRIPT)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['probe'] = module\n"
+        "spec.loader.exec_module(module)\n"
+        "import policyengine\n"
+        "print(policyengine._SKIP_COUNTRY_IMPORTS,"
+        " 'POLICYENGINE_SKIP_COUNTRY_IMPORTS' in os.environ)\n"
+    )
+
+    answer = subprocess.run(
+        [sys.executable, "-c", probe],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+
+    assert answer == ["True", "False"]
