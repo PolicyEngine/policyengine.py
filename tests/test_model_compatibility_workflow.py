@@ -243,6 +243,55 @@ def test_plan_skips_a_version_whose_branch_was_pushed_without_a_pull_request():
     assert by_country["uk"]["action"] == "check"
 
 
+def test_plan_still_checks_one_country_when_the_other_cannot_be_planned():
+    """PyPI, gh or a manifest entry failing for one country leaves the other's
+    check in the matrix; the failed country is listed with its error."""
+
+    script = load_script()
+
+    def newest_version(package):
+        if package == "policyengine-uk":
+            raise OSError("HTTP Error 503: Service Unavailable")
+        return "2.150.0"
+
+    entries = script.plan_countries(
+        make_bundle(),
+        countries=["us", "uk"],
+        model_version=None,
+        newest_version=newest_version,
+        pull_request_exists=no_pull_requests,
+    )
+
+    by_country = {entry["country"]: entry for entry in entries}
+    assert by_country["us"]["action"] == "check"
+    assert by_country["uk"]["action"] == "error"
+    assert "HTTP Error 503" in by_country["uk"]["reason"]
+
+
+def test_plan_lists_a_country_whose_github_lookup_failed():
+    script = load_script()
+
+    def pull_request_exists(branch):
+        if branch.startswith("certify/us/"):
+            raise subprocess.CalledProcessError(1, ["gh", "api"])
+        return False
+
+    entries = script.plan_countries(
+        make_bundle(),
+        countries=["us", "uk"],
+        model_version=None,
+        newest_version=newest_versions(
+            **{"policyengine-us": "2.150.0", "policyengine-uk": "2.180.0"}
+        ),
+        pull_request_exists=pull_request_exists,
+    )
+
+    by_country = {entry["country"]: entry for entry in entries}
+    assert by_country["us"]["action"] == "error"
+    assert "CalledProcessError" in by_country["us"]["reason"]
+    assert by_country["uk"]["action"] == "check"
+
+
 def test_plan_checks_a_named_version_for_one_country_without_asking_pypi():
     script = load_script()
 
@@ -359,6 +408,7 @@ def test_plan_command_writes_the_matrix_of_countries_to_check(tmp_path, monkeypa
     assert [entry["country"] for entry in matrix] == ["us"]
     assert matrix[0]["model_version"] == "2.150.0"
     assert outputs["any"] == "true"
+    assert outputs.get("unplanned") == ""
 
 
 def test_plan_command_reports_nothing_to_check(tmp_path, monkeypatch):
@@ -425,6 +475,48 @@ def test_plan_command_skips_a_branch_already_on_github(tmp_path, monkeypatch):
     )
     assert json.loads(outputs["matrix"]) == []
     assert outputs["any"] == "false"
+
+
+def test_plan_command_names_the_countries_it_could_not_plan(
+    tmp_path, monkeypatch, capsys
+):
+    script = load_script()
+    bundle_path = tmp_path / "manifest.json"
+    bundle_path.write_text(json.dumps(make_bundle()))
+    github_output = tmp_path / "github_output"
+
+    def newest_pypi_version(package):
+        if package == "policyengine-uk":
+            raise OSError("HTTP Error 503: Service Unavailable")
+        return "2.150.0"
+
+    monkeypatch.setattr(script, "BUNDLE_PATH", bundle_path)
+    monkeypatch.setattr(script, "newest_pypi_version", newest_pypi_version)
+    monkeypatch.setattr(script, "pull_request_exists", lambda repository, branch: False)
+    monkeypatch.setattr(script, "remote_branch_exists", lambda branch: False)
+
+    exit_code = script.main(
+        [
+            "plan",
+            "--country",
+            "both",
+            "--repository",
+            "PolicyEngine/policyengine.py",
+            "--github-output",
+            str(github_output),
+        ]
+    )
+
+    # The outputs are written, so the US check runs; a later step fails the
+    # plan job for the UK.
+    assert exit_code == 0
+    outputs = dict(
+        line.split("=", 1) for line in github_output.read_text().splitlines()
+    )
+    assert [entry["country"] for entry in json.loads(outputs["matrix"])] == ["us"]
+    assert outputs["any"] == "true"
+    assert outputs["unplanned"] == "uk"
+    assert "HTTP Error 503" in capsys.readouterr().out
 
 
 class FakeRun:
@@ -829,6 +921,16 @@ def test_the_workflow_token_only_reads_by_default():
     assert document["concurrency"]["cancel-in-progress"] is False
 
 
+def test_waiting_runs_queue_instead_of_replacing_each_other():
+    """By default a newly queued run cancels the one already waiting, so a
+    second manual run would drop the first, or a scheduled run."""
+
+    concurrency = workflow()["concurrency"]
+
+    assert concurrency.get("queue") == "max"
+    assert concurrency["cancel-in-progress"] is False
+
+
 def test_the_plan_job_passes_the_inputs_to_the_plan_command():
     plan = workflow()["jobs"]["plan"]
 
@@ -839,15 +941,31 @@ def test_the_plan_job_passes_the_inputs_to_the_plan_command():
     assert step["env"]["MODEL_VERSION"] == "${{ inputs.model_version }}"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert '--country "$COUNTRY"' in step["run"]
+    assert '--model-version "$MODEL_VERSION"' in step["run"]
     assert '--github-output "$GITHUB_OUTPUT"' in step["run"]
     assert set(plan["outputs"]) == {"matrix", "any"}
+
+
+def test_the_plan_job_fails_after_its_outputs_when_a_country_was_not_planned():
+    plan = workflow()["jobs"]["plan"]
+    steps = steps_of(plan)
+    step = step_running(plan, "scripts/compatibility_workflow.py plan")
+    fail = step_named(plan, "Fail when a country could not be planned")
+
+    assert step["id"] == "plan"
+    assert steps.index(step) < steps.index(fail)
+    assert fail["if"] == "steps.plan.outputs.unplanned != ''"
+    assert fail["env"]["UNPLANNED"] == "${{ steps.plan.outputs.unplanned }}"
+    assert "exit 1" in fail["run"]
 
 
 def test_the_check_job_runs_once_per_planned_country():
     check = workflow()["jobs"]["check"]
 
     assert check["needs"] == "plan"
-    assert check["if"] == "needs.plan.outputs.any == 'true'"
+    # Runs for the countries planned even when the plan job failed for
+    # another country.
+    assert check["if"] == "${{ !cancelled() && needs.plan.outputs.any == 'true' }}"
     assert check["strategy"]["fail-fast"] is False
     assert check["strategy"]["matrix"] == {
         "include": "${{ fromJSON(needs.plan.outputs.matrix) }}"
