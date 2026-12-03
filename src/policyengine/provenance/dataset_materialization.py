@@ -188,16 +188,17 @@ def materialize_dataset(
     )
     if source_uri.startswith("hf://"):
         key = manifest.bundled_dataset_key_for_uri(source_uri)
-        reference = manifest.datasets.get(key) if key is not None else None
+        bundle = (
+            _resolve_bundle_dataset(
+                country_id, key, data_dir=data_dir, manifest=manifest
+            )
+            if key is not None
+            else None
+        )
         return _download_hugging_face_dataset(
             source_uri,
             data_dir=data_dir,
-            expected_sha256=reference.sha256 if reference is not None else None,
-            pinned_repo_type=(
-                reference.repo_type or manifest.data_package.repo_type
-                if reference is not None
-                else None
-            ),
+            bundle=bundle,
         )
     if "://" in source_uri:
         raise DatasetMaterializationError(
@@ -232,8 +233,7 @@ def _download_hugging_face_dataset(
     dataset_uri: str,
     *,
     data_dir: Path,
-    expected_sha256: Optional[str] = None,
-    pinned_repo_type: Optional[Literal["model", "dataset"]] = None,
+    bundle: Optional[_BundleDatasetSpec] = None,
 ) -> DatasetSource:
     path_with_repo, revision = (
         dataset_uri[5:].rsplit("@", maxsplit=1)
@@ -252,9 +252,7 @@ def _download_hugging_face_dataset(
     destination = data_dir / Path(repository_path).name
     destination.parent.mkdir(parents=True, exist_ok=True)
 
-    repo_types = (
-        (pinned_repo_type,) if pinned_repo_type is not None else ("model", "dataset")
-    )
+    repo_types = (bundle.repo_type,) if bundle is not None else ("model", "dataset")
     for repo_type in repo_types:
         file_descriptor, temp_name = tempfile.mkstemp(
             prefix=".policyengine-download-",
@@ -284,7 +282,7 @@ def _download_hugging_face_dataset(
                         "access to the repository."
                     )
                 if response.status_code == 404:
-                    if pinned_repo_type is None and repo_type == "model":
+                    if bundle is None and repo_type == "model":
                         continue
                     raise DatasetMaterializationError(
                         f"Could not find explicit dataset {dataset_uri!r}."
@@ -294,15 +292,26 @@ def _download_hugging_face_dataset(
                     for chunk in response.iter_content(chunk_size=1024 * 1024):
                         if chunk:
                             output.write(chunk)
-            if (
-                expected_sha256 is not None
-                and sha256_file(temporary_path) != expected_sha256
-            ):
-                raise DatasetMaterializationError(
-                    f"Dataset {dataset_uri!r} does not match its bundle SHA-256."
+            materialized = None
+            if bundle is not None:
+                if sha256_file(temporary_path) != bundle.sha256:
+                    raise DatasetMaterializationError(
+                        f"Dataset {dataset_uri!r} does not match its bundle SHA-256."
+                    )
+                materialized = MaterializedDataset(
+                    data_package_name=bundle.data_package_name,
+                    repo_type=bundle.repo_type,
+                    revision=bundle.revision,
+                    source_uri=dataset_uri,
+                    sha256=bundle.sha256,
+                    path=destination,
                 )
             os.replace(temporary_path, destination)
-            return DatasetSource(source_uri=dataset_uri, path=str(destination))
+            return DatasetSource(
+                source_uri=dataset_uri,
+                path=str(destination),
+                bundle_dataset=materialized,
+            )
         finally:
             temporary_path.unlink(missing_ok=True)
 

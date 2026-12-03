@@ -255,7 +255,10 @@ def test_explicit_bundle_uri_checks_pin_before_updating_raw_cache(
     if valid_download:
         source = materialize_dataset("uk", uri, allow_unmanaged=True, data_dir=tmp_path)
         assert source.path == str(destination)
-        assert source.bundle_dataset is None
+        assert source.bundle_dataset is not None
+        assert source.bundle_dataset.sha256 == reference.sha256
+        assert source.bundle_dataset.path == destination
+        assert source.bundle_dataset.source_uri == uri
     else:
         with pytest.raises(DatasetMaterializationError, match="bundle SHA-256"):
             materialize_dataset("uk", uri, allow_unmanaged=True, data_dir=tmp_path)

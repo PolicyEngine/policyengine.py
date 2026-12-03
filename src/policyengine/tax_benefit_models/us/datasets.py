@@ -415,6 +415,7 @@ def create_datasets(
 
     Write each ``{dataset_stem}_year_{year}.h5`` file under the data folder.
     A stem with multiple distinct bundle pins uses separate subdirectories.
+    Unpinned sources also use a subdirectory when the stem has a bundle pin.
     Stamp each file last with the register of renamed stored inputs and the
     year-file format revision, and record the source SHA-256 for managed flat
     files (see ``legacy_inputs.YEAR_FILE_STAMP_H5_DATASET``).
@@ -441,7 +442,9 @@ def create_datasets(
     )
     result = {}
     for dataset, location in zip(dataset_requests, locations, strict=True):
-        dataset_stem, year_folder, digest, source_uri = location
+        dataset_stem = location.stem
+        digest = location.source_sha256
+        source_uri = location.source_uri
         if "://" not in source_uri and not Path(source_uri).is_file():
             raise FileNotFoundError(f"US dataset file not found: {source_uri}")
         source = materialize_dataset(
@@ -463,7 +466,7 @@ def create_datasets(
                     "its bundle SHA-256."
                 )
         sim = Microsimulation(dataset=source.path, spm=resolve_spm_selection())
-        flat_source_sha256 = digest if year_folder == data_folder else None
+        flat_source_sha256 = digest if location.folder == data_folder else None
         stamp = year_file_stamp(source_sha256=flat_source_sha256)
         # Map stored inputs the engine has since renamed before extracting,
         # so each year's file stores the live input rather than dropping it.
@@ -706,9 +709,18 @@ class _YearFileLocation(NamedTuple):
     folder: str
     source_sha256: Optional[str]
     source_uri: str
+    legacy_flat_folder: Optional[str] = None
 
     def filepath(self, year: int) -> str:
         return f"{self.folder}/{self.stem}_year_{year}.h5"
+
+    def cached_filepath(self, year: int) -> str:
+        filepath = self.filepath(year)
+        if self.legacy_flat_folder is not None and not Path(filepath).exists():
+            legacy_path = f"{self.legacy_flat_folder}/{Path(filepath).name}"
+            if Path(legacy_path).exists():
+                return legacy_path
+        return filepath
 
 
 def _cache_file_address(path: Path) -> Path:
@@ -764,8 +776,8 @@ def _resolve_year_file_locations(
             )
         )
         if explicit_local:
-            # A derived cache can outlive its raw file, and an earlier request
-            # may write this input. Check the raw file only when it is used.
+            # Recognize local paths even when a derived cache has outlived
+            # its raw file or an earlier request will write the input.
             uri = str(local_path)
         elif allow_unmanaged is None:
             uri = resolve_dataset_reference("us", selector)
@@ -781,19 +793,33 @@ def _resolve_year_file_locations(
             stem = dataset_logical_name(uri)
             identity = digest or uri
         else:
-            stem = Path(uri).stem
-            identity = str(_local_identity(Path(uri), local_replacements))
+            source_path = Path(uri)
+            stem = source_path.stem
+            local_identity = _local_identity(source_path, local_replacements)
+            if (
+                explicit_local
+                and allow_unmanaged
+                and local_identity not in planned_files
+                and not source_path.is_file()
+            ):
+                raise ValueError(f"US dataset file not found: {source_path}")
+            identity = str(local_identity)
         if selected.setdefault(stem, identity) != identity:
             raise ValueError(
                 f"Distinct US datasets share the year-file result stem {stem!r}. "
                 "Request them separately."
             )
         folder = data_folder
-        if len(bundled_digests.get(stem, ())) > 1:
-            # Use a directory per source once the stem becomes ambiguous.
+        pin_count = len(bundled_digests.get(stem, ()))
+        legacy_flat_folder = None
+        if pin_count > 1 or (pin_count == 1 and digest is None):
+            # Protect the flat managed cache from same-stem unpinned writes.
             directory = hashlib.sha256(identity.encode()).hexdigest()
             folder = f"{data_folder}/.policyengine-us-year-files/{directory}"
-        location = _YearFileLocation(stem, folder, digest, uri)
+            if pin_count == 1:
+                # The readers still validate a legacy flat file as unbound.
+                legacy_flat_folder = data_folder
+        location = _YearFileLocation(stem, folder, digest, uri, legacy_flat_folder)
         locations.append(location)
         if allow_unmanaged and uri.startswith("hf://"):
             reference = manifest.datasets.get(manifest.bundled_dataset_key(selector))
@@ -852,7 +878,8 @@ def load_datasets(
     policyengine.py 6.1.1 and earlier cut from the certified default lost the
     WIC take-up draw. The error says why, and names the renames the file may
     lack when its register is the reason. A managed flat year file must also
-    record the source SHA-256 pinned by the bundle.
+    record the source SHA-256 pinned by the bundle. An unpinned request
+    refuses a hash-stamped file, including at the legacy flat path.
 
     Args:
         datasets: List of HuggingFace dataset paths (used to derive file names)
@@ -868,7 +895,7 @@ def load_datasets(
     for location in locations:
         dataset_stem = location.stem
         for year in years:
-            filepath = location.filepath(year)
+            filepath = location.cached_filepath(year)
             try:
                 Path(filepath).stat()
             except FileNotFoundError as error:
@@ -1531,6 +1558,8 @@ def ensure_datasets(
     inputs, year-file format revision and any required legacy SPM declarations.
     Managed flat year files must also record the bundle's source SHA-256.
     An exact URI for a pinned bundle artifact can rebuild through its key.
+    With opt-in, rebuilding an unpinned source with a managed stem writes to
+    a source-specific directory.
     Inspect file metadata to make this decision. If any year file is missing
     or out of date, recreate all requested year files from their sources and
     log a reason for each out-of-date file.
@@ -1555,7 +1584,7 @@ def ensure_datasets(
     )
     for location in locations:
         for year in years:
-            filepath = Path(location.filepath(year))
+            filepath = Path(location.cached_filepath(year))
             if not filepath.exists():
                 all_current = False
                 continue

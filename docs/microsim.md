@@ -158,6 +158,15 @@ records both spellings, each exact key selects its own artifact.
 by artifact filename stem and year. Request distinct artifacts with the same
 stem separately so their result keys stay unique.
 
+For local paths, the result key and year filename use the full filename stem,
+including any `@`. For example, `sample@local.h5` gives `sample@local_2024`
+and `sample@local_year_2024.h5`. Use the full key in lookups and rebuild older
+year files written under the shortened stem. `create_datasets` raises
+`ValueError` for a missing explicit local file before doing any writes, except
+when an earlier request can create the file or its symlink target. A current
+year file can still be loaded by its absolute source path or source symlink
+after the source file has been removed.
+
 Load the default dataset's current year files with `load_datasets`. For a
 bundled US dataset, PolicyEngine.py writes year files straight into the data
 folder unless the bundle records more than one distinct source SHA-256 for
@@ -169,6 +178,18 @@ an exact URI identifying the pinned artifact.
 ```python
 pe.us.load_datasets()  # or pe.uk.load_datasets()
 ```
+
+An unpinned request, such as a local path to a cached source or a Hugging Face
+URI at a different revision, cannot reuse a hash-stamped flat year file.
+When the bundle has a pin for the same filename stem, PolicyEngine.py writes
+new unpinned year files under `.policyengine-us-year-files/`, using a
+subdirectory keyed by the resolved local path or the URI. A bare Hugging Face
+URI and its `@main` spelling use different subdirectories.
+If that stem has one pinned SHA-256 and the new file is absent, `load_datasets`
+and `ensure_datasets` can still reuse a current flat year file with no source
+hash. Use `ensure_datasets(..., allow_unmanaged=True)` to build a missing or
+stale unpinned year file from its source. That build leaves the bundled year
+files available for bundle-key requests.
 
 ### US local-area dataset
 
@@ -454,7 +475,11 @@ Settings that conflict are recorded as an error for that year, and raise when
 the response is calculated.
 
 For managed simulations, `sim.policyengine_bundle` records the actual source
-package, repository type, revision, verified SHA-256, and local path.
+package, repository type, revision, verified SHA-256, and local path. It also
+records this provenance when the explicit Hugging Face URI exactly matches a
+bundle pin. US `managed_microsimulation` applies any legacy SPM declarations
+registered for that pin, including those for the ACS-local release. Managed
+scoping is unavailable for sources that require legacy SPM declarations.
 
 ## Renamed inputs in stored data
 
@@ -529,6 +554,9 @@ A year file is out of date when:
   define, and a run skips any column the engine does not define;
 - it is a managed flat year file whose stored source SHA-256 is missing or
   differs from the bundle's pin;
+- it records a source SHA-256 for a request whose cache path requires a stamp
+  without a source hash, including an unpinned request looking for an older
+  flat year file;
 - it has another format revision, or its stamp or record cannot be read.
 
 So any change to `LEGACY_INPUT_RENAMES` makes every year file out of date,
