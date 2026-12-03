@@ -420,13 +420,20 @@ class TestProbeCommand:
             "--default-index",
         ]
         assert command[6] == "https://pypi.org/simple"
+        # The checkout is installed editable, so the run imports its current
+        # source rather than a wheel uv built from it earlier and cached.
+        editable = [
+            command[index + 1]
+            for index, argument in enumerate(command)
+            if argument == "--with-editable"
+        ]
+        assert editable == [str(tmp_path / "checkout")]
         requirements = [
             command[index + 1]
             for index, argument in enumerate(command)
             if argument == "--with"
         ]
         assert requirements == [
-            str(tmp_path / "checkout"),
             str(tmp_path / "policyengine_uk-2.180.0-py3-none-any.whl"),
             f"policyengine-core=={CORE_VERSION}",
             "spm-calculator==1.1.0",
@@ -617,6 +624,43 @@ class TestCheckBuildCompatibility:
         }
 
         with pytest.raises(CompatibilityCheckError, match="sample"):
+            _check(tmp_path, monkeypatch, uv=FakeUv(probe_result=result))
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            ("no_policyengine_version", "policyengine_version"),
+            ("entry_not_a_mapping", UK_DATASET),
+            ("no_sample_digest", "sample_household_ids_sha256"),
+        ],
+    )
+    def test__given_malformed_probe_result__then_refuses_with_a_reason(
+        self, tmp_path, monkeypatch, change, reason
+    ):
+        result = {
+            "model_version": TARGET_MODEL_VERSION,
+            "core_version": CORE_VERSION,
+            "policyengine_version": "6.20.5",
+            "variables": [*TARGET_VARIABLES, DROPPED_COLUMN],
+            "inputs": TARGET_INPUTS,
+            "input_aliases": {},
+            "artifacts": {
+                UK_DATASET: {
+                    "households": 3,
+                    "sample_households": 3,
+                    "sample_household_ids_sha256": household_ids_sha256([1, 2, 3]),
+                    "totals": dict(UK_TOTALS),
+                }
+            },
+        }
+        if change == "no_policyengine_version":
+            del result["policyengine_version"]
+        elif change == "entry_not_a_mapping":
+            result["artifacts"][UK_DATASET] = "not a mapping"
+        else:
+            del result["artifacts"][UK_DATASET]["sample_household_ids_sha256"]
+
+        with pytest.raises(CompatibilityCheckError, match=reason):
             _check(tmp_path, monkeypatch, uv=FakeUv(probe_result=result))
 
     def test__given_core_version__then_runs_that_core(self, tmp_path, monkeypatch):

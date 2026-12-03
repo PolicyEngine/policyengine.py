@@ -689,6 +689,26 @@ class TestRuntimeAcceptance:
                 regional_sha256=DENSE_MANIFEST_SHA256,
             )
 
+    @pytest.mark.parametrize("online", [True, False])
+    def test__given_regional_record_under_another_installed_core__then_refuses(
+        self, online
+    ):
+        """The national build's own basis makes no claim about the core, but
+        the regional release's record holds only for the core it ran."""
+
+        with pytest.raises(ValueError, match="regional"):
+            self._load(
+                _certificate(
+                    compatibility_basis="built_with_model_package",
+                    built_with_model_version=TARGET_MODEL,
+                ),
+                remote=self._remote(built_with=TARGET_MODEL) if online else None,
+                records=[_dense_record()],
+                core=OTHER_CORE,
+                regional_basis=BASIS_COMPATIBILITY_CHECKED,
+                regional_sha256=DENSE_MANIFEST_SHA256,
+            )
+
     def test__exact_pair_names_its_core(self):
         assert BASIS_COMPATIBILITY_CHECKED in CLAIM_BASED_COMPATIBILITY
         assert f"{BASIS_COMPATIBILITY_CHECKED}_local_manifest" in (
