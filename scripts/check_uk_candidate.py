@@ -21,7 +21,7 @@ Each attempt lives in one ledger directory, ``<ledger>/uk/<pair_id>/attempts/
     python scripts/check_uk_candidate.py accept --ledger ledger/ --pair-id ... \\
         --receipt-sha256 ... --explanation "..." [--reviewer login]
 
-Steps that the workflow branches on also write ``key=value`` lines to
+Steps that the workflow branched on also write ``key=value`` lines to
 ``$GITHUB_OUTPUT`` when it is set.
 """
 

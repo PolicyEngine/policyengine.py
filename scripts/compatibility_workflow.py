@@ -8,7 +8,8 @@ Fridays, and by hand for a named model version. It uses three commands:
     For each country, choose the model version to check: the newest
     ``policyengine-us`` or ``policyengine-uk`` release on PyPI, or the
     version named by hand. Leave out a country whose version the bundle
-    already pins, or whose version already has a certification pull request.
+    already pins, or whose version already has a certification pull request
+    or a pushed branch without one.
     Write the remaining countries as the check job's matrix, each with the
     national and local-area Microcosm builds the bundle pins and the branch
     ``certify/<country>/<national build>/<model package>-<version>``, the
@@ -16,16 +17,16 @@ Fridays, and by hand for a named model version. It uses three commands:
 
 ``record``
     Write one run's result for one country: the file the workflow uploads as
-    the ``compatibility-<country>`` artifact, which says which model version
-    passed against which builds.
+    the ``compatibility-<country>`` artifact, which says whether the model
+    version passed, failed or was cancelled against which builds.
 
 ``report``
     Keep one open issue per country while its check fails: open it on the
     first failure, comment on it at each later failure, and close it when a
-    run passes.
+    run passes. A cancelled run changes nothing.
 
-It reads only the bundle manifest, PyPI and GitHub (through ``gh``), so it
-runs without installing .py.
+It reads only the bundle manifest, PyPI and GitHub (through ``gh`` and
+``git ls-remote``), so it runs without installing .py.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ COUNTRY_LABELS = {"us": "US", "uk": "UK"}
 BRANCH_PREFIX = "certify"
 ISSUE_TITLE = "Model compatibility check failed: {label}"
 RECORD_SCHEMA_VERSION = 1
+OUTCOMES = ("passed", "failed", "cancelled")
 PYPI_TIMEOUT_SECONDS = 60
 
 _VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
@@ -100,12 +102,18 @@ def plan_countries(
     model_version: Optional[str],
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
+    branch_exists: Optional[Callable[[str], bool]] = None,
 ) -> list[dict[str, Any]]:
     """One entry per country: what to check, or why the country is left out.
 
     ``model_version`` names the version to check by hand; it needs exactly one
     country, because the US and UK models are versioned separately. Without
     it, each country checks ``newest_version(<model package>)``.
+
+    A version is left out when its branch already has a pull request, or when
+    ``branch_exists`` says the branch was pushed without one (a run whose
+    pull request step failed after the push): the push would fail, so the
+    version waits until someone opens that pull request or deletes the branch.
     """
 
     unknown = [country for country in countries if country not in COUNTRIES]
@@ -147,6 +155,8 @@ def plan_countries(
             action, reason = "skip", "already_pinned"
         elif pull_request_exists(branch):
             action, reason = "skip", "pull_request_exists"
+        elif branch_exists is not None and branch_exists(branch):
+            action, reason = "skip", "branch_exists"
         else:
             action, reason = "check", None
 
@@ -205,20 +215,42 @@ def pull_request_exists(repository: str, branch: str) -> bool:
     return int(result.stdout.strip() or 0) > 0
 
 
+def remote_branch_exists(branch: str) -> bool:
+    """Whether this checkout's ``origin`` has the branch ``branch``.
+
+    ``git ls-remote`` matches the end of each ref's name, so the listing is
+    compared with the full ref name.
+    """
+
+    ref = f"refs/heads/{branch}"
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-remote", "--heads", "origin", ref],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return any(line.split("\t", 1)[-1] == ref for line in result.stdout.splitlines())
+
+
 # ── Results ───────────────────────────────────────────────────────────────
 
 
 def outcome_of(
-    certify_outcome: str, pull_request_outcome: str
+    certify_outcome: str, pull_request_outcome: str, job_status: str = ""
 ) -> tuple[str, Optional[str]]:
-    """``passed`` or ``failed``, and the step that failed, from GitHub's step outcomes.
+    """``passed``, ``failed`` or ``cancelled``, and the step that failed.
 
-    A step's outcome is ``success``, ``failure``, ``cancelled`` or ``skipped``.
-    A skipped certification step means an earlier step (setup) failed.
+    A step's outcome is ``success``, ``failure``, ``cancelled`` or ``skipped``;
+    the job's status is ``success``, ``failure`` or ``cancelled``. A skipped
+    certification step means an earlier step (setup) failed, or the job was
+    cancelled before certification began. A skipped pull request step after
+    a passing check means the App token step failed.
     """
 
     if certify_outcome == "success" and pull_request_outcome == "success":
         return "passed", None
+    if "cancelled" in (certify_outcome, pull_request_outcome, job_status):
+        return "cancelled", None
     if certify_outcome == "failure":
         return "failed", "certification"
     if certify_outcome != "success":
@@ -235,8 +267,10 @@ def result_record(
     run_url: str,
     checked_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    if outcome not in ("passed", "failed"):
-        raise ValueError(f"The outcome must be passed or failed, not {outcome!r}.")
+    if outcome not in OUTCOMES:
+        raise ValueError(
+            f"The outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}."
+        )
     moment = checked_at or datetime.now(UTC)
     return {
         "schema_version": RECORD_SCHEMA_VERSION,
@@ -249,7 +283,7 @@ def result_record(
         "local_area_release": entry["local_area_release"],
         "local_area_build": entry["local_area_build"],
         "result": outcome,
-        "failed_step": None if outcome == "passed" else failed_step,
+        "failed_step": failed_step if outcome == "failed" else None,
         "branch": entry["branch"],
         "pull_request": pull_request or None,
         "run_url": run_url,
@@ -331,8 +365,13 @@ def report(
     issues: Issues,
     pull_request: Optional[str] = None,
 ) -> None:
-    """Open, update or close the country's failure issue for one run's result."""
+    """Open, update or close the country's failure issue for one run's result.
 
+    A cancelled run says nothing about the model version, so it changes nothing.
+    """
+
+    if outcome == "cancelled":
+        return
     title = issue_title(entry["country"])
     matching = [
         issue for issue in issues.list_open(repository) if issue["title"] == title
@@ -410,6 +449,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         model_version=args.model_version or None,
         newest_version=newest_pypi_version,
         pull_request_exists=lambda branch: pull_request_exists(args.repository, branch),
+        branch_exists=remote_branch_exists,
     )
     to_check = [entry for entry in entries if entry["action"] == "check"]
     _write_outputs(
@@ -431,7 +471,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 def _outcome(args: argparse.Namespace) -> tuple[str, Optional[str]]:
     if args.outcome is not None:
         return args.outcome, args.failed_step
-    return outcome_of(args.certify_outcome or "", args.pull_request_outcome or "")
+    return outcome_of(
+        args.certify_outcome or "",
+        args.pull_request_outcome or "",
+        args.job_status or "",
+    )
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
@@ -465,7 +509,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
 def _add_outcome_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--entry", required=True, help="The plan's entry, as JSON")
-    parser.add_argument("--outcome", choices=("passed", "failed"))
+    parser.add_argument("--outcome", choices=OUTCOMES)
     parser.add_argument("--failed-step")
     parser.add_argument(
         "--certify-outcome",
@@ -474,6 +518,10 @@ def _add_outcome_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--pull-request-outcome",
         help="The pull request step's outcome, instead of --outcome",
+    )
+    parser.add_argument(
+        "--job-status",
+        help="The job's status (success, failure or cancelled), with the steps' outcomes",
     )
     parser.add_argument("--pull-request", help="The certification pull request's URL")
     parser.add_argument("--run-url", required=True)

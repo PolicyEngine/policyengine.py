@@ -4,22 +4,25 @@
 # The plan job reads the bundle manifest and PyPI. For each country it picks
 # the newest policyengine-us or policyengine-uk release (or the version named
 # by hand) and leaves the country out when the bundle already pins that
-# version or a pull request for it already exists.
+# version, or its branch already exists, with or without a pull request.
 #
 # The check job runs once per remaining country. scripts/bundle.py
 # certify-build --in-place runs the compatibility check on the pinned national
 # and local-area builds with that model version and certifies them for it,
-# changing only this checkout's files. A pass commits the files it lists to
-# the new branch certify/<country>/<national build>/<model package>-<version>
-# and opens a draft pull request with its body, which a person merges.
-# Earlier certification pull requests stay open, so any checked version can
-# still be chosen.
+# changing only this checkout's files. The checkout keeps no token while the
+# check runs. A pass then makes a GitHub App token, commits the files
+# certify-build lists to the new branch
+# certify/<country>/<national build>/<model package>-<version>, and opens a
+# draft pull request with its body, which a person merges. Earlier
+# certification pull requests stay open, so any checked version can still be
+# chosen.
 #
-# Every run uploads a compatibility-<country> result file (the model version,
-# the builds, passed or failed, and the pull request), which the drift report
-# reads to find the version that day's check passed. A failure opens or
-# comments on the country's "Model compatibility check failed" issue; the next
-# pass closes it.
+# For each country it checks, a run uploads a compatibility-<country> result
+# file (the model version, the builds, passed, failed or cancelled, and the
+# pull request), which the drift report reads to find the version that day's
+# check passed. A failure opens or comments on the country's "Model
+# compatibility check failed" issue; the next pass closes it, and a cancelled
+# run leaves it as it is.
 
 name: Check model compatibility
 
@@ -97,18 +100,22 @@ jobs:
       contents: read
       issues: write
     steps:
-      # Pushes and pull requests made with the App's token start the pull
-      # request's own workflows; the job's token would not.
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      # First, so the result and issue steps below always have the script.
+      # The checkout keeps no token: certify-build runs without one.
       - uses: actions/checkout@v6
         with:
           ref: main
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+      # The US check downloads about 11 GB of builds and certify-build wants
+      # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These
+      # directories hold tools this job does not use.
+      - name: Free disk space on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: astral-sh/setup-uv@v8.1.0
         with:
           version: ${{ env.UV_VERSION }}
@@ -146,6 +153,15 @@ jobs:
             --in-place \
             --output-dir "$OUTPUT_DIR" \
             --pr-body-footer "$FOOTER"
+      # Made after the check, because App tokens last an hour and the check
+      # can take several. Pushes and pull requests made with the App's token
+      # start the pull request's own workflows; the job's token would not.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
       - name: Open a draft certification pull request
         id: pull-request
         env:
@@ -167,17 +183,20 @@ jobs:
             exit 1
           fi
           body="${bodies[0]}"
-          label="${COUNTRY^^}"
+          label=$(printf '%s' "$COUNTRY" | tr '[:lower:]' '[:upper:]')
           git switch -c "$BRANCH"
           git add --pathspec-from-file="${changed[0]}"
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Certify Microcosm $label build $NATIONAL_BUILD for $MODEL_PACKAGE $MODEL_VERSION"
+          # git asks gh for credentials, and gh gives it GH_TOKEN.
+          gh auth setup-git
           git push origin "HEAD:refs/heads/$BRANCH"
           url=$(gh pr create --draft --base main --head "$BRANCH" \
             --title "Certify Microcosm $label build $NATIONAL_BUILD for $MODEL_PACKAGE $MODEL_VERSION" \
             --body-file "$body")
           echo "url=$url" >> "$GITHUB_OUTPUT"
+      # python3, not python: the runner has it even when setup-python failed.
       - name: Write the result file
         if: always()
         env:
@@ -185,12 +204,14 @@ jobs:
           COUNTRY: ${{ matrix.country }}
           CERTIFY_OUTCOME: ${{ steps.certify.outcome }}
           PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
+          JOB_STATUS: ${{ job.status }}
           PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
         run: |
-          python scripts/compatibility_workflow.py record \
+          python3 scripts/compatibility_workflow.py record \
             --entry "$ENTRY" \
             --certify-outcome "$CERTIFY_OUTCOME" \
             --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
+            --job-status "$JOB_STATUS" \
             --pull-request "$PULL_REQUEST" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --out "$RUNNER_TEMP/compatibility/compatibility-$COUNTRY.json"
@@ -208,12 +229,14 @@ jobs:
           ENTRY: ${{ toJSON(matrix) }}
           CERTIFY_OUTCOME: ${{ steps.certify.outcome }}
           PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
+          JOB_STATUS: ${{ job.status }}
           PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
         run: |
-          python scripts/compatibility_workflow.py report \
+          python3 scripts/compatibility_workflow.py report \
             --entry "$ENTRY" \
             --certify-outcome "$CERTIFY_OUTCOME" \
             --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
+            --job-status "$JOB_STATUS" \
             --pull-request "$PULL_REQUEST" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --repository "$GITHUB_REPOSITORY"
