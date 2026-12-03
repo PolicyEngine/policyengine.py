@@ -1,3 +1,10 @@
+## [6.20.6] - 2026-12-03
+
+### Changed
+
+- Update optional derivation narration to Claude Sonnet 5.5 with low effort, a larger token budget, compatible LiteLLM routing, and no temperature override. Narration rejects incompatible global LiteLLM AnthropicConfig sampling settings and LiteLLM parameter dropping, which can discard the required effort setting.
+
+
 ## [6.20.5] - 2026-12-02
 
 ### Fixed

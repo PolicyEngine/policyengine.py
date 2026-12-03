@@ -16,6 +16,8 @@ from policyengine.outputs.inequality import (
     Inequality,
     USInequalityPreset,
     _gini,
+    _weighted_income_total,
+    calculate_uk_inequality,
     calculate_us_inequality,
 )
 from policyengine.tax_benefit_models.uk import (
@@ -41,6 +43,60 @@ def _make_household_simulation(household_df: pd.DataFrame) -> Simulation:
         output_dataset=output_dataset,
         tax_benefit_model_version=_FakeTaxBenefitModelVersion(),
     )
+
+
+def test_uk_inequality_gini_is_zero_when_weighted_incomes_cancel():
+    households = pd.DataFrame(
+        {
+            UK_INEQUALITY_INCOME_VARIABLE: [-11, 0, 0, 0, 0, 0, 4, 7],
+            "household_weight": [0.01] * 8,
+        }
+    )
+
+    assert calculate_uk_inequality(_make_household_simulation(households)).gini == 0.0
+
+
+def test_uk_inequality_gini_preserves_a_subnormal_weighted_income_total():
+    smallest_subnormal = 2.0**-1074
+    income = 2.0**-1020
+    small_weight = 2.0**-56
+    values = np.array(
+        [
+            -income,
+            income,
+            2 * income - 8 * smallest_subnormal,
+            2 * income + 8 * smallest_subnormal,
+        ]
+    )
+    weights = np.array([1.0, 1.0, small_weight, small_weight])
+    households = pd.DataFrame(
+        {UK_INEQUALITY_INCOME_VARIABLE: values, "household_weight": weights}
+    )
+
+    assert _weighted_income_total(values, weights) == smallest_subnormal
+    assert calculate_uk_inequality(_make_household_simulation(households)).gini == 2**54
+
+
+@pytest.mark.parametrize(
+    ("unit_incomes", "weights", "expected"),
+    [([-1.0, 1.0], [0.25, 0.5], 4 / 3), ([0.0, 1.0], [2.0, 2.0], 0.5)],
+    ids=["income-gap", "weighted-income"],
+)
+def test_uk_inequality_gini_with_income_sentinels(unit_incomes, weights, expected):
+    households = pd.DataFrame(
+        {
+            "custom_income": np.array(unit_incomes) * np.finfo(np.float64).max,
+            "household_weight": weights,
+        }
+    )
+
+    # Income shares still use the original weighted-income products.
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = calculate_uk_inequality(
+            _make_household_simulation(households), income_variable="custom_income"
+        )
+
+    assert result.gini == pytest.approx(expected, rel=1e-15, abs=0)
 
 
 def test_gini_perfect_equality():
