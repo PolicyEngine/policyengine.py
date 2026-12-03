@@ -8,6 +8,9 @@ hermetic.
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 import types
 from pathlib import Path
 
@@ -22,6 +25,7 @@ from policyengine.derivations import (
     narrate_async,
     top_level_contributions,
 )
+from policyengine.derivations.narrate import _import_litellm
 
 
 def _us_simulation() -> object:
@@ -294,7 +298,7 @@ def test_narration_rejects_global_anthropic_sampling(
 ):
     """Global provider defaults must be rejected before calling LiteLLM."""
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-    import litellm
+    litellm = _import_litellm()
 
     monkeypatch.setattr(litellm, "drop_params", False)
     monkeypatch.setattr(litellm.AnthropicConfig, sampling_parameter, value)
@@ -411,7 +415,8 @@ def test_narration_litellm_provider_translation_offline(
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
     import httpx
-    import litellm
+
+    litellm = _import_litellm()
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
 
     monkeypatch.setattr(litellm, "drop_params", False)
@@ -493,3 +498,44 @@ def test_narration_litellm_provider_translation_offline(
         )
     assert len(requests) == 1
     assert litellm.AnthropicConfig.get_config() == config_before
+
+
+def test_narrate_cold_litellm_import_leaves_sys_path_unchanged(tmp_path):
+    """Cold-importing LiteLLM via ``narrate`` must not append cwd to ``sys.path``."""
+    pytest.importorskip("litellm")
+    env = os.environ.copy()
+    if pythonpath := env.get("PYTHONPATH"):
+        env["PYTHONPATH"] = os.pathsep.join(
+            os.path.abspath(entry) for entry in pythonpath.split(os.pathsep) if entry
+        )
+    probe = (
+        "import os, sys\n"
+        "sys.path[:] = [p for p in sys.path if p not in ('', os.getcwd())]\n"
+        "before = list(sys.path)\n"
+        "from policyengine.derivations import Derivation, TraceNode, narrate\n"
+        "try:\n"
+        "    narrate(\n"
+        "        Derivation(\n"
+        "            variable='x',\n"
+        "            value=1.0,\n"
+        "            period=2026,\n"
+        "            trace=TraceNode(name='x', value=1.0),\n"
+        "        ),\n"
+        "        temperature=0.0,\n"
+        "    )\n"
+        "except ValueError as exc:\n"
+        "    assert 'does not support temperature' in str(exc), str(exc)\n"
+        "else:\n"
+        "    raise AssertionError('Expected ValueError for temperature=0.0')\n"
+        "assert sys.path == before, (before, sys.path)\n"
+        "assert os.getcwd() not in sys.path\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout

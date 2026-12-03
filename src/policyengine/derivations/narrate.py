@@ -10,9 +10,23 @@ policyengine.derivations`` doesn't require any LLM credentials to succeed.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from .trace import Derivation
+
+
+def _import_litellm() -> Any:
+    """Import LiteLLM without keeping any ``sys.path`` entries it appends."""
+    saved_path = list(sys.path)
+    try:
+        import litellm  # noqa: PLC0415 — lazy import keeps the base module light
+    finally:
+        # LiteLLM's proxy CLI module appends ``os.getcwd()`` to ``sys.path`` at
+        # import time, leaking checkout paths into isolated environments.
+        sys.path[:] = saved_path
+    return litellm
+
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 # Low effort plus a short narrative still needs room for thinking tokens.
@@ -134,7 +148,7 @@ def narrate(
     Returns the model's response text. Raises ``ValueError`` on refusal, an
     empty response, or incompatible Sonnet options.
     """
-    import litellm  # noqa: PLC0415 — lazy import keeps the base module light
+    litellm = _import_litellm()
 
     prompt = _build_prompt(
         derivation,
@@ -169,7 +183,7 @@ async def narrate_async(
     to LiteLLM by default and passes explicit overrides when supplied. LiteLLM
     and the selected model must support the supplied values.
     """
-    import litellm  # noqa: PLC0415 — lazy import keeps the base module light
+    litellm = _import_litellm()
 
     prompt = _build_prompt(
         derivation,
