@@ -9,10 +9,11 @@ its regions use, named by release and build:
 2. read each build from its own folder, ``releases/<release>/<build>/``, at
    the commit that published it, after checking that ``releases.json`` at
    ``main`` lists the build and has not withdrawn it, and check that the disk
-   has room for the builds' files;
-3. ``scripts/bundle.py check-compatibility`` for each build and the model
-   version; certification takes a build's record as its compatibility basis
-   when the build was made with another model version;
+   has room for the files the compatibility check downloads;
+3. ``scripts/bundle.py check-compatibility`` for each build made with another
+   model version, whose record certification then takes as its compatibility
+   basis; a build made with the model version is certified on that basis,
+   with no check;
 4. ``scripts/bundle.py certify-data`` with the national build and the chosen
    regional route;
 5. ``uv lock`` and ``scripts/release_lock.py``;
@@ -1385,11 +1386,8 @@ def _certify(
                 + ". Work on that pull request instead of opening a second one."
             )
 
-    needed = (
-        national.folder_bytes
-        + (local_area.folder_bytes if local_area else 0)
-        + DISK_MARGIN_BYTES
-    )
+    # Only the builds the compatibility check runs on are downloaded.
+    needed = sum(build.folder_bytes for build in recorded) + DISK_MARGIN_BYTES
     free = check_free_disk(work_dir, needed)
 
     plan = {
@@ -1427,9 +1425,9 @@ def _certify(
             "--python", PEPY_PYTHON]  # fmt: skip
     run(sync, step="sync", credentials=False)
 
-    # The check runs for every build. A build made with another model version
-    # is certified on its record; certify-data refuses a record for a build
-    # made with this one.
+    # The check runs on each build made with another model version, which is
+    # certified on its record. The check refuses a build made with this one,
+    # and certify-data refuses a record for it: it is certified on that basis.
     checks = []
     record_flags: list[str] = []
     for build, flag in (
@@ -1437,6 +1435,15 @@ def _certify(
         (local_area, "--regional-compatibility-record"),
     ):
         if build is None:
+            continue
+        if build not in recorded:
+            checks.append(
+                {
+                    "build": build.build,
+                    "summary": f"made with {model_label}, so certified on that "
+                    "basis with no compatibility check.",
+                }
+            )
             continue
         record_path = work_dir / f"{build.build}.record.json"
         # An earlier run's record must not stand in for this check.
@@ -1455,8 +1462,7 @@ def _certify(
                 f"record at {record_path}."
             ) from error
         checks.append({"build": build.build, "summary": check_summary(record_document)})
-        if build.model != model:
-            record_flags += [flag, str(record_path)]
+        record_flags += [flag, str(record_path)]
 
     certify_result = run(
         [
