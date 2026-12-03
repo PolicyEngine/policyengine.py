@@ -31,7 +31,9 @@ python scripts/bundle.py certify-build --country <us|uk> \
 It checks each build not made with the model version against it, certifies the national build
 with its regional route, regenerates everything derived from the bundle, and
 opens a draft pull request. The model version defaults to the national
-build's own; `--model-version` certifies the builds for another. The
+build's own; `--model-version` certifies the builds for another. Certifying
+moves the bundle's model pin to that version, so when the bundle already pins
+a newer model, pass that pin as `--model-version` to keep it. The
 [Microcosm certification runbook](../runbooks/microcosm-certification.md)
 gives the steps, every option and what the pull request should change.
 

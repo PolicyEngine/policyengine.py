@@ -684,7 +684,8 @@ The same for the US and the UK:
 1. Microcosm publishes a build in its own folder and lists it in
    `releases.json`.
 2. A person runs `certify-build` with the new national build, the local-area
-   build and the model version (the build's own by default), following the
+   build and the model version (the build's own by default; the bundle's
+   current pin when that is newer, so the pin doesn't move back), following the
    [Microcosm certification runbook](engineering/runbooks/microcosm-certification.md).
 3. Its draft pull request is reviewed and merged, and the next
    `policyengine.py` release ships a runtime bundle that points to the new

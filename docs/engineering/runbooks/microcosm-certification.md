@@ -45,9 +45,18 @@ Microcosm publishes each build in its own folder,
 | UK | `policyengine/populace-uk-private` | `microcosm-uk-2024-25-national` | `microcosm-uk-2024-25-dense` |
 
 A build must be listed and must not be withdrawn. Which build is `current`
-doesn't matter: a certificate pins one build. Take the model version from the
-national build's `release_manifest.json` (`built_with_model_package`) unless
-you are certifying it for another version.
+doesn't matter: a certificate pins one build.
+
+Then choose the model version. `certify-build` defaults to the version the
+national build was made with (`built_with_model_package` in its
+`release_manifest.json`), and certification moves the bundle's model pin to
+whatever version it certifies. Check the pin first
+(`packages.policyengine-us` or `packages.policyengine-uk` in
+`src/policyengine/data/bundle/manifest.json`): when the bundle already pins a
+newer model, for example after a scheduled certification, pass
+`--model-version` with that pin, or the certification moves the pin and the
+lock back to the older model. This matters most when you replace only the
+local-area build.
 
 ## Step 2: run the certification
 
@@ -110,14 +119,14 @@ them. Never run the full test suite locally for a certification.
 | `--local-area-build BUILD` | Route state, district, constituency and local-authority regions to this local-area build. |
 | `--keep-regional-release` | Keep the local-area build the bundle routes to now. |
 | `--drop-regional-release` | Route no regions to a local-area build. |
-| `--local-area-release RELEASE` | The local-area build's release (default: the bundle's). |
+| `--local-area-release RELEASE` | With `--local-area-build`: the build's release (default: the bundle's). |
 | `--local-area-data-commit COMMIT` | With `--local-area-build`: read it at this commit on `main` (a full 40-character commit). |
-| `--model-version VERSION` | The model version to certify for (default: the national build's own). |
+| `--model-version VERSION` | The model version to certify for (default: the national build's own; pass the bundle's pin to keep a newer pin, see Step 1). |
 | `--core-version VERSION` | Run the check with this policyengine-core, bind the certificate to it and move the bundle's core pin to it (default: the bundle's pin; see the note below). |
 | `--in-place` | Change this checkout's files, which must have no changes to tracked files; make no worktree, branch or commit, and skip the check for another pull request or branch certifying the same build and model. Not with `--worktree`, `--push`, `--co-author` or a `--base-ref` other than `origin/main`. |
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
-| `--output-dir PATH` | Where the command log, the pull request body and the compatibility check's downloads go (and, with `--in-place`, the list of changed files). |
+| `--output-dir PATH` | Where the command log, the pull request body, the compatibility check's downloads, the UK Universal Credit floor receipt and, with `--in-place`, the list of changed files go (default: the folder that holds the worktree or checkout). |
 | `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same build and model. |
 | `--push` / `--open-pr` | Push the branch; open a draft pull request (needs `--push`). |
 | `--dry-run` | Print the plan only. |

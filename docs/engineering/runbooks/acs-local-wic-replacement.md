@@ -42,7 +42,8 @@ Once the replacement is available:
 
 1. Follow the [Microcosm certification runbook](microcosm-certification.md)
    with its actual immutable regional manifest. Keep national defaults and
-   model pins unchanged unless separately approved.
+   model pins unchanged unless separately approved: pass the bundle's current
+   model pin as `--model-version`.
 2. Verify complete current-name participation on the replacement and record
    its revision and hashes.
 3. Add the real certification changes to the removal PR and rebase it onto
