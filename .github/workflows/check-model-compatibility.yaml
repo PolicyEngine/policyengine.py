@@ -13,8 +13,8 @@
 # changing only this checkout's files. The checkout keeps no token while the
 # check runs. A pass then makes a GitHub App token, commits the files
 # certify-build lists to the new branch
-# certify/<country>/<national build>/<model package>-<version>, and opens a
-# draft pull request with its body, which a person merges. Earlier
+# certify/<country>/<national build>/<local-area build>/<model package>-<version>,
+# and opens a draft pull request with its body, which a person merges. Earlier
 # certification pull requests stay open, so any checked version can still be
 # chosen.
 #
