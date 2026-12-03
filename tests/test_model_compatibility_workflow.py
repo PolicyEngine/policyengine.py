@@ -147,7 +147,7 @@ def test_plan_checks_each_countrys_newest_release_against_its_pinned_builds():
         "national_build": "populace-us-2024-spm-20260915",
         "local_area_release": "microcosm-us-2024-local",
         "local_area_build": "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z",
-        "branch": "certify/us/policyengine-us-2.150.0",
+        "branch": "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0",
         "action": "check",
         "reason": None,
     }
@@ -158,7 +158,10 @@ def test_plan_checks_each_countrys_newest_release_against_its_pinned_builds():
     assert uk_entry["local_area_build"] == (
         "uk-local-candidate-f100-s42-20261123T075147Z-7081d968"
     )
-    assert uk_entry["branch"] == "certify/uk/policyengine-uk-2.180.0"
+    assert (
+        uk_entry["branch"]
+        == "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/policyengine-uk-2.180.0"
+    )
     assert uk_entry["action"] == "check"
 
 
@@ -187,7 +190,9 @@ def test_plan_skips_a_version_that_already_has_a_pull_request():
 
     def pull_request_exists(branch):
         asked.append(branch)
-        return branch == "certify/us/policyengine-us-2.150.0"
+        return (
+            branch == "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+        )
 
     entries = script.plan_countries(
         make_bundle(),
@@ -204,8 +209,8 @@ def test_plan_skips_a_version_that_already_has_a_pull_request():
     assert by_country["us"]["reason"] == "pull_request_exists"
     assert by_country["uk"]["action"] == "check"
     assert sorted(asked) == [
-        "certify/uk/policyengine-uk-2.180.0",
-        "certify/us/policyengine-us-2.150.0",
+        "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/policyengine-uk-2.180.0",
+        "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0",
     ]
 
 
@@ -226,7 +231,10 @@ def test_plan_checks_a_named_version_for_one_country_without_asking_pypi():
     assert len(entries) == 1
     assert entries[0]["country"] == "uk"
     assert entries[0]["model_version"] == "2.179.5"
-    assert entries[0]["branch"] == "certify/uk/policyengine-uk-2.179.5"
+    assert (
+        entries[0]["branch"]
+        == "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/policyengine-uk-2.179.5"
+    )
     assert entries[0]["action"] == "check"
 
 
@@ -395,7 +403,10 @@ def test_record_writes_the_result_a_later_drift_run_reads(tmp_path):
     )
     assert record["result"] == "passed"
     assert record["failed_step"] is None
-    assert record["branch"] == "certify/us/policyengine-us-2.150.0"
+    assert (
+        record["branch"]
+        == "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+    )
     assert record["pull_request"] == (
         "https://github.com/PolicyEngine/policyengine.py/pull/900"
     )
@@ -638,6 +649,14 @@ def test_the_check_job_certifies_the_pinned_builds_with_the_planned_version():
     ):
         assert step["env"][variable] == f"${{{{ matrix.{field} }}}}", variable
         assert f'{option} "${variable}"' in step["run"], option
+    # The job commits the result itself, so certify-build only changes this
+    # checkout's files and writes the pull request body and the list of the
+    # files it changed to an empty directory.
+    assert "--in-place" in step["run"]
+    assert step["env"].get("OUTPUT_DIR") == "${{ runner.temp }}/certification"
+    assert '--output-dir "$OUTPUT_DIR"' in step["run"]
+    assert '--pr-body-footer "$FOOTER"' in step["run"]
+    assert "actions/runs/${{ github.run_id }}" in step["env"].get("FOOTER", "")
 
 
 def test_no_shell_script_interpolates_a_planned_or_typed_value():
@@ -680,6 +699,19 @@ def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
     # Each run's branch is new: nothing is force-pushed over an earlier run.
     assert "--force" not in pull_request["run"]
     assert 'git push origin "HEAD:refs/heads/$BRANCH"' in pull_request["run"]
+    # Only the files certify-build says it changed are committed, and its
+    # pull request body is the pull request's.
+    assert pull_request["env"].get("OUTPUT_DIR") == "${{ runner.temp }}/certification"
+    assert "git add -A" not in pull_request["run"]
+    assert "--pathspec-from-file" in pull_request["run"]
+    assert ".changed-paths.txt" in pull_request["run"]
+    assert ".pr-body.md" in pull_request["run"]
+    assert '--body-file "$body"' in pull_request["run"]
+    # The same title certify-build gives the pull requests it opens itself.
+    assert (
+        '--title "Certify Microcosm $label build $NATIONAL_BUILD for '
+        '$MODEL_PACKAGE $MODEL_VERSION"'
+    ) in pull_request["run"]
 
 
 def test_every_run_records_and_reports_its_result():
