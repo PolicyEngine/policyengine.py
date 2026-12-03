@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from fractions import Fraction
+from sys import float_info
 from typing import Optional
 
 import numpy as np
@@ -41,6 +43,18 @@ class _DecileImpactValues:
     count_no_change: float
 
 
+def _sum_count(weights: np.ndarray, *, name: str, decile: int) -> float:
+    with np.errstate(over="ignore"):
+        count = float(np.sum(weights))
+    if count > float_info.max / 2:
+        # Close to the range limit, a rounded sum can hide an overflow.
+        exact_count = sum(Fraction(float(weight)) for weight in weights)
+        if exact_count > float_info.max:
+            raise ValueError(f"Decile {decile} {name} exceeds the finite float range")
+        return float(exact_count)
+    return count
+
+
 def _calculate_decile_impact_values(
     analysis: _PreparedDecileAnalysis,
     *,
@@ -51,14 +65,10 @@ def _calculate_decile_impact_values(
         dtype=bool
     )
     weights = analysis.analysis_weight[in_decile]
-    baseline_mean = _weighted_mean(
-        analysis.baseline_income[in_decile],
-        weights,
-    )
-    reform_mean = _weighted_mean(
-        analysis.reform_income[in_decile],
-        weights,
-    )
+    baseline_income = analysis.baseline_income[in_decile]
+    reform_income = analysis.reform_income[in_decile]
+    baseline_mean = _weighted_mean(baseline_income, weights)
+    reform_mean = _weighted_mean(reform_income, weights)
     if baseline_mean is None or reform_mean is None:
         return _DecileImpactValues(
             baseline_mean=None,
@@ -70,21 +80,47 @@ def _calculate_decile_impact_values(
             count_no_change=0.0,
         )
 
-    income_change = (
-        analysis.reform_income[in_decile] - analysis.baseline_income[in_decile]
-    )
     absolute_change = reform_mean - baseline_mean
-    relative_change = (
-        None if baseline_mean == 0 else float(100 * absolute_change / baseline_mean)
-    )
+    if abs(absolute_change) > float_info.max / 2:
+        exact_change = Fraction(reform_mean) - Fraction(baseline_mean)
+        if abs(exact_change) > float_info.max:
+            raise ValueError(
+                f"Decile {decile} absolute_change exceeds the finite float range"
+            )
+
+    relative_change = None
+    if baseline_mean != 0:
+        relative_change = 100 * absolute_change / baseline_mean
+        if abs(relative_change) > float_info.max / 2:
+            # Multiplying by 100 can overflow before division brings the
+            # percentage back into range. Check the full ratio in this case.
+            exact_percentage = 100 * Fraction(absolute_change) / Fraction(baseline_mean)
+            if abs(exact_percentage) > float_info.max:
+                raise ValueError(
+                    f"Decile {decile} relative_change exceeds the finite float range"
+                )
+            relative_change = float(exact_percentage)
+
     return _DecileImpactValues(
         baseline_mean=baseline_mean,
         reform_mean=reform_mean,
         absolute_change=absolute_change,
         relative_change=relative_change,
-        count_better_off=float(np.sum(weights[income_change > 0])),
-        count_worse_off=float(np.sum(weights[income_change < 0])),
-        count_no_change=float(np.sum(weights[income_change == 0])),
+        count_better_off=_sum_count(
+            weights[reform_income > baseline_income],
+            name="count_better_off",
+            decile=decile,
+        ),
+        count_worse_off=_sum_count(
+            weights[reform_income < baseline_income],
+            name="count_worse_off",
+            decile=decile,
+        ),
+        count_no_change=_sum_count(
+            weights[reform_income == baseline_income],
+            name="count_no_change",
+            decile=decile,
+        ),
     )
 
 
@@ -162,12 +198,12 @@ def calculate_decile_impacts(
 
     By default, changes are measured in ``household_net_income`` and household
     deciles are computed from that variable using survey weights multiplied by
-    household size. Households with negative values of the computed income
-    concept are excluded from the reported deciles, matching country-package
-    income-decile outputs. Pass ``decile_variable`` to group by a pre-computed
-    decile variable while still measuring changes in ``income_variable``;
-    values outside ``1..quantiles`` are excluded from the reported groups. For
-    example, UK wealth deciles use
+    household size. Computed groups assign finite negative rankings ``-1``,
+    consistent with the US income-decile convention. The UK HBAI series resets
+    negative income to zero before ranking. Pass ``decile_variable`` to group
+    by a pre-computed decile variable while still measuring changes in
+    ``income_variable``. Values outside ``1..quantiles`` are excluded from the
+    reported groups. For example, UK wealth deciles use
     ``income_variable="household_net_income"`` with
     ``decile_variable="household_wealth_decile"``.
 

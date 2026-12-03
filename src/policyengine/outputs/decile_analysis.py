@@ -1,6 +1,8 @@
 """Shared preparation for decile-based baseline-reform analysis."""
 
 from dataclasses import dataclass
+from fractions import Fraction
+from math import isfinite
 from typing import Optional
 
 import numpy as np
@@ -177,7 +179,24 @@ def _weighted_mean(
     weights: np.ndarray,
 ) -> Optional[float]:
     """Return a weighted mean, or ``None`` without positive total weight."""
-    total_weight = float(np.sum(weights))
-    if total_weight == 0:
-        return None
-    return float(np.sum(values * weights) / total_weight)
+    try:
+        with np.errstate(over="raise", under="raise", invalid="raise"):
+            total_weight = float(np.sum(weights))
+            if total_weight == 0:
+                return None
+            weighted_total = float(np.sum(values * weights))
+        mean = weighted_total / total_weight
+        if isfinite(mean):
+            return mean
+    except FloatingPointError:
+        pass
+
+    # Products or totals can exceed the floating-point range in either
+    # direction even though their ratio is a finite weighted mean.
+    exact_total = Fraction(0)
+    exact_weighted_total = Fraction(0)
+    for value, weight in zip(values, weights):
+        exact_weight = Fraction(float(weight))
+        exact_total += exact_weight
+        exact_weighted_total += Fraction(float(value)) * exact_weight
+    return float(exact_weighted_total / exact_total)

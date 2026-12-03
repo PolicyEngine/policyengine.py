@@ -27,6 +27,7 @@ from policyengine.outputs.decile_analysis import (
     _prepare_decile_analysis,
     _PreparedDecileAnalysis,
 )
+from policyengine.outputs.decile_grouping import _integer_weight_units
 
 # The 5-category thresholds
 BOUNDS = [-np.inf, -0.05, -1e-3, 1e-3, 0.05, np.inf]
@@ -58,6 +59,41 @@ class _IntraDecileImpactValues:
     gain_more_than_5pct: Optional[float]
 
 
+def _exact_category_proportions(
+    weights: np.ndarray, income_change: np.ndarray
+) -> list[float]:
+    categories = np.searchsorted(BOUNDS[1:-1], income_change, side="left")
+    category_units = [0] * len(CATEGORY_NAMES)
+    for category, units in zip(categories, _integer_weight_units(weights)):
+        category_units[category] += units
+    total_units = sum(category_units)
+    return [units / total_units for units in category_units]
+
+
+def _category_proportions(
+    weights: np.ndarray, income_change: np.ndarray, max_weight: float
+) -> list[float]:
+    float_info = np.finfo(float)
+    if max_weight > float_info.max / (2 * weights.size):
+        # Integer sums preserve small weights when finite sums may overflow.
+        return _exact_category_proportions(weights, income_change)
+
+    total_weight = float(np.sum(weights))
+    proportions = []
+    for lower, upper in zip(BOUNDS[:-1], BOUNDS[1:]):
+        in_category = income_change <= upper
+        if lower != -np.inf:
+            in_category &= income_change > lower
+        category_weight = float(np.sum(weights[in_category]))
+        proportion = category_weight / total_weight
+        if category_weight > 0 and proportion < float_info.tiny:
+            # A rounded intermediate sum can move a subnormal share across
+            # the rounding midpoint, including the midpoint next to zero.
+            return _exact_category_proportions(weights, income_change)
+        proportions.append(proportion)
+    return proportions
+
+
 def _calculate_intra_decile_values(
     analysis: _PreparedDecileAnalysis,
     *,
@@ -73,13 +109,7 @@ def _calculate_intra_decile_values(
         raise ValueError("Included effective weights must contain only finite values")
 
     max_weight = selected_weights.max(initial=0.0)
-    if max_weight > np.finfo(float).max / (2 * max(1, selected_weights.size)):
-        # Leave headroom for rounding in the total and category sums.
-        _, exponent = np.frexp(max_weight)
-        with np.errstate(under="ignore"):
-            selected_weights = np.ldexp(selected_weights, -exponent)
-    total_weight = float(np.sum(selected_weights))
-    if total_weight == 0:
+    if max_weight == 0:
         return _IntraDecileImpactValues(
             lose_more_than_5pct=None,
             lose_less_than_5pct=None,
@@ -90,14 +120,14 @@ def _calculate_intra_decile_values(
 
     baseline_income = analysis.baseline_income[selected]
     reform_income = analysis.reform_income[selected]
-    income_change = (reform_income - baseline_income) / np.maximum(
-        baseline_income,
-        1.0,
-    )
-    proportions = []
-    for lower, upper in zip(BOUNDS[:-1], BOUNDS[1:]):
-        in_category = (income_change > lower) & (income_change <= upper)
-        proportions.append(float(np.sum(selected_weights[in_category]) / total_weight))
+    # With finite incomes, an overflowing difference has a relative magnitude
+    # above every cutoff. Its signed infinity belongs in the outer category.
+    with np.errstate(over="ignore"):
+        income_change = (reform_income - baseline_income) / np.maximum(
+            baseline_income,
+            1.0,
+        )
+    proportions = _category_proportions(selected_weights, income_change, max_weight)
 
     return _IntraDecileImpactValues(
         lose_more_than_5pct=proportions[0],

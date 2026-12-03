@@ -9,6 +9,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from policyengine.outputs import decile_grouping
 from policyengine.outputs.decile_grouping import (
     _get_decile_weights,
     calculate_decile_groups,
@@ -155,6 +156,108 @@ def test_household_grouping_can_rank_products_above_float_maximum():
     assert groups.tolist() == [5, 10]
 
 
+@pytest.mark.parametrize(
+    ("weights", "sizes", "quantiles", "vectorized"),
+    [
+        pytest.param(
+            [2**11, 0, 2**11, 2**11, 2**11, 2**11, 1, -0.0],
+            None,
+            4,
+            True,
+            id="carry-past-64-bits-with-ties-and-repeated-prefixes",
+        ),
+        pytest.param(
+            [
+                np.finfo(float).tiny,
+                np.nextafter(0.0, 1.0),
+                0,
+                np.nextafter(np.finfo(float).tiny, 0.0),
+                np.finfo(float).tiny * 2,
+                0,
+                0,
+                0,
+            ],
+            None,
+            4,
+            True,
+            id="subnormal-and-normal-weights",
+        ),
+        pytest.param(
+            [np.finfo(float).max] * 8,
+            [2, 2047, 1.25, 0, 2, 2, 1, 1],
+            4,
+            True,
+            id="household-products-overflow-float",
+        ),
+        pytest.param(
+            [np.finfo(float).max, np.nextafter(0.0, 1.0), 1, 0, 0, 0, 0, 0],
+            None,
+            4,
+            False,
+            id="wide-exponent-span",
+        ),
+        pytest.param(
+            [np.nextafter(1.0, 2.0)] * 8,
+            [np.nextafter(1.0, 2.0)] + [1] * 7,
+            4,
+            False,
+            id="wide-household-product",
+        ),
+        pytest.param([1] * 8, None, 100, False, id="more-groups-than-rows"),
+    ],
+)
+def test_exact_grouping_across_vectorized_bounds(
+    weights, sizes, quantiles, vectorized, monkeypatch
+):
+    values = np.array([2, 0, 2, 1, 3, 1, 0, 4], dtype=float)
+    effective = list(map(Fraction, map(float, weights)))
+    entity = "person"
+    columns = {"person_weight": weights}
+    if sizes is not None:
+        entity = "household"
+        columns = {"household_weight": weights, "household_count_people": sizes}
+        effective = [
+            weight * Fraction(float(size)) for weight, size in zip(effective, sizes)
+        ]
+    total = sum(effective)
+    expected = [
+        max(
+            1,
+            ceil(
+                sum(weight for value, weight in zip(values, effective) if value <= rank)
+                * quantiles
+                / total
+            ),
+        )
+        for rank in values
+    ]
+    fast_groups = decile_grouping._vectorized_weighted_quantile_groups(
+        values,
+        np.asarray(weights, dtype=float),
+        quantiles,
+        household_sizes=None if sizes is None else np.asarray(sizes, dtype=float),
+    )
+    if vectorized:
+        np.testing.assert_array_equal(fast_groups, expected)
+
+        def fail_if_slow(weights):
+            pytest.fail("Bounded grouping used the Python integer fallback")
+
+        monkeypatch.setattr(decile_grouping, "_integer_weight_units", fail_if_slow)
+    else:
+        assert fast_groups is None
+    assert (
+        calculate_decile_groups(
+            pd.DataFrame(columns),
+            values,
+            decile_variable=None,
+            entity=entity,
+            quantiles=quantiles,
+        ).tolist()
+        == expected
+    )
+
+
 @pytest.mark.parametrize("quantiles", (5, 10, 20, 100))
 @given(exponent=st.integers(-20, 20))
 def test_cumulative_weight_just_above_a_boundary(quantiles, exponent):
@@ -180,15 +283,20 @@ def test_cumulative_weight_just_above_a_boundary(quantiles, exponent):
 def test_negative_nonfinite_and_zero_weight_rows(quantiles, rows, weights):
     finite = [(-1, weights[3]), (0, 0), *rows]
     nonfinite = list(zip([np.nan, np.inf, -np.inf], weights[:3]))
+    if not any(weight for _, weight in finite):
+        with pytest.raises(
+            ValueError,
+            match="Finite ranking values must have a positive effective weight total",
+        ):
+            _groups(nonfinite + finite, quantiles)
+        return
+
     groups = _groups(nonfinite + finite, quantiles)
     assert groups.dtype == pd.Int64Dtype()
     assert groups.iloc[:3].isna().all()
     assert groups.iloc[3] == -1
     assert groups.iloc[4:].between(1, quantiles).all()
-    if any(weight for _, weight in finite):
-        assert groups.iloc[3:].tolist() == _groups(finite, quantiles).tolist()
-    else:
-        assert groups.iloc[4:].tolist() == [1] * (len(finite) - 1)
+    assert groups.iloc[3:].tolist() == _groups(finite, quantiles).tolist()
 
 
 @pytest.mark.parametrize("quantiles", QUANTILES)
@@ -239,11 +347,17 @@ def test_invalid_grouping_weight_columns(weights, counts, message):
     [
         ([], 10, None, "Ranking values must align"),
         ([1], 10, np.array([]), "Effective grouping weights must align"),
+        (
+            [0, 1],
+            10,
+            np.array([2.0, -1.0]),
+            "Effective grouping weights must not contain negative values",
+        ),
         ([1], 0, None, "quantiles must be at least 1"),
     ],
 )
 def test_invalid_grouping_arguments(values, quantiles, effective, message):
-    frame = pd.DataFrame({"person_weight": [1]})
+    frame = pd.DataFrame({"person_weight": [1] * max(1, len(values))})
     with pytest.raises(ValueError, match=message):
         calculate_decile_groups(
             frame,
