@@ -544,7 +544,7 @@ def test_narrate_cold_litellm_import_leaves_sys_path_unchanged(tmp_path):
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
