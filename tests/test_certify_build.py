@@ -105,7 +105,11 @@ def folder_manifest(release, build, *, model="2.200.0", core=BUNDLE_CORE):
 class FakeHubSession:
     """Answers the Hub's file, paths-info, commit and tree requests."""
 
+    #: The session the latest test made, which the fake check reads builds from.
+    latest = None
+
     def __init__(self, repo):
+        FakeHubSession.latest = self
         self.repo = repo
         self.files = {}
         self.records = {}
@@ -676,10 +680,29 @@ class FakeShell:
             }
             Path(argv[argv.index("--output") + 1]).write_text(json.dumps(receipt))
         elif "check-compatibility" in argv:
+            # Like the real check: a build made with the model version it is
+            # asked about is refused (exit 1) and gets no record.
+            uri = argv[argv.index("--manifest-uri") + 1]
+            commit, path = uri.split("@", 1)[1].split("/", 1)
+            manifest = FakeHubSession.latest.files[(path, commit)]
+            built_with = manifest["built_with_model_package"]["version"]
+            if built_with == argv[argv.index("--model-version") + 1]:
+                return subprocess.CompletedProcess(argv, 1, "", "")
             record = Path(argv[argv.index("--output") + 1])
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text(json.dumps(CHECK_RECORD))
         return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def certify_outcome(certify_build, args, hub, checkout, shell_factory=None):
+    """The exit code of a whole run, or the refusal that stopped it."""
+
+    try:
+        return certify_build.certify(
+            args, hub=hub, shell_factory=shell_factory or FakeShell, repo=checkout
+        )
+    except certify_build.CertifyError as refusal:
+        return refusal
 
 
 def bundle_checkout(tmp_path: Path) -> Path:
@@ -712,7 +735,7 @@ def step_names(runs):
 
 
 @pytest.mark.parametrize("country", ["us", "uk"])
-def test_in_place_run_checks_both_builds_then_certifies_without_committing(
+def test_in_place_run_checks_the_build_made_with_another_model_then_certifies(
     certify_build, monkeypatch, tmp_path, country
 ):
     monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
@@ -724,12 +747,12 @@ def test_in_place_run_checks_both_builds_then_certifies_without_committing(
          "--output-dir", str(tmp_path / "out")]
     )  # fmt: skip
 
-    code = certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+    code = certify_outcome(certify_build, args, hub, checkout)
 
     assert code == 0
+    # Only the local-area build was made with another model version (2.199.0).
     expected = [
         "uv sync",
-        "check-compatibility",
         "check-compatibility",
         "certify-data",
         "uv lock",
@@ -740,17 +763,16 @@ def test_in_place_run_checks_both_builds_then_certifies_without_committing(
         "check",
     ] + (["check_uk_uc_floor.py"] if country == "uk" else [])
     assert step_names(FakeShell.runs) == expected
-    checks = [argv for argv in FakeShell.runs if "check-compatibility" in argv]
-    national_uri, local_uri = (
-        argv[argv.index("--manifest-uri") + 1] for argv in checks
-    )
+    (check,) = [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+    local_uri = check[check.index("--manifest-uri") + 1]
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    national_uri = certify_data[certify_data.index("--manifest-uri") + 1]
     assert national_uri.endswith(
         f"@{COMMIT_A}/releases/{RELEASES[country][0]}/nat-b1/release_manifest.json"
     )
     assert local_uri.endswith(
         f"@{COMMIT_B}/releases/{RELEASES[country][1]}/loc-b1/release_manifest.json"
     )
-    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
     assert certify_data[certify_data.index("--regional-manifest-uri") + 1] == local_uri
     assert certify_data[certify_data.index("--model-version") + 1] == "2.200.0"
     assert "--core-version" not in certify_data
@@ -776,7 +798,11 @@ def test_in_place_run_checks_both_builds_then_certifies_without_committing(
     ]
     body = (tmp_path / "out" / "py.pr-body.md").read_text()
     assert f"{MODEL_PACKAGES[country]} 2.200.0" in body
-    assert "`nat-b1`: passed; no stored column dropped" in body
+    assert (
+        f"`nat-b1`: made with {MODEL_PACKAGES[country]} 2.200.0, so certified on "
+        "that basis with no compatibility check." in body
+    )
+    assert "`loc-b1`: passed; no stored column dropped" in body
     assert "1 input takes a default (`is_disabled`)" in body
     assert "2000 of 20000 households in `x.h5`" in body
 
@@ -845,7 +871,7 @@ def test_worktree_run_commits_on_a_new_branch_with_the_named_co_author(
          "testing", "--co-author", "A B <a@b.c>"]
     )  # fmt: skip
 
-    code = certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+    code = certify_outcome(certify_build, args, hub, checkout)
 
     assert code == 0
     branch = subprocess.run(
@@ -881,7 +907,7 @@ def test_worktree_run_commits_on_a_new_branch_with_the_named_co_author(
     certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
     assert "--drop-regional-release" in certify_data
     assert not any(argv[:2] == ["git", "push"] for argv in FakeShell.runs)
-    assert sum("check-compatibility" in argv for argv in FakeShell.runs) == 1
+    assert sum("check-compatibility" in argv for argv in FakeShell.runs) == 0
 
 
 def test_keep_regional_release_reads_the_bundles_local_area_build_at_its_commit(
@@ -903,7 +929,7 @@ def test_keep_regional_release_reads_the_bundles_local_area_build_at_its_commit(
          "--in-place", "--output-dir", str(tmp_path / "out")]
     )  # fmt: skip
 
-    certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
 
     certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
     assert (
@@ -1179,7 +1205,7 @@ def test_pull_request_opens_against_the_named_base(
         args = None
     assert args is not None, "certify-build has no --pr-base"
 
-    certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
 
     opened = next(argv for argv in FakeShell.runs if argv[:3] == ["gh", "pr", "create"])
     assert opened[opened.index("--base") + 1] == "claude/earlier-change"
@@ -1211,3 +1237,22 @@ def test_importing_the_script_skips_the_country_models_only_while_importing():
     ).stdout.split()
 
     assert answer == ["True", "False"]
+
+
+def test_disk_check_counts_only_the_builds_the_check_downloads(
+    certify_build, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "us")
+    session.add_build(RELEASES["us"][0], "nat-b1", COMMIT_A, size=5000)
+    session.add_build(RELEASES["us"][1], "loc-b1", COMMIT_B, model="2.199.0", size=3000)
+    args = certify_build.parse(
+        ["--country", "us", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--in-place", "--dry-run", "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["needed_bytes"] == 3000
