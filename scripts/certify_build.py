@@ -18,7 +18,8 @@ its regions use, named by release and build:
    regional route;
 5. ``uv lock`` and ``scripts/release_lock.py``;
 6. ``scripts/bundle.py generate --include-tros``, the rewrite of the
-   certified constants the tests pin, the household snapshots, then
+   certified constants the tests pin (then ``ruff format`` on those files),
+   the household snapshots, then
    ``scripts/bundle.py check --published-spm --include-tros --strict-tros``;
 7. for the UK, the Universal Credit floor (weighted national totals);
 8. a commit on a new branch in a new worktree, and a pull request body that
@@ -1602,6 +1603,9 @@ def _certify(
     basis_moved = rewrite_basis_constant(checkout, country, old_basis, new_basis)
     if basis_moved and BASIS_TEST_FILE not in constants:
         constants = sorted([*constants, BASIS_TEST_FILE])
+    if constants:
+        # A rewritten literal can change a line's length, and CI checks format.
+        run([python, "-m", "ruff", "format", *constants], step="format constants")
     run(
         [python, "-m", "pytest", "tests/test_household_calculator_snapshot.py", "-q"],
         env={"PE_UPDATE_SNAPSHOTS": "1"},
