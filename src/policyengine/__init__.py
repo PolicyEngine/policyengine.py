@@ -30,24 +30,42 @@ Each country module exposes ``calculate_household``, ``model``
 """
 
 import os
+from importlib import import_module, metadata
 from importlib.util import find_spec
+from typing import TYPE_CHECKING
 
 from policyengine import outputs as outputs
 from policyengine.core import Simulation as Simulation
 
+if TYPE_CHECKING:
+    from policyengine.tax_benefit_models import uk as uk
+    from policyengine.tax_benefit_models import us as us
+
 _SKIP_COUNTRY_IMPORTS = os.environ.get("POLICYENGINE_SKIP_COUNTRY_IMPORTS") == "1"
 
-if not _SKIP_COUNTRY_IMPORTS and find_spec("policyengine_us") is not None:
-    from policyengine.tax_benefit_models import us as us
-else:  # pragma: no cover
-    us = None  # type: ignore[assignment]
-
-if not _SKIP_COUNTRY_IMPORTS and find_spec("policyengine_uk") is not None:
-    from policyengine.tax_benefit_models import uk as uk
-else:  # pragma: no cover
-    uk = None  # type: ignore[assignment]
+try:
+    __version__ = metadata.version("policyengine")
+except metadata.PackageNotFoundError:
+    __version__ = "0+unknown"
 
 __all__ = ["Simulation", "outputs", "uk", "us"]
+
+
+def __getattr__(name: str):
+    """Initialise a country when the caller first accesses its namespace."""
+    if name not in ("uk", "us"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    country = None
+    if not _SKIP_COUNTRY_IMPORTS and find_spec(f"policyengine_{name}") is not None:
+        country = import_module(f"policyengine.tax_benefit_models.{name}")
+    globals()[name] = country
+    return country
+
+
+def __dir__() -> list[str]:
+    return sorted(globals().keys() | set(__all__))
+
 
 # The wrapper's own version as imported, for receipts to compare with what is
 # installed when they are built.

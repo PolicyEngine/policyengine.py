@@ -1360,7 +1360,9 @@ def resolve_managed_dataset_reference(
     *,
     allow_unmanaged: bool = False,
 ) -> str:
-    """Resolve a dataset reference under policyengine.py bundle enforcement.
+    """Resolve a dataset URI using the bundle's selection rules.
+
+    Runtime compatibility is checked when managed data is materialised.
 
     Managed mode pins dataset selection to the bundled `policyengine.py`
     release manifest. Callers can:

@@ -1,6 +1,7 @@
 """Inequality analysis output types."""
 
 from enum import Enum
+from itertools import pairwise
 from typing import Any, Optional, Union
 
 import numpy as np
@@ -17,6 +18,83 @@ class USInequalityPreset(str, Enum):
     CBO_COMPARABLE = "cbo_comparable"
 
 
+_FLOAT64 = np.finfo(np.float64)
+
+
+def _dyadic_integers(values: np.ndarray) -> tuple[list[int], int]:
+    """Express finite binary floats as integers over a common denominator."""
+    ratios = [value.as_integer_ratio() for value in values.tolist()]
+    denominator = max((divisor for _, divisor in ratios), default=1)
+    integers = [numerator * (denominator // divisor) for numerator, divisor in ratios]
+    return integers, denominator
+
+
+def _ratio_as_float(numerator: int, denominator: int) -> float:
+    try:
+        return numerator / denominator
+    except OverflowError:
+        return float("-inf") if (numerator < 0) != (denominator < 0) else float("inf")
+
+
+def _weighted_income_total(
+    values: np.ndarray, weights: np.ndarray
+) -> float | np.floating:
+    total: np.floating
+    if np.result_type(values, weights) != np.float64:
+        total = (values * weights).sum()
+        return total
+
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        products = values * weights
+        total = products.sum()
+        if products.size == 0:
+            return total
+        absolute_total = float(np.abs(products).sum())
+
+    # Allow for product and addition rounding, including subnormal products.
+    error_bound = products.size * (
+        float(_FLOAT64.eps) * absolute_total + float(_FLOAT64.smallest_subnormal)
+    )
+    if abs(total) > error_bound or (
+        absolute_total == 0 and not np.any((values != 0) & (weights != 0))
+    ):
+        return total
+    if not (np.isfinite(values).all() and np.isfinite(weights).all()):
+        return total
+
+    # Keep the exact exponents through multiplication and summation.
+    incomes, income_denominator = _dyadic_integers(values)
+    row_weights, weight_denominator = _dyadic_integers(weights)
+    numerator = sum(income * weight for income, weight in zip(incomes, row_weights))
+    return _ratio_as_float(numerator, income_denominator * weight_denominator)
+
+
+def _outside_fast_gini_range(values: np.ndarray) -> bool:
+    # Values in this range are multiples of 2**-152. This leaves room in
+    # binary64 for gaps, weight fractions and products over up to 2**63 rows.
+    magnitudes = np.abs(values)
+    outside = (magnitudes > 2.0**100) | ((magnitudes < 2.0**-100) & (magnitudes != 0))
+    return bool(outside.any())
+
+
+def _exact_gini(sorted_values: np.ndarray, sorted_weights: np.ndarray) -> float:
+    # The common scales cancel from the Gini ratio. Integer gaps and weight
+    # sums let us defer rounding until the final division.
+    values, _ = _dyadic_integers(sorted_values)
+    weights, _ = _dyadic_integers(sorted_weights)
+    total_weight = sum(weights)
+    total_income = sum(value * weight for value, weight in zip(values, weights))
+    if total_weight == 0 or total_income == 0:
+        return 0.0
+
+    lower_weight = 0
+    weighted_gaps = 0
+    for weight, (lower, upper) in zip(weights, pairwise(values)):
+        lower_weight += weight
+        weighted_gaps += (upper - lower) * lower_weight * (total_weight - lower_weight)
+    return _ratio_as_float(weighted_gaps, total_weight * total_income)
+
+
 def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     """Calculate weighted Gini coefficient.
 
@@ -25,10 +103,13 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
         weights: Array of weights
 
     Returns:
-        Gini coefficient between 0 (perfect equality) and 1 (perfect inequality)
+        The weighted Gini coefficient. For nonnegative incomes and survey
+        weights with positive totals, the mathematical coefficient lies in
+        [0, 1]. Signed incomes can give a value outside that interval. Empty
+        inputs, zero total weight, and zero weighted income return 0.0.
     """
     # Handle edge cases
-    if len(values) == 0 or weights.sum() == 0:
+    if len(values) == 0:
         return 0.0
 
     # Sort by values. A stable sort keeps equal values in the order they were
@@ -38,24 +119,36 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     sorted_values = values[sorted_indices]
     sorted_weights = weights[sorted_indices]
 
-    # Cumulative weights and weighted values
+    # Promote incomes before computing products and differences.
+    sorted_values = sorted_values.astype(
+        np.result_type(values.dtype, np.float64), copy=False
+    )
+    if (
+        sorted_values.dtype == sorted_weights.dtype == np.float64
+        and (
+            _outside_fast_gini_range(sorted_values)
+            or _outside_fast_gini_range(sorted_weights)
+        )
+        and np.isfinite(sorted_values).all()
+        and np.isfinite(sorted_weights).all()
+    ):
+        return _exact_gini(sorted_values, sorted_weights)
+
+    if weights.sum() == 0:
+        return 0.0
+
     cumulative_weights = np.cumsum(sorted_weights)
     total_weight = cumulative_weights[-1]
-    cumulative_weighted_values = np.cumsum(sorted_values * sorted_weights)
-    total_weighted_value = cumulative_weighted_values[-1]
+    total_weighted_value = _weighted_income_total(sorted_values, sorted_weights)
 
     if total_weighted_value == 0:
         return 0.0
 
-    # Calculate Gini using the area formula
-    # Gini = 1 - 2 * (area under Lorenz curve)
-    lorenz_curve = cumulative_weighted_values / total_weighted_value
-    weight_fractions = sorted_weights / total_weight
-
-    # Area under Lorenz curve using trapezoidal rule
-    area = np.sum(weight_fractions * (lorenz_curve - weight_fractions / 2))
-
-    return float(1 - 2 * area)
+    # Each income gap contributes to pairs with one row on either side.
+    lower_weight_fractions = cumulative_weights[:-1] / total_weight
+    upper_weights = np.cumsum(sorted_weights[:0:-1])[::-1]
+    weighted_gaps = np.diff(sorted_values) * lower_weight_fractions * upper_weights
+    return float(np.sum(weighted_gaps) / total_weighted_value)
 
 
 def _series_for_entity(

@@ -178,14 +178,17 @@ def write_year_file_stamp(path: str | Path, stamp: Mapping[str, Any]) -> None:
     _write_json_dataset(path, YEAR_FILE_STAMP_H5_DATASET, dict(stamp))
 
 
-def year_file_stamp_problem(path: str | Path) -> str | None:
+def year_file_stamp_problem(
+    path: str | Path, *, identity: Mapping[str, Any] | None = None
+) -> str | None:
     """Return why a ``create_datasets`` year file is out of date, or ``None``.
 
     A year file is current only when both of these hold:
 
     - its stamp equals :func:`year_file_stamp`: the same format revision and
       the same register;
-    - it stores the renames record, listing only renames in that register.
+    - it stores the renames record, listing only renames in that register;
+    - its source and runtime match the expected identity, if supplied.
 
     The register must match exactly. A file cut under a register that lacks
     an entry may have lost that entry's input, as year files that
@@ -247,7 +250,7 @@ def year_file_stamp_problem(path: str | Path) -> str | None:
     # ``True``, which equals 1.
     if not (
         isinstance(stamp, dict)
-        and set(stamp) == {"register", "revision"}
+        and set(stamp) - {"identity"} == {"register", "revision"}
         and type(revision) is int
         and _is_str_map(stamp["register"])
     ):
@@ -268,7 +271,9 @@ def year_file_stamp_problem(path: str | Path) -> str | None:
             "its record lists renames outside the register it was stamped "
             f"with: {_describe(outside)}"
         )
-    if stamp == current:
+    if stamped == register:
+        if identity is not None and stamp.get("identity") != identity:
+            return "it has a missing or different source or runtime identity"
         return None
     missing = {
         legacy: live for legacy, live in register.items() if stamped.get(legacy) != live

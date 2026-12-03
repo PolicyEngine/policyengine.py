@@ -13,6 +13,7 @@ draw ``True``). Both children are WIC-eligible, which each test checks.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import h5py
@@ -557,7 +558,7 @@ def _create_year_file(directory):
 
 
 def test_create_datasets_extracts_the_draw_under_the_live_name(tmp_path):
-    _, dataset = _create_year_file(tmp_path)
+    source, dataset = _create_year_file(tmp_path)
     person = pd.DataFrame(dataset.data.person)
 
     assert person[LIVE].tolist() == DRAW
@@ -566,7 +567,7 @@ def test_create_datasets_extracts_the_draw_under_the_live_name(tmp_path):
     # The year file keeps the record, so reloading it keeps the chain.
     assert read_renames_record(dataset.filepath) == RENAME
     # It is stamped with the register it was cut under, so it is current.
-    assert read_year_file_stamp(dataset.filepath) == year_file_stamp()
+    assert read_year_file_stamp(dataset.filepath) == _stamp_for_source(source)
     assert year_file_stamp_problem(dataset.filepath) is None
     reloaded = PolicyEngineUSDataset(
         name=dataset.name,
@@ -681,7 +682,7 @@ def test_a_year_file_cut_before_a_register_entry_is_regenerated(tmp_path):
     assert LIVE not in person.columns
     assert LEGACY not in person.columns
     assert read_renames_record(path) == {}
-    assert read_year_file_stamp(path) == {"register": {}, "revision": 1}
+    assert read_year_file_stamp(path) == _stamp_for_source(source, register={})
     # The draw is lost from it: a run gives the infant WIC.
     assert _person_outputs(_run(dataset))["wic"].iloc[INFANT] > 0
 
@@ -699,7 +700,7 @@ def test_a_year_file_cut_before_a_register_entry_is_regenerated(tmp_path):
     regenerated = _ensure(source, tmp_path / "data")
 
     assert regenerated.filepath == path
-    assert read_year_file_stamp(path) == year_file_stamp()
+    assert read_year_file_stamp(path) == _stamp_for_source(source)
     assert pd.DataFrame(regenerated.data.person)[LIVE].tolist() == DRAW
     loaded = _assert_reused(source, tmp_path / "data")
     assert _person_outputs(_run(loaded))["wic"].iloc[INFANT] == 0
@@ -735,10 +736,9 @@ def test_a_future_register_entry_regenerates_year_files(tmp_path):
             regenerated = _ensure(source, data_folder)
 
         assert created == [[YEAR]]
-        assert read_year_file_stamp(dataset.filepath) == {
-            "register": {**RENAME, **future},
-            "revision": 1,
-        }
+        assert read_year_file_stamp(dataset.filepath) == _stamp_for_source(
+            source, register={**RENAME, **future}
+        )
         # Only the entry the engine needs was applied, and the data is as
         # before.
         assert read_renames_record(dataset.filepath) == RENAME
@@ -765,9 +765,32 @@ def test_ensure_datasets_regenerates_a_year_file_with_only_the_renames_record(
 
     regenerated = _ensure(source, data_folder)
 
-    assert read_year_file_stamp(regenerated.filepath) == year_file_stamp()
+    assert read_year_file_stamp(regenerated.filepath) == _stamp_for_source(source)
     assert pd.DataFrame(regenerated.data.person)[LIVE].tolist() == DRAW
     _assert_reused(source, data_folder)
+
+
+def _stamp_for_source(source, **changes):
+    from importlib.metadata import version
+
+    from policyengine.utils.hashing import sha256_file
+
+    return {
+        **year_file_stamp(),
+        **changes,
+        "identity": {
+            "source": {"kind": "local", "sha256": sha256_file(Path(source))},
+            "runtime_packages": {
+                name: version(name)
+                for name in (
+                    "policyengine",
+                    "policyengine-us",
+                    "policyengine-core",
+                    "spm-calculator",
+                )
+            },
+        },
+    }
 
 
 def test_create_datasets_stamps_each_year_file_after_saving_it(tmp_path):
@@ -778,11 +801,11 @@ def test_create_datasets_stamps_each_year_file_after_saving_it(tmp_path):
 
     def recording_save(self):
         save(self)
-        events.append(("save", self.filepath))
+        events.append(("save", Path(self.filepath).name))
 
     def recording_stamp(path, value):
         stamp(path, value)
-        events.append(("stamp", path))
+        events.append(("stamp", Path(path).name))
 
     with (
         patch.object(PolicyEngineUSDataset, "save", recording_save),
@@ -797,16 +820,16 @@ def test_create_datasets_stamps_each_year_file_after_saving_it(tmp_path):
 
     paths = [dataset.filepath for dataset in created.values()]
     assert events == [
-        ("save", paths[0]),
-        ("stamp", paths[0]),
-        ("save", paths[1]),
-        ("stamp", paths[1]),
+        ("save", Path(paths[0]).name),
+        ("stamp", Path(paths[0]).name),
+        ("save", Path(paths[1]).name),
+        ("stamp", Path(paths[1]).name),
     ]
     for path in paths:
         assert year_file_stamp_problem(path) is None
 
 
-def test_a_year_file_whose_stamp_was_never_written_is_out_of_date(tmp_path):
+def test_a_year_file_whose_stamp_was_never_written_is_not_published(tmp_path):
     source = _write_entity_tables(tmp_path / "microcosm_layout.h5")
 
     def stop(path, value):
@@ -821,13 +844,10 @@ def test_a_year_file_whose_stamp_was_never_written_is_out_of_date(tmp_path):
                 allow_unmanaged=True,
             )
 
-    (path,) = (tmp_path / "data").glob("*_year_*.h5")
-    # The tables and the record were written, but without the stamp the file
-    # is cut again.
-    assert read_renames_record(path) == RENAME
-    assert year_file_stamp_problem(path).startswith("it has no stamp")
-    assert _ensure(source, tmp_path / "data").filepath == str(path)
-    assert year_file_stamp_problem(path) is None
+    assert list((tmp_path / "data").iterdir()) == []
+    regenerated = _ensure(source, tmp_path / "data")
+    assert read_renames_record(regenerated.filepath) == RENAME
+    assert year_file_stamp_problem(regenerated.filepath) is None
 
 
 # --- Saved outputs and run records keep the record ----------------------
@@ -922,3 +942,50 @@ def test_the_run_record_binds_the_renames_applied(tmp_path):
     payloads = build_simulation_run_record_payloads(simulation)
 
     assert payloads["results"]["legacy_input_renames"] == RENAME
+
+
+@pytest.mark.parametrize("column", ["ignored_annotation", "household_id"])
+def test_us_run_ignores_list_valued_unread_column(tmp_path, monkeypatch, column):
+    from policyengine.core.simulation import _cache
+
+    frames = _frames()
+    # The fixture supplies person_household_id, which takes precedence over household_id.
+    frames["person"][column] = [["adult"], [], ["child", "toddler"]]
+
+    def request(input_frames=None):
+        return pe.Simulation(
+            id="unused-input-column",
+            dataset=_in_memory_dataset(tmp_path, input_frames),
+            tax_benefit_model_version=pe.us.model,
+            extra_variables={
+                "person": ["is_wic_eligible", "wic_if_takes_up", LIVE, "wic"],
+            },
+        )
+
+    _cache.clear()
+    try:
+        plain = request()
+        plain.ensure()
+        annotated = request(frames)
+        annotated.run()
+
+        monkeypatch.setattr(
+            PolicyEngineUSLatest,
+            "run",
+            lambda *args: pytest.fail("Recalculated after adding an unread column"),
+        )
+        memory = request(frames)
+        memory.ensure()
+        assert memory.output_dataset is plain.output_dataset
+
+        _cache.clear()
+        disk = request(frames)
+        disk.ensure()
+        for result in (annotated, disk):
+            for entity, expected in plain.output_dataset.data.entity_data.items():
+                pd.testing.assert_frame_equal(
+                    pd.DataFrame(result.output_dataset.data.entity_data[entity]),
+                    pd.DataFrame(expected),
+                )
+    finally:
+        _cache.clear()

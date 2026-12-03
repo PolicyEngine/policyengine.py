@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Optional
 
@@ -286,6 +287,15 @@ def _assemble_tro_node(
     return node
 
 
+def _bundle_manifest_sha256(manifest: CountryReleaseManifest) -> str:
+    return (
+        manifest.source_sha256
+        or hashlib.sha256(
+            canonical_json_bytes(manifest.model_dump(mode="json"))
+        ).hexdigest()
+    )
+
+
 def build_trace_tro_from_release_bundle(
     country_manifest: CountryReleaseManifest,
     data_release_manifest: Optional[DataReleaseManifest],
@@ -359,12 +369,7 @@ def build_trace_tro_from_release_bundle(
         repo_type=country_manifest.data_package.repo_type,
     )
 
-    bundle_manifest_hash = (
-        country_manifest.source_sha256
-        or hashlib.sha256(
-            canonical_json_bytes(country_manifest.model_dump(mode="json"))
-        ).hexdigest()
-    )
+    bundle_manifest_hash = _bundle_manifest_sha256(country_manifest)
     data_release_manifest_hash = (
         data_release_manifest.source_sha256
         or hashlib.sha256(
@@ -514,13 +519,18 @@ def _build_bundle_performance(
     started_at: Optional[str],
     ended_at: Optional[str],
 ) -> dict[str, Any]:
+    certified_model_version = (
+        certification.certified_for_model_version
+        if certification is not None
+        else country_manifest.model_package.version
+    )
     performance: dict[str, Any] = {
         "@id": "trp/1",
         "@type": "trov:TransparentResearchPerformance",
         "rdfs:comment": (
             f"Certification of build {certified_data_build_id} for "
             f"{country_manifest.model_package.name} "
-            f"{country_manifest.model_package.version}."
+            f"{certified_model_version}."
         ),
         "trov:wasConductedBy": {"@id": "trs"},
         "trov:accessedArrangement": {"@id": "arrangement/1"},
@@ -574,13 +584,7 @@ def serialize_trace_tro(tro: Mapping) -> bytes:
     return canonical_json_bytes(tro)
 
 
-def extract_bundle_tro_reference(tro: Mapping) -> dict[str, Any]:
-    """Extract a compact reference to a bundle TRO for use as a simulation input.
-
-    Locates the ``trov:TransparentResearchObject`` node explicitly rather
-    than trusting ``@graph[0]`` so future TROs that embed additional
-    nodes (TRS, TSA) do not break reference extraction.
-    """
+def _bundle_tro_node(tro: Mapping) -> Mapping:
     graph = tro.get("@graph") or []
     node = next(
         (n for n in graph if n.get("@type") == "trov:TransparentResearchObject"),
@@ -590,6 +594,112 @@ def extract_bundle_tro_reference(tro: Mapping) -> dict[str, Any]:
         raise ValueError(
             "TRO graph does not contain a trov:TransparentResearchObject node."
         )
+    return node
+
+
+def _validate_supplied_bundle_tro(
+    tro: Mapping,
+    manifest: Optional[CountryReleaseManifest],
+    certification: Optional[DataCertification],
+) -> None:
+    """Check that a supplied TRO describes the attached model's certification."""
+    if (
+        manifest is None
+        or manifest.certified_data_artifact is None
+        or certification is None
+    ):
+        raise ValueError(
+            "Supplied bundle TRO requires an attached model with a certified bundle"
+        )
+
+    try:
+        node = _bundle_tro_node(tro)
+        artifacts = node["trov:hasComposition"]["trov:hasArtifact"]
+        (manifest_artifact,) = (
+            artifact
+            for artifact in artifacts
+            if artifact["@id"].endswith("/bundle_manifest")
+        )
+        (dataset_artifact,) = (
+            artifact for artifact in artifacts if artifact["@id"].endswith("/dataset")
+        )
+        wheel_artifacts = [
+            artifact
+            for artifact in artifacts
+            if artifact["@id"].endswith("/model_wheel")
+        ]
+        performance = node["trov:hasPerformance"]
+        claimed_fingerprint = extract_bundle_tro_reference(tro)["fingerprint"]
+        artifact_hashes = [artifact["trov:sha256"] for artifact in artifacts]
+        if not all(
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            for digest in artifact_hashes
+        ):
+            raise ValueError("artifact digest is not a lowercase SHA-256")
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ValueError("Supplied bundle TRO has invalid bundle provenance") from error
+
+    if (
+        manifest_artifact.get("schema:name")
+        != f"policyengine.py bundle manifest for {manifest.country_id}"
+        or manifest_artifact.get("trov:sha256") != _bundle_manifest_sha256(manifest)
+    ):
+        raise ValueError(
+            "Supplied bundle TRO refers to a different country or bundle manifest"
+        )
+
+    dataset = manifest.certified_data_artifact
+    if (
+        dataset_artifact.get("schema:name") != dataset.dataset
+        or (dataset.sha256 and dataset_artifact.get("trov:sha256") != dataset.sha256)
+        or performance.get("pe:dataBuildId") != certification.data_build_id
+        or performance.get("pe:dataBuildFingerprint")
+        != certification.data_build_fingerprint
+    ):
+        raise ValueError(
+            "Supplied bundle TRO refers to a different certified data build"
+        )
+
+    # An omitted binding and "bundle_pin" both follow the manifest's Core pin.
+    core_binding = performance.get("pe:coreBinding")
+    core_bindings_match = core_binding == certification.core_binding or (
+        certification.certified_for_core_version is None
+        and core_binding in (None, "bundle_pin")
+        and certification.core_binding in (None, "bundle_pin")
+    )
+    if (
+        performance.get("pe:certifiedForModelVersion")
+        != certification.certified_for_model_version
+        or performance.get("pe:certifiedForCoreVersion")
+        != certification.certified_for_core_version
+        or not core_bindings_match
+    ):
+        raise ValueError("Supplied bundle TRO refers to a different certified runtime")
+
+    model_package = manifest.model_package
+    if model_package.sha256 is not None and (
+        len(wheel_artifacts) != 1
+        or wheel_artifacts[0].get("schema:name")
+        != f"{model_package.name}=={model_package.version} wheel"
+        or wheel_artifacts[0].get("trov:sha256") != model_package.sha256
+    ):
+        raise ValueError("Supplied bundle TRO refers to a different model wheel")
+
+    # The run record cites this fingerprint, so it must match the artifacts.
+    if compute_trace_composition_fingerprint(artifact_hashes) != claimed_fingerprint:
+        raise ValueError(
+            "Supplied bundle TRO has a composition fingerprint its artifacts don't match"
+        )
+
+
+def extract_bundle_tro_reference(tro: Mapping) -> dict[str, Any]:
+    """Extract a compact reference to a bundle TRO for use as a simulation input.
+
+    Locates the ``trov:TransparentResearchObject`` node explicitly rather
+    than trusting ``@graph[0]`` so future TROs that embed additional
+    nodes (TRS, TSA) do not break reference extraction.
+    """
+    node = _bundle_tro_node(tro)
     composition = node.get("trov:hasComposition") or {}
     fingerprint = (
         composition.get("trov:hasFingerprint", {}).get("trov:sha256")

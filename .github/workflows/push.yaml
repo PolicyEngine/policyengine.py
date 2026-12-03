@@ -97,7 +97,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Setup Pages
-        uses: actions/configure-pages@v3
+        uses: actions/configure-pages@v5
       - uses: actions/setup-node@v4
         with:
           node-version: 18.x
@@ -176,9 +176,8 @@ jobs:
   Publish:
     runs-on: ubuntu-latest
     if: github.event.head_commit.message == 'Update package version'
-    # PyPI trusted publishing: PyPI accepts uploads only from this workflow in
-    # the pypi environment, which is limited to main. id-token: write comes
-    # from the workflow-level permissions. No stored PyPI token.
+    # PyPI accepts uploads from this workflow through trusted publishing.
+    # The pypi GitHub environment controls deployment authorisation for trusted publishing.
     environment: pypi
     env:
       GH_TOKEN: ${{ github.token }}
@@ -217,6 +216,15 @@ jobs:
         run: ".github/publish-git-tag.sh"
       - name: Build package
         run: python -m build
+      - name: Smoke-test the built wheel
+        run: |
+          smoke_dir=$(mktemp -d "$RUNNER_TEMP/policyengine-wheel.XXXXXX")
+          python -m venv "$smoke_dir/venv"
+          "$smoke_dir/venv/bin/python" -m pip install dist/*.whl
+          cd "$smoke_dir"
+          unset PYTHONPATH
+          "$smoke_dir/venv/bin/python" -c "import policyengine; print(policyengine.__version__)"
+          "$smoke_dir/venv/bin/policyengine" bundle manifest > /dev/null
       - name: Export bundle release assets
         run: python scripts/export_bundle_release_assets.py --dist-dir release-assets
       - name: Verify bundle package metadata

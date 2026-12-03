@@ -1,6 +1,9 @@
 import datetime
+import hashlib
+import json
+from importlib import metadata
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, ClassVar, Optional
 
 import pandas as pd
 from microdf import MicroDataFrame
@@ -10,6 +13,7 @@ from policyengine.core.scoping_strategy import RowFilterStrategy
 from policyengine.provenance.dataset_materialization import (
     materialize_dataset,
 )
+from policyengine.provenance.manifest import get_release_manifest
 from policyengine.tax_benefit_models.common import MicrosimulationModelVersion
 from policyengine.tax_benefit_models.common.model_version import (
     build_runtime_dataset_provenance,
@@ -18,23 +22,35 @@ from policyengine.tax_benefit_models.common.model_version import (
     output_dataset_filepath as _output_dataset_filepath,
 )
 
-from .datasets import PolicyEngineUSDataset, USYearData, _validate_entity_ids
+from .datasets import (
+    US_ENTITY_ID_COLUMNS,
+    US_PERSON_ENTITY_ID_COLUMNS,
+    PolicyEngineUSDataset,
+    USYearData,
+    _require_self_contained_hdf5,
+    _validate_entity_ids,
+)
 from .legacy_inputs import (
     RENAMES_RECORD_KEY,
     _record_input_variables,
     apply_legacy_input_renames,
     apply_legacy_input_renames_to_microsimulation,
+    pending_legacy_input_renames,
 )
 from .legacy_spm import (
     RECORD_KEY as LEGACY_SPM_RECORD_KEY,
 )
 from .legacy_spm import (
     derive_from_stored_tables,
+    expected_profile_for_dataset,
     legacy_spm_for_run,
     legacy_spm_source,
     prepare_microsimulation,
     set_declarations,
 )
+from .legacy_spm.independence import INDEPENDENCE_ROLE
+from .legacy_spm.model_adapter import UNIVERSE_VARIABLE
+from .legacy_spm.universe import person_link
 from .spm import (
     SPMProvenance,
     SPMSelection,
@@ -53,6 +69,18 @@ US_GROUP_ENTITIES = [
     "marital_unit",
 ]
 
+_POPULATION_ID_COLUMNS = frozenset(US_ENTITY_ID_COLUMNS.values()) | frozenset(
+    US_PERSON_ENTITY_ID_COLUMNS.values()
+)
+
+
+def _hash_input_table(digest, entity, frame):
+    schema = [(str(name), str(dtype)) for name, dtype in frame.dtypes.items()]
+    digest.update(json.dumps([entity, len(frame), schema]).encode())
+    if len(frame.columns):
+        hashes = pd.util.hash_pandas_object(frame, index=False)
+        digest.update(hashes.to_numpy(dtype="<u8", copy=False).tobytes())
+
 
 class PolicyEngineUS(TaxBenefitModel):
     id: str = "policyengine-us"
@@ -63,9 +91,16 @@ us_model = PolicyEngineUS()
 
 
 class PolicyEngineUSLatest(MicrosimulationModelVersion):
+    """US runtime metadata with certification deferred until selected.
+
+    ``data_certification`` starts unset. Managed operations validate the current
+    runtime before exposing bundle provenance or using bundled data.
+    """
+
     country_code = "us"
     package_name = "policyengine-us"
     group_entities = US_GROUP_ENTITIES
+    defer_data_certification: ClassVar[bool] = True
 
     model: TaxBenefitModel = us_model
     version: str = None
@@ -137,6 +172,12 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         ],
     }
 
+    @property
+    def trace_tro(self) -> dict:
+        """Export bundle provenance only after current runtime certification."""
+        self.require_data_certification()
+        return super().trace_tro
+
     # --- Hooks -----------------------------------------------------------
     @classmethod
     def _get_runtime_data_build_metadata(cls) -> dict[str, Optional[str]]:
@@ -149,6 +190,9 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         return get_data_build_metadata() or {}
 
     def _load_system(self):
+        from policyengine.provenance.loaded import record_loaded_versions
+
+        record_loaded_versions(("spm-calculator",))
         from policyengine_us.system import system
 
         return system
@@ -162,8 +206,161 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
     def _dataset_class(self):
         return PolicyEngineUSDataset
 
+    @property
+    def release_bundle(self):
+        certification = self.require_data_certification()
+        bundle = super().release_bundle
+        bundle["model_version"] = certification.certified_for_model_version
+        return bundle
+
+    def _validate_cached_output(self) -> None:
+        self.require_data_certification()
+
+    def _scoped_input_tables(self, simulation: "Simulation") -> dict:
+        from spm_calculator.policyengine_adapter import validate_policyengine_inputs
+
+        dataset = simulation.dataset
+        if dataset.data is None:
+            dataset.load()
+        tables = dataset.data.entity_data
+        validate_policyengine_inputs(tables)
+        if simulation.scoping_strategy is None:
+            return tables
+        return simulation.scoping_strategy.apply(
+            entity_data=tables, group_entities=US_GROUP_ENTITIES, year=dataset.year
+        )
+
+    def _output_cache_identity(
+        self,
+        simulation: "Simulation",
+        recorded: Optional[dict] = None,
+        *,
+        scoped_tables: Optional[dict] = None,
+        input_variables: Optional[set[str]] = None,
+        runtime_packages: Optional[dict[str, str]] = None,
+    ) -> dict:
+        """Bind an output to the resolved request, consumed inputs and runtime."""
+        from policyengine.utils.parametric_reforms import build_reform_dict
+
+        dataset = simulation.dataset
+        if scoped_tables is None:
+            scoped_tables = self._scoped_input_tables(simulation)
+
+        # Keep the structural reforms' variable changes with the output so a
+        # cache lookup can recognise their inputs without building a country sim.
+        base_variables = self.variables_by_name.keys()
+        if input_variables is not None:
+            added = sorted(input_variables - base_variables)
+            removed = sorted(base_variables - input_variables)
+        else:
+            variable_changes = (
+                recorded.get("variable_changes", {})
+                if isinstance(recorded, dict)
+                else {}
+            )
+            added = variable_changes.get("added", [])
+            removed = variable_changes.get("removed", [])
+            input_variables = (base_variables | set(added)) - set(removed)
+
+        scope = simulation.scoping_strategy
+        legacy_profile = expected_profile_for_dataset(dataset)
+        stored_legacy = dataset.metadata.get(LEGACY_SPM_RECORD_KEY)
+        reforms = []
+        for reform in (simulation.policy, simulation.dynamic):
+            changes = build_reform_dict(reform) or {}
+            # Core uses period order to break ties with the same start date.
+            reforms.append(
+                {name: list(periods.items()) for name, periods in changes.items()}
+            )
+        digest = hashlib.sha256()
+        digest.update(
+            json.dumps(
+                [
+                    dataset.year,
+                    reforms,
+                    scope.model_dump(mode="json") if scope is not None else None,
+                    list(self.resolve_entity_variables(simulation).items()),
+                    dataset.metadata.get(RENAMES_RECORD_KEY),
+                    stored_legacy,
+                    legacy_profile.model_dump(mode="json") if legacy_profile else None,
+                ],
+                sort_keys=True,
+            ).encode()
+        )
+
+        # Legacy SPM validates or derives its declarations before scoping.
+        if legacy_profile is not None:
+            tables = dataset.data.entity_data
+            if stored_legacy is None:
+                person = tables["person"]
+                legacy_columns = {
+                    "person": [
+                        "person_id",
+                        person_link(person, "spm_unit"),
+                        person_link(person, "household"),
+                        "person_support_channel",
+                        "RELSHIPP",
+                        "is_household_head",
+                        "is_household_spouse",
+                        INDEPENDENCE_ROLE,
+                    ],
+                    "household": ["household_id", "TYPEHUGQ"],
+                }
+            else:
+                legacy_columns = {
+                    "person": [INDEPENDENCE_ROLE],
+                    "spm_unit": [UNIVERSE_VARIABLE],
+                }
+            for entity, columns in legacy_columns.items():
+                frame = pd.DataFrame(tables[entity])
+                _hash_input_table(
+                    digest, entity, frame.loc[:, frame.columns.isin(columns)]
+                )
+
+        pending_renames = pending_legacy_input_renames(dict.fromkeys(input_variables))
+        model_inputs = input_variables - _POPULATION_ID_COLUMNS
+        for entity, table in scoped_tables.items():
+            frame = pd.DataFrame(table)
+            columns = model_inputs | {
+                US_ENTITY_ID_COLUMNS[entity],
+                f"{entity}_weight",
+            }
+            if entity == "person":
+                for group, native in US_PERSON_ENTITY_ID_COLUMNS.items():
+                    columns.add(
+                        native if native in frame else US_ENTITY_ID_COLUMNS[group]
+                    )
+                if "would_claim_wic" in pending_renames and (
+                    "would_claim_wic" in frame
+                    and "takes_up_wic_if_eligible" not in frame
+                ):
+                    columns.add("person_support_channel")
+            columns.update(
+                legacy for legacy, live in pending_renames.items() if live not in frame
+            )
+            _hash_input_table(digest, entity, frame.loc[:, frame.columns.isin(columns)])
+
+        return {
+            "input_sha256": digest.hexdigest(),
+            "runtime_packages": runtime_packages or _us_runtime_versions(),
+            "variable_changes": {"added": added, "removed": removed},
+        }
+
+    def _matches_cached_output(
+        self, simulation: "Simulation", cached: "Simulation"
+    ) -> bool:
+        if cached.output_dataset is None:
+            return False
+        identity = cached.output_dataset.metadata.get("output_identity")
+        return identity == self._output_cache_identity(simulation, identity)
+
+    def load(self, simulation):
+        self._validate_cached_output()
+        return super().load(simulation)
+
     # --- run -------------------------------------------------------------
     def run(self, simulation: "Simulation") -> "Simulation":
+        self.require_data_certification()
         from policyengine_us import Microsimulation
 
         from policyengine.utils.parametric_reforms import (
@@ -173,32 +370,16 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         assert isinstance(simulation.dataset, PolicyEngineUSDataset)
 
+        runtime_packages = _us_runtime_versions()
         dataset = simulation.dataset
-        # Load from disk only when the caller did not already supply data.
-        # An unconditional reload discards caller-provided in-memory data
-        # and forced construction to persist datasets to disk (see the
-        # autosave removal in datasets.py).
-        if dataset.data is None:
-            dataset.load()
-
-        # Validate every entity before constructing either the reform or its
-        # baseline, so no set_input can suppress a canonical SPM formula.
-        from spm_calculator.policyengine_adapter import validate_policyengine_inputs
-
-        validate_policyengine_inputs(dataset.data.entity_data)
+        scoped_data = self._scoped_input_tables(simulation)
 
         # BACKWARD COMPATIBILITY (#597, #598): a legacy certified source
         # carries no SPM declarations. A year file cut from one stores them;
         # a run straight over one derives them now (see ``legacy_spm``).
         legacy_spm = legacy_spm_for_run(dataset)
 
-        # Apply regional scoping if specified
-        if simulation.scoping_strategy:
-            scoped_data = simulation.scoping_strategy.apply(
-                entity_data=dataset.data.entity_data,
-                group_entities=US_GROUP_ENTITIES,
-                year=dataset.year,
-            )
+        if simulation.scoping_strategy is not None:
             dataset = PolicyEngineUSDataset(
                 id=dataset.id + "_scoped",
                 name=dataset.name,
@@ -273,6 +454,16 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             # BACKWARD COMPATIBILITY (#597, #598): declarations derived from a
             # raw legacy source are set on the simulation and its baseline.
             set_declarations(microsim, legacy_spm.in_memory, [dataset.year])
+
+        input_variables = set(microsim.tax_benefit_system.variables)
+        if microsim.baseline is not None:
+            input_variables.update(microsim.baseline.tax_benefit_system.variables)
+        output_identity = self._output_cache_identity(
+            simulation,
+            scoped_tables=scoped_data,
+            input_variables=input_variables,
+            runtime_packages=runtime_packages,
+        )
 
         data = {
             "person": pd.DataFrame(),
@@ -355,6 +546,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         )
 
         output_metadata = {
+            "output_identity": output_identity,
             "spm_config": dict(microsim.spm_config),
             RENAMES_RECORD_KEY: dict(sorted(legacy_input_renames.items())),
         }
@@ -507,20 +699,6 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         microsim.build_from_populations(builder.populations)
 
-        id_columns = {
-            "person_id",
-            "household_id",
-            "person_household_id",
-            "spm_unit_id",
-            "person_spm_unit_id",
-            "family_id",
-            "person_family_id",
-            "tax_unit_id",
-            "person_tax_unit_id",
-            "marital_unit_id",
-            "person_marital_unit_id",
-        }
-
         stored_tables = {}
         stored_inputs: list[str] = []
         for entity_name, entity_df in [
@@ -551,7 +729,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                     microsim.set_input(live_name, dataset.year, df[column].values)
                     stored_inputs.append(live_name)
             for column in df.columns:
-                if column not in id_columns and column in system.variables:
+                if column not in _POPULATION_ID_COLUMNS and column in system.variables:
                     microsim.set_input(column, dataset.year, df[column].values)
                     stored_inputs.append(column)
 
@@ -568,15 +746,87 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         return apply_legacy_input_renames(microsim, {dataset.year: stored_tables})
 
 
+def _us_runtime_versions() -> dict[str, str]:
+    """Return package versions after checking them against the loaded runtime."""
+    import spm_calculator
+
+    from policyengine.provenance.loaded import loaded_versions
+
+    names = ("policyengine", "policyengine-us", "policyengine-core", "spm-calculator")
+    versions = {name: metadata.version(name) for name in names}
+    loaded = loaded_versions()
+    if spm_calculator.__version__ != versions["spm-calculator"] or any(
+        name in loaded and loaded[name] != version for name, version in versions.items()
+    ):
+        raise ValueError("Installed runtime changed after import")
+    return versions
+
+
+def _unmanaged_local_runtime_provenance(source):
+    """Record the local file hash and the versions of the loaded packages."""
+    from policyengine.utils.hashing import sha256_file
+
+    versions = _us_runtime_versions()
+    provenance = build_runtime_dataset_provenance(source.source_uri, source.path, None)
+    provenance.update(
+        data_selection="explicit_local_unmanaged",
+        compatibility_basis="unverified_explicit_local_unmanaged",
+        certified_by=None,
+        country_id="us",
+        model_package="policyengine-us",
+        model_version=versions["policyengine-us"],
+        policyengine_version=versions["policyengine"],
+        runtime_packages=versions,
+        runtime_dataset_sha256=sha256_file(Path(source.path)),
+    )
+    return provenance
+
+
+def _native_local_dataset(source, native_input_period):
+    """Set a native descriptor's clock before country input migrations."""
+    from policyengine_core.data import Dataset as CoreDataset
+    from policyengine_core.periods import ETERNITY, MONTH, YEAR, period
+
+    if Path(source.path).suffix != ".h5":
+        raise ValueError("native_input_period requires a .h5 TIME_PERIOD_ARRAYS file")
+    _require_self_contained_hdf5(source.path)
+    try:
+        descriptor = CoreDataset.from_file(source.path)
+    except IndexError as error:
+        # Core probes the first H5 root key before returning a descriptor.
+        raise ValueError("Native input data cannot be empty") from error
+    if descriptor.data_format != CoreDataset.TIME_PERIOD_ARRAYS:
+        raise ValueError("native_input_period requires TIME_PERIOD_ARRAYS data")
+    # Core infers the clock from the first field. Inspect the native structure
+    # without reading vector payloads, then replace that inference explicitly.
+    with descriptor.load() as arrays:
+        if len(arrays) == 0:
+            raise ValueError("Native input data cannot be empty")
+        for name, values in arrays.items():
+            if not hasattr(values, "keys") or len(values) == 0:
+                raise ValueError(f"Native input {name!r} must contain period arrays")
+            for key, vector in values.items():
+                declared = period(key)
+                if declared.unit not in (YEAR, MONTH, ETERNITY) or (
+                    declared.unit != ETERNITY and declared.size != 1
+                ):
+                    raise ValueError(f"Unsupported native input period {key!r}")
+                if not hasattr(vector, "shape") or len(vector.shape) != 1:
+                    raise ValueError(f"Native input {name!r}/{key} must be a vector")
+    descriptor.time_period = native_input_period
+    return descriptor
+
+
 def managed_microsimulation(
     *,
     dataset: Optional[str] = None,
     allow_unmanaged: bool = False,
     spm: Optional[SPMSelection] = None,
     scoping_strategy: Optional[RowFilterStrategy] = None,
+    native_input_period: Optional[str] = None,
     **kwargs,
 ):
-    """Construct a country-package Microsimulation pinned to this bundle.
+    """Construct a US microsimulation from managed or explicit local data.
 
     By default this enforces the dataset selection from the bundled
     ``policyengine.py`` release manifest. Arbitrary dataset URIs require
@@ -590,6 +840,12 @@ def managed_microsimulation(
     household cohort from every native projected year before financial
     calculations. This retains earlier supplied income for lookbacks. The
     unscoped constructor continues to own projection and reform timing.
+
+    Pass a four-digit year string such as ``native_input_period="2017"`` to
+    bind both defaults before the first country constructor for an explicit
+    local ``.h5`` TIME_PERIOD_ARRAYS file. The option preserves each array's
+    period. Projection and scoping options are incompatible with this argument.
+    The caller still selects the tax-benefit system and structural start date.
     """
 
     from policyengine_us import Microsimulation
@@ -599,6 +855,38 @@ def managed_microsimulation(
             "Pass `dataset=` directly to managed_microsimulation, not through "
             "**kwargs, so policyengine.py can enforce the release bundle."
         )
+
+    if native_input_period is not None:
+        if (
+            type(native_input_period) is not str
+            or len(native_input_period) != 4
+            or not native_input_period.isascii()
+            or not native_input_period.isdigit()
+            or not 1 <= int(native_input_period) <= 9999
+        ):
+            raise ValueError("native_input_period must be a four-digit annual period")
+        if (
+            not allow_unmanaged
+            or type(dataset) is not str
+            or "://" in dataset
+            or dataset in get_release_manifest("us").datasets
+            or not Path(dataset).expanduser().is_file()
+        ):
+            raise ValueError(
+                "native_input_period requires an explicit local unmanaged file"
+            )
+        if scoping_strategy is not None or "dataset_end_year" in kwargs:
+            raise ValueError(
+                "native_input_period cannot project or scope its input data"
+            )
+        for option in ("default_input_period", "default_calculation_period"):
+            if option in kwargs and kwargs[option] != native_input_period:
+                raise ValueError(f"{option} must match native_input_period")
+            kwargs[option] = native_input_period
+        if Path(dataset).suffix != ".h5":
+            raise ValueError(
+                "native_input_period requires a .h5 TIME_PERIOD_ARRAYS file"
+            )
 
     selection = resolve_spm_selection(spm)
     source = materialize_dataset(
@@ -621,7 +909,28 @@ def managed_microsimulation(
                 "Managed scoping does not support legacy SPM declarations."
             )
 
-    microsim = Microsimulation(dataset=source.path, spm=selection, **kwargs)
+    explicit_local = (
+        allow_unmanaged
+        and dataset is not None
+        and source.bundle_dataset is None
+        and "://" not in source.source_uri
+    )
+    if explicit_local and not Path(source.path).is_file():
+        raise ValueError(f"Explicit local US dataset must be a file: {source.path!r}")
+    local_provenance = (
+        _unmanaged_local_runtime_provenance(source) if explicit_local else None
+    )
+    constructor_dataset = source.path
+    if native_input_period is not None:
+        if not explicit_local:
+            raise ValueError(
+                "native_input_period requires an explicit local unmanaged file"
+            )
+        constructor_dataset = _native_local_dataset(source, native_input_period)
+        local_provenance["native_input_period"] = native_input_period
+    if explicit_local and native_input_period is None:
+        _require_self_contained_hdf5(source.path)
+    microsim = Microsimulation(dataset=constructor_dataset, spm=selection, **kwargs)
     scoping_record = None
     if scoping_strategy is not None:
         import gc
@@ -655,14 +964,22 @@ def managed_microsimulation(
         legacy_spm_record = declarations.record.model_copy(
             update={"model_mode": mode}
         ).model_dump(mode="json")
-    microsim.policyengine_bundle = dict(us_latest.release_bundle)
-    microsim.policyengine_bundle.update(
-        build_runtime_dataset_provenance(
-            source.source_uri,
-            source.path,
-            source.bundle_dataset,
+    if explicit_local:
+        after_provenance = _unmanaged_local_runtime_provenance(source)
+        if native_input_period is not None:
+            after_provenance["native_input_period"] = native_input_period
+        if after_provenance != local_provenance:
+            raise ValueError(
+                "Unmanaged local data or runtime changed during construction"
+            )
+        microsim.policyengine_bundle = local_provenance
+    else:
+        microsim.policyengine_bundle = dict(us_latest.release_bundle)
+        microsim.policyengine_bundle.update(
+            build_runtime_dataset_provenance(
+                source.source_uri, source.path, source.bundle_dataset
+            )
         )
-    )
     microsim.policyengine_bundle["spm"] = dict(microsim.spm_config)
     microsim.policyengine_bundle[RENAMES_RECORD_KEY] = dict(
         sorted(legacy_input_renames.items())
