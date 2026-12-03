@@ -32,7 +32,7 @@ import subprocess
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import requests
 
@@ -104,6 +104,15 @@ Download = Callable[[str, Path, dict[str, str]], None]
 
 class CompatibilityCheckError(ValueError):
     """The build does not pass the check against the model version."""
+
+
+class PinnedArtifact(NamedTuple):
+    """A microdata file of the build with the revision and SHA-256 it is
+    pinned to."""
+
+    artifact: DataReleaseArtifact
+    revision: str
+    sha256: str
 
 
 def total_problems(totals: dict[str, Any], variables: Iterable[str]) -> list[str]:
@@ -232,7 +241,10 @@ def _download_verified(
         )
 
 
-def _microdata_artifacts(artifacts: dict[str, DataReleaseArtifact]):
+def _microdata_artifacts(
+    artifacts: dict[str, DataReleaseArtifact],
+) -> dict[str, PinnedArtifact]:
+    """The build's microdata H5 files; each must name a revision and SHA-256."""
     microdata = {
         name: artifact
         for name, artifact in sorted(artifacts.items())
@@ -250,7 +262,10 @@ def _microdata_artifacts(artifacts: dict[str, DataReleaseArtifact]):
             f"Microdata files {unpinned} have no sha256 or revision in the "
             "manifest, so their bytes cannot be verified."
         )
-    return microdata
+    return {
+        name: PinnedArtifact(artifact, artifact.revision or "", artifact.sha256 or "")
+        for name, artifact in microdata.items()
+    }
 
 
 def _run_probe(
@@ -382,23 +397,22 @@ def check_build_compatibility(
     # 3. Each H5 file, verified against the manifest.
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     files: dict[str, Path] = {}
-    for name, artifact in microdata.items():
-        assert artifact.revision is not None and artifact.sha256 is not None
+    for name, (artifact, revision, sha256) in microdata.items():
         url = https_dataset_uri(
             artifact.repo_id,
             artifact.path,
-            artifact.revision,
+            revision,
             repo_type=artifact.repo_type or parts["repo_type"],
         )
         destination = work_dir / "data" / name / Path(artifact.path).name
-        _download_verified(download, url, destination, headers, artifact.sha256, name)
+        _download_verified(download, url, destination, headers, sha256, name)
         files[name] = destination
 
     # 4. The columns each file stores, and the build model's variables.
     evidence: dict[str, RegionalInputArtifactEvidence] = {}
     years: dict[str, int] = {}
     for name, path in files.items():
-        artifact = microdata[name]
+        artifact, revision, sha256 = microdata[name]
         try:
             periods = _stored_columns(path, model_package)
         except RegionalInputSurfaceError as exc:
@@ -407,8 +421,8 @@ def check_build_compatibility(
             repo_id=artifact.repo_id,
             repo_type=artifact.repo_type or parts["repo_type"],
             path=artifact.path,
-            revision=artifact.revision,
-            sha256=artifact.sha256,
+            revision=revision,
+            sha256=sha256,
             columns=sorted(
                 {column for columns in periods.values() for column in columns}
             ),
@@ -555,11 +569,11 @@ def check_build_compatibility(
         if artifact_problems:
             problems.extend(f"{name}: {problem}" for problem in artifact_problems)
             continue
-        artifact = microdata[name]
+        artifact, revision, sha256 = microdata[name]
         checks[name] = CompatibilityArtifactCheck(
             path=artifact.path,
-            revision=artifact.revision,
-            sha256=artifact.sha256,
+            revision=revision,
+            sha256=sha256,
             year=years[name],
             households=households,
             sample_households=expected_sample,

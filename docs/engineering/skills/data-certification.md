@@ -269,7 +269,8 @@ Either way, certification checks that the regional release serves the pinned
 model by its own build, its compatibility claims or a
 `--regional-compatibility-record` (a `--qualified-pair-id` names the primary
 release only), checks its core claims as for the primary release
-(below), and HEAD-checks every artifact it carries.
+(below; a `--regional-compatibility-record` names the core it ran instead),
+and HEAD-checks every artifact it carries.
 
 ### Certifying a build for a newer model with a compatibility check
 
@@ -327,7 +328,8 @@ country. A certificate says how it covers it:
   the release's claim; the warning, the certificate and its TRO say so.
 - **`core_binding: certified` (`--core-version`).** The certificate names the
   core (`certified_for_core_version`). Certification refuses a core that a
-  release neither was built with nor claims, and the strict check refuses a
+  release neither was built with nor claims, unless a qualified exact pair or
+  a compatibility check's record ran it, and the strict check refuses a
   pin that differs from the named core, so moving the core needs a
   re-certification first. A qualified exact pair and a compatibility check's
   record always bind their core.
