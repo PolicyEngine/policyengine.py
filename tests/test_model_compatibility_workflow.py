@@ -150,7 +150,7 @@ def test_plan_checks_each_countrys_newest_release_against_its_pinned_builds():
         "national_build": "populace-us-2024-spm-20260915",
         "local_area_release": "microcosm-us-2024-local",
         "local_area_build": "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z",
-        "branch": "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0",
+        "branch": "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0",
         "action": "check",
         "reason": None,
     }
@@ -163,7 +163,7 @@ def test_plan_checks_each_countrys_newest_release_against_its_pinned_builds():
     )
     assert (
         uk_entry["branch"]
-        == "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/policyengine-uk-2.180.0"
+        == "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/policyengine-uk-2.180.0"
     )
     assert uk_entry["action"] == "check"
 
@@ -194,7 +194,8 @@ def test_plan_skips_a_version_that_already_has_a_pull_request():
     def pull_request_exists(branch):
         asked.append(branch)
         return (
-            branch == "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+            branch
+            == "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
         )
 
     entries = script.plan_countries(
@@ -212,8 +213,8 @@ def test_plan_skips_a_version_that_already_has_a_pull_request():
     assert by_country["us"]["reason"] == "pull_request_exists"
     assert by_country["uk"]["action"] == "check"
     assert sorted(asked) == [
-        "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/policyengine-uk-2.180.0",
-        "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0",
+        "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/policyengine-uk-2.180.0",
+        "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0",
     ]
 
 
@@ -292,6 +293,35 @@ def test_plan_lists_a_country_whose_github_lookup_failed():
     assert by_country["uk"]["action"] == "check"
 
 
+def test_plan_checks_a_version_again_after_a_new_local_area_build_is_pinned():
+    """Pull requests for this version and national build that were checked
+    against another local-area build do not stop the check: the branch names
+    both builds."""
+
+    script = load_script()
+
+    def pull_request_exists(branch):
+        # Every earlier pull request names some other local-area build.
+        return (
+            "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z" not in branch
+        )
+
+    entries = script.plan_countries(
+        make_bundle(),
+        countries=["us"],
+        model_version="2.150.0",
+        newest_version=newest_versions(),
+        pull_request_exists=pull_request_exists,
+    )
+
+    assert entries[0]["action"] == "check"
+    assert entries[0]["branch"] == (
+        "certify/us/populace-us-2024-spm-20260915/"
+        "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/"
+        "policyengine-us-2.150.0"
+    )
+
+
 def test_plan_checks_a_named_version_for_one_country_without_asking_pypi():
     script = load_script()
 
@@ -311,7 +341,7 @@ def test_plan_checks_a_named_version_for_one_country_without_asking_pypi():
     assert entries[0]["model_version"] == "2.179.5"
     assert (
         entries[0]["branch"]
-        == "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/policyengine-uk-2.179.5"
+        == "certify/uk/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/policyengine-uk-2.179.5"
     )
     assert entries[0]["action"] == "check"
 
@@ -469,7 +499,9 @@ def test_plan_command_skips_a_branch_already_on_github(tmp_path, monkeypatch):
     )
 
     assert exit_code == 0
-    assert asked == ["certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"]
+    assert asked == [
+        "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
+    ]
     outputs = dict(
         line.split("=", 1) for line in github_output.read_text().splitlines()
     )
@@ -535,7 +567,7 @@ def test_pull_request_exists_lists_this_repositorys_pull_requests_from_the_branc
     monkeypatch,
 ):
     script = load_script()
-    branch = "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+    branch = "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
     one_pull_request = FakeRun("1\n")
     monkeypatch.setattr(script.subprocess, "run", one_pull_request)
 
@@ -562,7 +594,7 @@ def test_pull_request_exists_lists_this_repositorys_pull_requests_from_the_branc
 
 def test_remote_branch_exists_asks_origin_for_that_branch_only(monkeypatch):
     script = load_script()
-    branch = "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+    branch = "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
     listed = FakeRun(f"0123abcd\trefs/heads/{branch}\n")
     monkeypatch.setattr(script.subprocess, "run", listed)
 
@@ -666,7 +698,7 @@ def test_record_writes_the_result_a_later_drift_run_reads(tmp_path):
     assert record["failed_step"] is None
     assert (
         record["branch"]
-        == "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+        == "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
     )
     assert record["pull_request"] == (
         "https://github.com/PolicyEngine/policyengine.py/pull/900"
@@ -1115,7 +1147,7 @@ if [ '{name}' = gh ] && [ "$1" = pr ] && [ "$2" = create ]; then
   echo https://github.com/PolicyEngine/policyengine.py/pull/901
 fi
 """
-US_BRANCH = "certify/us/populace-us-2024-spm-20260915/policyengine-us-2.150.0"
+US_BRANCH = "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
 
 
 def run_pull_request_step(tmp_path, *, bodies=1, changed_lists=1):
