@@ -1,9 +1,8 @@
 # US Microcosm certification runbook
 
 Use this runbook to certify a new national US Microcosm release together with
-the shared ACS-local release used for state and congressional-district
-simulations. For now, state and district simulations use the national release
-instead; see the interim exception in Step 2. Read the
+the shared ACS-local release. State and congressional-district simulations use
+the shared ACS-local release through the bundle's regional routes. Read the
 [data certification](../skills/data-certification.md) skill first for
 validation semantics.
 
@@ -12,11 +11,10 @@ procedure itself is release-independent.
 
 ## When to use
 
-Both release manifests have been published to `policyengine/populace-us`, and
-the model version used by the national release is known. The national release
-will remain the default dataset; the local-area release will remain
-non-default and be selected only for supported regional runs (none while the
-interim exception in Step 2 holds).
+Use this procedure when both release manifests are available in
+`policyengine/populace-us` and you know the policyengine-us version to certify.
+The bundle selects the national release by default and routes supported
+regional runs to the ACS-local release.
 
 ## Prerequisites
 
@@ -29,14 +27,9 @@ interim exception in Step 2 holds).
 
 ## Step 1 — identify the releases
 
-Set values from the two published release manifests rather than copying an
-older certification:
-
-```
-NATIONAL_RELEASE_ID = populace-us-2024-<national-build>-<sha>-<timestamp>Z
-LOCAL_AREA_RELEASE_ID = populace-us-2024-<local-build>-<sha>-<timestamp>Z
-MODEL_VERSION = <policyengine-us version declared by the national release>
-```
+Choose a listed, non-withdrawn build for each release in the [public release index](https://huggingface.co/datasets/policyengine/populace-us/resolve/main/releases.json).
+Use each build's identifier and its publishing commit in the command below.
+Use the policyengine-us version that both builds support.
 
 The local-area manifest must declare `dataset_role: non_default_local_area`,
 `is_default: false`, no default datasets, and exactly one pinned H5 microdata
@@ -45,12 +38,10 @@ artifact.
 ## Step 2 — certify both releases
 
 ```bash
-python scripts/bundle.py certify-data \
-  --country us \
-  --data-producer populace \
-  --model-version "$MODEL_VERSION" \
-  --manifest-uri "hf://dataset/policyengine/populace-us@$NATIONAL_RELEASE_ID/releases/$NATIONAL_RELEASE_ID/release_manifest.json" \
-  --regional-manifest-uri "hf://dataset/policyengine/populace-us@$LOCAL_AREA_RELEASE_ID/releases/$LOCAL_AREA_RELEASE_ID/release_manifest.json"
+python scripts/bundle.py certify-data --country us --data-producer microcosm \
+  --manifest-uri "hf://dataset/policyengine/populace-us@<national-commit>/releases/microcosm-us-2024-national/<national-build>/release_manifest.json" \
+  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<local-commit>/releases/microcosm-us-2024-local/<local-build>/release_manifest.json" \
+  --model-version "<policyengine-us-version>"
 ```
 
 This one command:
@@ -61,7 +52,7 @@ This one command:
 - runs `generate(check=False)`, which re-normalizes `manifest.json` and
   updates `pyproject.toml` **only if the model pins moved**;
 - writes the changelog fragment
-  `changelog.d/certify-us-$NATIONAL_RELEASE_ID.changed.md`.
+  `changelog.d/certify-us-<national-build>.changed.md`.
 
 ## Step 3 — regenerate TRACE sidecars
 

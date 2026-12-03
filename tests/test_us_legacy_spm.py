@@ -516,10 +516,9 @@ def test_a_file_that_is_not_hdf5_is_out_of_date(tmp_path):
 
 def test_only_legacy_year_files_must_record_declarations(tmp_path):
     path = _empty_h5(tmp_path / "year.h5")
-    acs_local = us_datasets._expected_legacy_spm_profile("populace_us_2024_acs_local")
+    acs_local = us_datasets._expected_legacy_spm_profile(REBUILD.source_sha256)
     assert acs_local == expected_profile(REBUILD)
-    assert us_datasets._expected_legacy_spm_profile("populace_us_2024") is None
-    assert us_datasets._expected_legacy_spm_profile("hf://other/repo/x.h5") is None
+    assert us_datasets._expected_legacy_spm_profile(None) is None
     assert year_file_problem(path, acs_local) is not None
     # A Build O record is stale for the rebuild the bundle now certifies.
     write_record(path, _record())
@@ -541,9 +540,13 @@ def test_a_managed_dataset_is_recognised_by_its_uri_too():
 
     uri = resolve_dataset_reference("us", "populace_us_2024_acs_local")
     assert uri.startswith("hf://")
-    assert us_datasets._expected_legacy_spm_profile(uri) == expected_profile(REBUILD)
-    default_uri = resolve_dataset_reference("us", "populace_us_2024")
-    assert us_datasets._expected_legacy_spm_profile(default_uri) is None
+    assert us_datasets._managed_source_sha256(uri) == REBUILD.source_sha256
+    default_key = "populace_us_2024"
+    default_uri = resolve_dataset_reference("us", default_key)
+    assert us_datasets._managed_source_sha256(default_uri) == (
+        us_datasets._managed_source_sha256(default_key)
+    )
+    assert us_datasets._managed_source_sha256("hf://other/repo/x.h5") is None
 
 
 # --- Year-file frame guards -------------------------------------------------

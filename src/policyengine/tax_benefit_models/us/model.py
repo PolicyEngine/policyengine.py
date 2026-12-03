@@ -1,5 +1,4 @@
 import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 import pandas as pd
@@ -8,6 +7,7 @@ from microdf import MicroDataFrame
 from policyengine.core import TaxBenefitModel
 from policyengine.core.scoping_strategy import RowFilterStrategy
 from policyengine.provenance.dataset_materialization import (
+    DEFAULT_DATA_DIR,
     materialize_dataset,
 )
 from policyengine.tax_benefit_models.common import MicrosimulationModelVersion
@@ -605,23 +605,23 @@ def managed_microsimulation(
         "us",
         dataset,
         allow_unmanaged=allow_unmanaged,
+        data_dir=DEFAULT_DATA_DIR,
     )
-    # BACKWARD COMPATIBILITY (#597, #598): a legacy certified source carries
-    # no SPM declarations, so derive them from its stored evidence and set
-    # them on the simulation and its branches (see ``legacy_spm``).
-    legacy_spm_record = None
+    if scoping_strategy is not None and type(scoping_strategy) is not RowFilterStrategy:
+        raise ValueError("Managed scoping supports only RowFilterStrategy.")
+
+    microsim = Microsimulation(dataset=source.path, spm=selection, **kwargs)
+    # BACKWARD COMPATIBILITY (#597, #598): derive declarations from the full
+    # verified source, where the certified independence list matches the data.
+    # set_declarations aligns the results to the final simulation and branches.
     legacy_source = legacy_spm_source(
         source.bundle_dataset.sha256 if source.bundle_dataset else None
     )
-    if scoping_strategy is not None:
-        if type(scoping_strategy) is not RowFilterStrategy:
-            raise ValueError("Managed scoping supports only RowFilterStrategy.")
-        if legacy_source is not None:
-            raise ValueError(
-                "Managed scoping does not support legacy SPM declarations."
-            )
-
-    microsim = Microsimulation(dataset=source.path, spm=selection, **kwargs)
+    legacy_spm = None
+    if legacy_source is not None:
+        legacy_spm = derive_from_stored_tables(
+            legacy_source, microsim.dataset, data_dir=DEFAULT_DATA_DIR
+        )
     scoping_record = None
     if scoping_strategy is not None:
         import gc
@@ -646,10 +646,9 @@ def managed_microsimulation(
             dataset=scoped_dataset, spm=selection, **scoped_kwargs
         )
     legacy_input_renames = apply_legacy_input_renames_to_microsimulation(microsim)
-    if legacy_source is not None:
-        declarations, years = derive_from_stored_tables(
-            legacy_source, microsim.dataset, data_dir=Path(source.path).parent
-        )
+    legacy_spm_record = None
+    if legacy_spm is not None:
+        declarations, years = legacy_spm
         mode = prepare_microsimulation(microsim)
         set_declarations(microsim, declarations, years)
         legacy_spm_record = declarations.record.model_copy(

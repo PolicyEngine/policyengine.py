@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Collection
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
@@ -27,6 +28,14 @@ HF_REQUEST_TIMEOUT_SECONDS = 30
 PYPI_REQUEST_TIMEOUT_SECONDS = 30
 # Producer paths for these artifacts are relative to the release directory.
 RELEASE_SCOPED_ARTIFACT_KINDS = frozenset({"diagnostics", "evidence"})
+# Public selectors and their counterpart keys in earlier and newer bundles.
+# This index is for lookup only. The manifest records the actual artifact key.
+US_MICROCOSM_DATASET_ALIASES = {
+    "microcosm_us_2024": "populace_us_2024",
+    "populace_us_2024": "microcosm_us_2024",
+    "microcosm_us_2024_acs_local": "populace_us_2024_acs_local",
+    "populace_us_2024_acs_local": "microcosm_us_2024_acs_local",
+}
 
 #: Microcosm publishes each build once, in its own folder
 #: ``releases/<release>/<build>/``, and never changes it afterwards; a root
@@ -460,6 +469,54 @@ class CountryReleaseManifest(BaseModel):
     source_sha256: Optional[str] = Field(default=None, exclude=True)
     """Byte sha256 of the bundled manifest before Pydantic normalization."""
 
+    def bundled_dataset_key(self, dataset: str) -> str:
+        """Resolve a public selector to the key recorded in this bundle."""
+        return resolve_bundled_dataset_key(self.country_id, dataset, self.datasets)
+
+    def _dataset_uri(self, reference: ArtifactPathReference) -> str:
+        return build_hf_uri(
+            repo_id=reference.repo_id or self.data_package.repo_id,
+            path_in_repo=reference.path,
+            revision=reference.revision or _artifact_revision(self.data_package),
+        )
+
+    def bundled_dataset_key_for_uri(self, uri: str) -> Optional[str]:
+        """Return the bundle key for an exact URI with an unambiguous pin."""
+        if "://" not in uri:
+            return None
+        matches = {
+            key: reference
+            for key, reference in self.datasets.items()
+            if self._dataset_uri(reference) == uri
+        }
+        default_key = self.bundled_dataset_key(self.default_dataset)
+        if uri == self.default_dataset_uri and default_key in self.datasets:
+            matches[default_key] = self.datasets[default_key]
+        if not matches:
+            return None
+
+        pins = {
+            (
+                reference.sha256,
+                reference.repo_type or self.data_package.repo_type,
+                reference.metadata_sha256,
+                reference.data_package_name or self.data_package.name,
+            )
+            for reference in matches.values()
+        }
+        country = self.country_id.upper()
+        if len(pins) > 1:
+            raise ValueError(
+                f"{country} dataset URI {uri!r} matches conflicting bundle artifacts. "
+                f"Select one by its bundle key: {', '.join(sorted(matches))}."
+            )
+        key = default_key if default_key in matches else next(iter(matches))
+        if not matches[key].sha256:
+            raise ValueError(
+                f"{country} dataset URI {uri!r} is missing a bundle SHA-256."
+            )
+        return key
+
     @property
     def default_dataset_uri(self) -> str:
         if (
@@ -467,6 +524,9 @@ class CountryReleaseManifest(BaseModel):
             and self.certified_data_artifact.dataset == self.default_dataset
         ):
             return self.certified_data_artifact.uri
+        reference = self.datasets.get(self.bundled_dataset_key(self.default_dataset))
+        if reference is not None:
+            return self._dataset_uri(reference)
         return resolve_dataset_reference(self.country_id, self.default_dataset)
 
 
@@ -1325,23 +1385,37 @@ def _certify_available_data_release(
     )
 
 
+def resolve_bundled_dataset_key(
+    country_id: str, dataset: str, keys: Collection[str]
+) -> str:
+    """Prefer an exact key and fall back to its US alias when available."""
+    if country_id == "us" and dataset not in keys:
+        alias = US_MICROCOSM_DATASET_ALIASES.get(dataset)
+        if alias is not None and alias in keys:
+            return alias
+    return dataset
+
+
+def _is_explicit_local_path(dataset: str) -> bool:
+    return Path(dataset).expanduser().is_absolute() or dataset.startswith(
+        ("./", "../", f".{os.sep}", f"..{os.sep}")
+    )
+
+
 def resolve_dataset_reference(country_id: str, dataset: str) -> str:
     if "://" in dataset:
         return dataset
 
     manifest = get_release_manifest(country_id)
-    path_reference = manifest.datasets.get(dataset)
+    path_reference = manifest.datasets.get(manifest.bundled_dataset_key(dataset))
     if path_reference is not None:
-        return build_hf_uri(
-            repo_id=path_reference.repo_id or manifest.data_package.repo_id,
-            path_in_repo=path_reference.path,
-            revision=path_reference.revision
-            or _artifact_revision(manifest.data_package),
-        )
+        return manifest._dataset_uri(path_reference)
 
     local_path = Path(dataset).expanduser()
     if local_path.exists():
         return str(local_path)
+    if _is_explicit_local_path(dataset):
+        raise ValueError(f"{country_id.upper()} dataset file not found: {local_path}")
 
     data_release_manifest = get_data_release_manifest(country_id)
     artifact = data_release_manifest.artifacts.get(dataset)
@@ -1366,7 +1440,7 @@ def resolve_managed_dataset_reference(
     release manifest. Callers can:
 
     - omit `dataset` to use the certified default dataset for the bundle
-    - pass a logical dataset name present in the bundled/data-release manifests
+    - pass a logical dataset name in the bundle or its supported alias
 
     Direct URLs or raw Hugging Face references are treated as unmanaged unless
     `allow_unmanaged=True` is set explicitly.
@@ -1376,7 +1450,7 @@ def resolve_managed_dataset_reference(
     if dataset is None:
         return manifest.default_dataset_uri
 
-    if dataset in manifest.datasets:
+    if manifest.bundled_dataset_key(dataset) in manifest.datasets:
         return resolve_dataset_reference(country_id, dataset)
 
     local_path = Path(dataset).expanduser()

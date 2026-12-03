@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 import policyengine.provenance.dataset_materialization as dataset_source
+import policyengine.provenance.manifest as manifest
 from policyengine.provenance.dataset_materialization import (
     DatasetMaterializationError,
     DatasetSource,
@@ -138,3 +139,21 @@ def test_explicit_local_path_uses_local_strategy(tmp_path):
         path=str(local_path),
     )
     assert DatasetSource.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.parametrize("relative_path", ["./missing.h5", "../missing.h5"])
+def test_missing_explicit_relative_path_never_uses_catalog(
+    monkeypatch, tmp_path, relative_path
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    def unexpected_catalog(*args, **kwargs):
+        pytest.fail("Explicit local paths bypass catalog lookup")
+
+    monkeypatch.setattr(manifest, "get_data_release_manifest", unexpected_catalog)
+    with pytest.raises(ValueError, match=r"US dataset file not found: .*missing\.h5"):
+        materialize_dataset(
+            "us", relative_path, allow_unmanaged=True, data_dir=tmp_path
+        )

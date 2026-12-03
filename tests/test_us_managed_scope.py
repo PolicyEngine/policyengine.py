@@ -160,9 +160,7 @@ def test_refuses_conflicting_eternity_inputs_and_orphan_groups():
         scope_native_history(native, strategy)
 
 
-def test_unsupported_strategy_and_legacy_spm_fail_before_country_construction(
-    monkeypatch,
-):
+def test_unsupported_strategy_fails_before_country_construction(monkeypatch):
     import policyengine_us
 
     from policyengine.core.scoping_strategy import RegionGroupStrategy
@@ -176,9 +174,6 @@ def test_unsupported_strategy_and_legacy_spm_fail_before_country_construction(
     strategy = RowFilterStrategy(variable_name="state_fips", variable_value=41)
     with pytest.raises(ValueError, match="only RowFilterStrategy"):
         _managed(scoping_strategy=RegionGroupStrategy(members=[strategy]))
-    monkeypatch.setattr(us_model, "legacy_spm_source", lambda *args: object())
-    with pytest.raises(ValueError, match="legacy SPM"):
-        _managed(scoping_strategy=strategy)
 
 
 @pytest.mark.parametrize("reform", [False, True])

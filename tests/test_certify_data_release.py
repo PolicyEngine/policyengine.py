@@ -1,5 +1,6 @@
 """Tests for direct data-release certification."""
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -9,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from policyengine.provenance import manifest as provenance_manifest
 from policyengine.provenance.certification import (
     US_STATE_CODES,
     CertificationError,
@@ -630,8 +632,9 @@ class TestMergeUSLocalAreaReleaseManifest:
 
 
 class TestCertifyDataRelease:
+    @pytest.mark.parametrize("data_producer", ["microcosm", "populace", None])
     def test__given_fetched_microcosm_manifest__then_updates_bundle_manifest(
-        self, tmp_path
+        self, tmp_path, data_producer
     ):
         bundle_path = tmp_path / "manifest.json"
         bundle_path.write_text(json.dumps(_bundle_source_payload()) + "\n")
@@ -667,7 +670,7 @@ class TestCertifyDataRelease:
         ):
             result = certify_data_release(
                 country="uk",
-                data_producer="populace",
+                data_producer=data_producer,
                 manifest_uri=UK_MANIFEST_URI,
                 model_version="2.89.2",
                 bundle_path=bundle_path,
@@ -682,14 +685,21 @@ class TestCertifyDataRelease:
         assert release["source_manifest_uri"] == UK_MANIFEST_URI
         assert written["packages"]["policyengine-uk"]["version"] == "2.89.2"
         assert result.data_producer == "populace"
+        assert "  data-producer: populace" in result.summary().splitlines()
         assert result.dataset_count == 3
         assert result.build_id == UK_TAG
         assert result.bundle_path == bundle_path
 
+    @pytest.mark.parametrize("data_producer", ["populace", "microcosm"])
     def test__given_us_local_area_manifest__then_certifies_shared_regional_dataset(
-        self, tmp_path
+        self, tmp_path, monkeypatch, capsys, data_producer
     ):
-        bundle_path = tmp_path / "manifest.json"
+        bundle_script = _load_bundle_script(monkeypatch)
+        import certify_data_release as certifier
+
+        monkeypatch.setattr(certifier, "REPO_ROOT", tmp_path)
+        bundle_path = tmp_path / "src/policyengine/data/bundle/manifest.json"
+        bundle_path.parent.mkdir(parents=True)
         bundle_path.write_text(json.dumps(_bundle_source_payload()) + "\n")
         primary_response = MagicMock()
         primary_response.status_code = 200
@@ -730,17 +740,46 @@ class TestCertifyDataRelease:
                 return_value="9.9.9",
             ),
         ):
-            result = certify_data_release(
-                country="us",
-                data_producer="populace",
-                manifest_uri=MANIFEST_URI,
-                regional_manifest_uri=US_LOCAL_AREA_MANIFEST_URI,
-                model_version="1.723.0",
-                bundle_path=bundle_path,
+            assert (
+                bundle_script.main(
+                    [
+                        "certify-data",
+                        "--country",
+                        "us",
+                        "--data-producer",
+                        data_producer,
+                        "--manifest-uri",
+                        MANIFEST_URI,
+                        "--regional-manifest-uri",
+                        US_LOCAL_AREA_MANIFEST_URI,
+                        "--model-version",
+                        "1.723.0",
+                        "--no-generate",
+                    ]
+                )
+                == 0
             )
 
+        fragment = tmp_path / "changelog.d" / f"certify-us-{TAG}.changed.md"
+        manifest_sha256 = hashlib.sha256(primary_response.content).hexdigest()
+        assert capsys.readouterr().out == (
+            f"certified us: populace_us_2024 (5 datasets, build {TAG})\n"
+            f"  manifest: {MANIFEST_URI}\n"
+            f"  manifest sha256: {manifest_sha256}\n"
+            "  model: policyengine-us==1.723.0\n"
+            "  data-producer: populace\n"
+            f"  wrote: {bundle_path}\n"
+            f"changelog: {fragment}\n"
+        )
+        assert fragment.read_text() == (
+            f"Certify the US populace data release `{TAG}` (populace_us_2024, "
+            "policyengine-us 1.723.0) into the PolicyEngine bundle manifest.\n"
+        )
         written = json.loads(bundle_path.read_text())
         release = written["data_releases"]["us"]
+        assert release["data_producer"] == "populace"
+        assert release["default_dataset"] == "populace_us_2024"
+        assert release["certified_data_artifact"]["dataset"] == "populace_us_2024"
         assert release["source_manifest_uri"] == MANIFEST_URI
         assert release["regional_source_manifest_uri"] == US_LOCAL_AREA_MANIFEST_URI
         assert release["region_datasets"] == {
@@ -755,7 +794,96 @@ class TestCertifyDataRelease:
             release["datasets"]["populace_us_2024_acs_local"]["repo_type"] == "dataset"
         )
         assert release["regional_release_kind"] == "local_area"
-        assert result.dataset_count == 5
+
+    @pytest.mark.parametrize("keep_local_as_overlay", [False, True])
+    @pytest.mark.parametrize(
+        ("old_prefix", "new_prefix"),
+        [("populace", "microcosm"), ("microcosm", "populace")],
+    )
+    def test_recertification_warns_only_about_us_selectors_that_stop_resolving(
+        self, tmp_path, monkeypatch, keep_local_as_overlay, old_prefix, new_prefix
+    ):
+        old_national = f"{old_prefix}_us_2024"
+        old_local = f"{old_national}_acs_local"
+        new_national = f"{new_prefix}_us_2024"
+        new_local = f"{new_national}_acs_local"
+        unrelated = "retired_us_dataset"
+        bundle_path = tmp_path / "manifest.json"
+        bundle_path.write_text(json.dumps(_bundle_source_payload()))
+
+        monkeypatch.setattr(
+            "policyengine.provenance.certification.head_release_file",
+            lambda *args, **kwargs: True,
+        )
+        monkeypatch.setattr(
+            "policyengine.provenance.certification.fetch_pypi_wheel_metadata",
+            lambda *args: {"sha256": "d" * 64, "url": "https://example.test/wheel"},
+        )
+
+        def certify(national_name, local_name=None):
+            primary = _microcosm_manifest_payload_without_regions()
+            primary["default_datasets"]["national"] = national_name
+            national_artifacts = primary["artifacts"]
+            national_artifacts[national_name] = national_artifacts.pop(
+                "populace_us_2024"
+            )
+            responses = [_response(primary)]
+            if local_name is not None:
+                regional = _local_area_release_manifest_payload()
+                regional_artifacts = regional["artifacts"]
+                regional_artifacts[local_name] = regional_artifacts.pop(
+                    "populace_us_2024_acs_local"
+                )
+                responses.append(_response(regional))
+            with patch(
+                "policyengine.provenance.certification.requests.get",
+                side_effect=_without_releases_record(responses),
+            ):
+                return certify_data_release(
+                    country="us",
+                    data_producer="microcosm",
+                    manifest_uri=MANIFEST_URI,
+                    regional_manifest_uri=(
+                        US_LOCAL_AREA_MANIFEST_URI if local_name is not None else None
+                    ),
+                    drop_regional_release=local_name is None,
+                    model_version="1.723.0",
+                    bundle_path=bundle_path,
+                    check_artifacts=False,
+                )
+
+        certify(old_national, old_local)
+        previous = json.loads(bundle_path.read_text())
+        previous_datasets = previous["data_releases"]["us"]["datasets"]
+        previous_datasets[unrelated] = {
+            **previous_datasets[old_national],
+            "path": f"{unrelated}.h5",
+        }
+        if keep_local_as_overlay:
+            previous["dataset_overlays"] = {
+                "us": {new_local: previous_datasets[old_local]}
+            }
+        bundle_path.write_text(json.dumps(previous))
+
+        result = certify(new_national, None if keep_local_as_overlay else new_local)
+
+        updated = json.loads(bundle_path.read_text())
+        manifest = CountryReleaseManifest.model_validate(
+            _apply_dataset_overlays("us", updated["data_releases"]["us"], updated)
+        )
+        monkeypatch.setattr(
+            provenance_manifest, "get_release_manifest", lambda _: manifest
+        )
+        for old, new in [(old_national, new_national), (old_local, new_local)]:
+            assert old not in manifest.datasets
+            assert manifest.bundled_dataset_key(old) == new
+            assert provenance_manifest.resolve_managed_dataset_reference("us", old) == (
+                provenance_manifest.resolve_managed_dataset_reference("us", new)
+            )
+        assert [w for w in result.warnings if "no longer resolve" in w] == [
+            f"These US datasets no longer resolve by name: {unrelated}. "
+            "Re-add any that must stay loadable under dataset_overlays.us."
+        ]
 
     def test__given_us_without_data_producer__then_legacy_update_is_explicitly_unsupported(
         self, tmp_path
@@ -771,8 +899,9 @@ class TestCertifyDataRelease:
                 bundle_path=bundle_path,
             )
 
+    @pytest.mark.parametrize("producer", ["populace", "microcosm"])
     def test__given_bundle_wrapper_regional_args__then_forwards_to_certifier(
-        self, monkeypatch
+        self, monkeypatch, producer
     ):
         bundle_script = _load_bundle_script(monkeypatch)
         captured: dict[str, list[str]] = {}
@@ -791,7 +920,7 @@ class TestCertifyDataRelease:
                 "--country",
                 "us",
                 "--data-producer",
-                "populace",
+                producer,
                 "--manifest-uri",
                 MANIFEST_URI,
                 "--regional-manifest-uri",
@@ -814,7 +943,7 @@ class TestCertifyDataRelease:
             "--manifest-uri",
             MANIFEST_URI,
             "--data-producer",
-            "populace",
+            producer,
             "--model-version",
             "1.723.0",
             "--regional-manifest-uri",
@@ -1634,8 +1763,9 @@ class TestUKRegionalCertification:
             == "regional-audit.json"
         )
 
+    @pytest.mark.parametrize("data_producer", ["microcosm", "populace"])
     def test__given_bundle_wrapper_empty_reason__then_certifier_refuses_it(
-        self, monkeypatch, tmp_path, capsys
+        self, monkeypatch, tmp_path, capsys, data_producer
     ):
         bundle_script = _load_bundle_script(monkeypatch)
         spec = importlib.util.spec_from_file_location(
@@ -1673,6 +1803,8 @@ class TestUKRegionalCertification:
                     "certify-data",
                     "--country",
                     "uk",
+                    "--data-producer",
+                    data_producer,
                     "--manifest-uri",
                     UK_NATIONAL_URI,
                     "--model-version",
@@ -1691,6 +1823,7 @@ class TestUKRegionalCertification:
         assert isinstance(error.value.__context__, CertificationError)
         assert "needs a reason" in str(error.value.__context__)
         assert capsys.readouterr().out == ""
+        assert captured["data_producer"] == data_producer
         assert captured["regional_model_mismatch_reason"] == ""
         assert bundle_path.read_bytes() == original_bundle
 

@@ -1,17 +1,21 @@
 import hashlib
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 import policyengine.provenance.dataset_materialization as dataset_materialization
+import policyengine.provenance.manifest as release_manifest
 from policyengine.provenance.dataset_materialization import (
     DatasetMaterializationError,
     _resolve_bundle_dataset,
     _reuse_or_download_bundle_files,
+    materialize_dataset,
 )
 from policyengine.provenance.manifest import (
     CountryReleaseManifest,
     https_dataset_uri,
+    resolve_dataset_reference,
 )
 
 
@@ -228,6 +232,262 @@ def test_hash_failure_preserves_existing_destination(tmp_path):
         _download(manifest, tmp_path, _Session(_Response(b"wrong")))
 
     assert destination.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("valid_download", [False, True], ids=["mismatch", "match"])
+def test_explicit_bundle_uri_checks_pin_before_updating_raw_cache(
+    monkeypatch, tmp_path, valid_download
+):
+    manifest = _manifest()
+    key = "populace_uk_2023"
+    reference = manifest.datasets[key]
+    verified = b"certified"
+    reference.sha256 = _sha256(verified)
+    for module in (release_manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+    uri = resolve_dataset_reference("uk", key)
+    destination = tmp_path / reference.path
+    original = b"old"
+    destination.write_bytes(original)
+    payload = verified if valid_download else b"wrong"
+    session = _Session(_Response(payload))
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    if valid_download:
+        source = materialize_dataset(
+            "uk",
+            uri,
+            allow_unmanaged=True,
+            data_dir=tmp_path,
+            publish_legacy_basename=True,
+        )
+        assert source.bundle_dataset is not None
+        assert source.bundle_dataset.sha256 == reference.sha256
+        assert source.bundle_dataset.path == Path(source.path)
+        assert source.bundle_dataset.path != destination
+        assert source.bundle_dataset.path.read_bytes() == verified
+        assert source.bundle_dataset.source_uri == uri
+    else:
+        with pytest.raises(DatasetMaterializationError, match="sha256"):
+            materialize_dataset(
+                "uk",
+                uri,
+                allow_unmanaged=True,
+                data_dir=tmp_path,
+                publish_legacy_basename=True,
+            )
+
+    assert destination.read_bytes() == (verified if valid_download else original)
+    assert len(session.calls) == 1
+    assert session.calls[0][0].startswith("https://huggingface.co/datasets/")
+
+
+@pytest.mark.parametrize("valid_metadata", [False, True], ids=["mismatch", "match"])
+def test_explicit_bundle_uri_verifies_its_metadata_sidecar(
+    monkeypatch, tmp_path, valid_metadata
+):
+    manifest = _manifest()
+    key = "populace_uk_2023"
+    payload = b"certified"
+    metadata = b'{"year": 2023}'
+    reference = manifest.datasets[key]
+    reference.sha256 = _sha256(payload)
+    reference.metadata_sha256 = _sha256(metadata)
+    for module in (release_manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+    uri = resolve_dataset_reference("uk", key)
+    session = _Session(
+        _Response(payload),
+        _Response(metadata if valid_metadata else b"wrong"),
+    )
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    if valid_metadata:
+        source = materialize_dataset("uk", uri, allow_unmanaged=True, data_dir=tmp_path)
+        assert source.bundle_dataset.metadata_path == Path(
+            f"{source.path}.metadata.json"
+        )
+        assert source.bundle_dataset.metadata_path.read_bytes() == metadata
+    else:
+        with pytest.raises(DatasetMaterializationError, match="metadata.*sha256"):
+            materialize_dataset("uk", uri, allow_unmanaged=True, data_dir=tmp_path)
+
+    assert session.calls[1][0].endswith(f"/{reference.path}.metadata.json")
+    assert not (tmp_path / reference.path).exists()
+
+
+@pytest.mark.parametrize("use_default", [False, True], ids=["overlay", "default"])
+@pytest.mark.parametrize(
+    "field", ["sha256", "repo_type", "metadata_sha256", "data_package_name"]
+)
+def test_explicit_uri_refuses_conflicting_bundle_artifacts(
+    monkeypatch, tmp_path, field, use_default
+):
+    manifest = _manifest()
+    key = manifest.default_dataset if use_default else "populace_uk_2023"
+    reference = manifest.datasets[key]
+    manifest.datasets["duplicate"] = reference.model_copy(
+        update={
+            field: {
+                "repo_type": "dataset" if reference.repo_type != "dataset" else "model",
+                "data_package_name": "other-data",
+            }.get(field, "e" * 64)
+        }
+    )
+    for module in (release_manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+    session = _Session()
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    with pytest.raises(ValueError, match="matches conflicting bundle artifacts"):
+        materialize_dataset(
+            "uk",
+            resolve_dataset_reference("uk", key),
+            data_dir=tmp_path,
+            allow_unmanaged=not use_default,
+        )
+
+    assert session.calls == []
+    assert not list(tmp_path.iterdir())
+
+
+def test_same_basename_bundle_uris_preserve_each_pins_cache(tmp_path, monkeypatch):
+    payloads = [b"top level", b"first release", b"second release"]
+    manifest = _manifest_with_hash(_sha256(payloads[0]))
+    top = manifest.datasets[manifest.default_dataset]
+    keys = ["first", "second"]
+    for key, payload in zip(keys, payloads[1:], strict=True):
+        manifest.datasets[key] = top.model_copy(
+            update={"path": f"releases/{key}/{top.path}", "sha256": _sha256(payload)}
+        )
+    for module in (release_manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+    session = _Session(*(_Response(payload) for payload in payloads))
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    top_level = materialize_dataset("uk", data_dir=tmp_path)
+    first, second = [
+        materialize_dataset(
+            "uk",
+            resolve_dataset_reference("uk", key),
+            allow_unmanaged=True,
+            data_dir=tmp_path,
+        )
+        for key in keys
+    ]
+
+    assert (tmp_path / top.path).read_bytes() == payloads[0]
+    assert len({top_level.path, first.path, second.path}) == 3
+    for source, payload in zip((top_level, first, second), payloads, strict=True):
+        assert Path(source.path).read_bytes() == payload
+        assert source.bundle_dataset.sha256 == _sha256(payload)
+
+
+@pytest.mark.parametrize("collision", ["raw", "sidecar"])
+def test_legacy_basename_publication_preserves_another_bundled_artifact(
+    tmp_path, monkeypatch, collision
+):
+    top_payload, nested_payload = b"top level", b"nested release"
+    manifest = _manifest_with_hash(_sha256(top_payload))
+    top = manifest.datasets[manifest.default_dataset]
+    basename = top.path
+    if collision == "sidecar":
+        basename += ".metadata.json"
+        top.metadata_sha256 = _sha256(top_payload)
+    legacy = tmp_path / basename
+    legacy.write_bytes(top_payload)
+    manifest.datasets["nested"] = top.model_copy(
+        update={
+            "path": f"releases/nested/{basename}",
+            "sha256": _sha256(nested_payload),
+            "metadata_sha256": None,
+        }
+    )
+    for module in (release_manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+    session = _Session(_Response(nested_payload))
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    nested = materialize_dataset(
+        "uk",
+        resolve_dataset_reference("uk", "nested"),
+        allow_unmanaged=True,
+        data_dir=tmp_path,
+        publish_legacy_basename=True,
+    )
+
+    assert legacy.read_bytes() == top_payload
+    assert Path(nested.path).read_bytes() == nested_payload
+
+
+def test_runtime_pins_survive_managed_cache_replacement(tmp_path, monkeypatch):
+    first_payload, second_payload = b"first release", b"second release"
+    manifest = _manifest_with_hash(_sha256(first_payload))
+    reference = manifest.datasets[manifest.default_dataset]
+    for module in (release_manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+    session = _Session(_Response(first_payload), _Response(second_payload))
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    first = materialize_dataset("uk", data_dir=tmp_path)
+    reference.sha256 = _sha256(second_payload)
+    second = materialize_dataset("uk", data_dir=tmp_path)
+
+    assert (tmp_path / reference.path).read_bytes() == second_payload
+    assert Path(first.path).read_bytes() == first_payload
+    assert Path(second.path).read_bytes() == second_payload
+
+
+def test_runtime_does_not_reuse_a_symlink_as_the_verified_cache_path(
+    tmp_path, monkeypatch
+):
+    payload = b"verified"
+    manifest = _manifest_with_hash(_sha256(payload))
+    reference = manifest.datasets[manifest.default_dataset]
+    legacy = tmp_path / reference.path
+    legacy.write_bytes(payload)
+    monkeypatch.setattr(
+        dataset_materialization, "get_release_manifest", lambda _: manifest
+    )
+    session = _Session()
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+    verified_path = Path(materialize_dataset("uk", data_dir=tmp_path).path)
+    target = tmp_path / "linked.h5"
+    target.write_bytes(payload)
+    verified_path.unlink()
+    verified_path.symlink_to(target)
+
+    source = materialize_dataset("uk", data_dir=tmp_path)
+    target.write_bytes(b"changed")
+
+    assert Path(source.path).read_bytes() == payload
+    assert not Path(source.path).is_symlink()
+    assert session.calls == []
+
+
+def test_legacy_directory_symlink_cannot_replace_a_verified_bundle_file(
+    tmp_path, monkeypatch
+):
+    first_payload, nested_payload = b"verified", b"another artifact"
+    manifest = _manifest_with_hash(_sha256(first_payload))
+    top = manifest.datasets[manifest.default_dataset]
+    manifest.datasets["nested"] = top.model_copy(
+        update={"path": f"releases/{top.path}", "sha256": _sha256(nested_payload)}
+    )
+    monkeypatch.setattr(
+        dataset_materialization, "get_release_manifest", lambda _: manifest
+    )
+    session = _Session(_Response(first_payload), _Response(nested_payload))
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    verified = Path(materialize_dataset("uk", data_dir=tmp_path).path)
+    (tmp_path / "releases").symlink_to(verified.parent, target_is_directory=True)
+
+    with pytest.raises(DatasetMaterializationError, match="reserved cache directory"):
+        materialize_dataset("uk", "nested", data_dir=tmp_path)
+
+    assert verified.read_bytes() == first_payload
+    assert len(session.calls) == 1
 
 
 def test_download_passes_hugging_face_token(monkeypatch, tmp_path):

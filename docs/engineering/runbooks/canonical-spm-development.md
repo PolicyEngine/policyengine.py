@@ -167,11 +167,19 @@ Ordinary `check` passes for the staged draft; this is metadata consistency only.
    pass. Resolve the actual country/wrapper publication sequence with the
    coordinator; do not invent future versions to break that dependency.
    Refresh country and wrapper locks against real registry bytes.
-5. Certify the published data release through `scripts/bundle.py certify-data
-   --country us --data-producer populace --model-version
-   "$PUBLISHED_COUNTRY_VERSION" --manifest-uri "$PUBLISHED_RELEASE_MANIFEST_URI"`.
-   The URI must identify the actual immutable producer release. This command
-   updates the country pin and data metadata from real compatibility evidence.
+5. Certify the published national release with the ACS-local release that the
+   bundle will route regional simulations to. Use immutable producer manifest
+   URIs for both releases.
+
+   ```bash
+   python scripts/bundle.py certify-data --country us --data-producer microcosm \
+     --model-version "$PUBLISHED_COUNTRY_VERSION" \
+     --manifest-uri "$PUBLISHED_RELEASE_MANIFEST_URI" \
+     --regional-manifest-uri "$PUBLISHED_REGIONAL_RELEASE_MANIFEST_URI"
+   ```
+
+   This command updates the country pin and data metadata from the releases'
+   compatibility evidence.
    Regenerate bundle artifacts and TRACE sidecars, inspect full-manifest hash
    bindings, and run the required exact model/data tests. Staging an SPM hash
    changes the manifest bytes; old sidecar bindings cannot establish provenance

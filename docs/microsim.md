@@ -128,6 +128,7 @@ Microdata is stored as HDF5 on Hugging Face. `ensure_datasets` downloads, caches
 
 ```python
 datasets = pe.us.ensure_datasets(
+    datasets=["microcosm_us_2024"],
     years=[2024, 2026],
     data_folder="./data",  # local cache directory
 )
@@ -142,20 +143,55 @@ local-authority regions use its local-area release. **Enhanced FRS 2024–25**
 (`enhanced_frs_2024_25`, policyengine-uk-data 1.58.1) and **Microcosm UK 2023**
 remain available as named, non-default bundle datasets.
 
-PolicyEngine.py obtains the repository type, immutable revision, and SHA-256
-from the installed release bundle. An existing file in the configured data
-directory is reused only after hash verification.
+PolicyEngine.py verifies cached source artifacts against the installed bundle's
+SHA-256. It checks derived US year files against the year-file format, the
+input-renames register and any required legacy SPM declarations. Managed flat
+year files also need the source SHA-256 pinned by the bundle. When the bundle
+records more than one distinct source SHA-256 for a filename stem,
+PolicyEngine.py uses the source SHA-256 to keep the year files separate.
 
-List datasets already known to the country:
+For either US selector pair, `populace_us_2024` and `microcosm_us_2024` or
+`populace_us_2024_acs_local` and `microcosm_us_2024_acs_local`, the two names
+select the same artifact when the bundle lists just one of them. If the bundle
+records both spellings, each exact key selects its own artifact.
+`create_datasets`, `load_datasets` and `ensure_datasets` return dictionaries keyed
+by artifact filename stem and year. Request distinct artifacts with the same
+stem separately so their result keys stay unique.
+
+For local paths, the result key and year filename use the full filename stem,
+including any `@`. For example, `sample@local.h5` gives `sample@local_2024`
+and `sample@local_year_2024.h5`. Use the full key in lookups and rebuild older
+year files written under the shortened stem. `create_datasets` raises
+`ValueError` for a missing explicit local file before doing any writes, except
+when an earlier request can create the file or its symlink target. A current
+year file can still be loaded by an absolute or explicit relative source path
+or by its source symlink after the source file has been removed.
+
+Load the default dataset's current year files with `load_datasets`. For a
+bundled US dataset, PolicyEngine.py writes year files straight into the data
+folder unless the bundle records more than one distinct source SHA-256 for
+that filename stem. Each of these flat year files records its source SHA-256.
+`load_datasets` refuses one whose recorded hash is missing or differs from the
+bundle's pin. `ensure_datasets` regenerates it when given the bundle key or
+an exact URI identifying the pinned artifact. It uses the key by default and
+keeps the explicit URI's ordered raw-cache updates with `allow_unmanaged=True`.
+Validation and table loading use the same year-file snapshot.
 
 ```python
 pe.us.load_datasets()  # or pe.uk.load_datasets()
 ```
 
+When the bundle pins an artifact with the same filename stem, an unpinned
+request uses only its own subdirectory under `.policyengine-us-year-files/`,
+keyed by the resolved local path or the URI. A bare Hugging Face URI and its
+`@main` spelling use different subdirectories. Use
+`ensure_datasets(..., allow_unmanaged=True)` to build a missing or stale
+unpinned year file from its source.
+
 ### US local-area dataset
 
-Alongside the certified national default, the bundle registers a US dataset for
-finer geographic work: `populace_us_2024_acs_local`. It is a
+For finer geographic work, select the bundled US local-area dataset with
+`populace_us_2024_acs_local`. It is a
 Microcosm US 2024 build of roughly **1.6 million households** on an **ACS 2024
 multispine**, with each household **PUMA-assigned** to a 119th-Congress
 congressional district, county, and state, and calibrated to **state
@@ -173,7 +209,7 @@ import policyengine as pe
 sim = pe.us.managed_microsimulation(dataset="populace_us_2024_acs_local")
 ```
 
-Or materialize it as a `PolicyEngineUSDataset` for `Simulation`:
+Use `ensure_datasets` to materialize it as a `PolicyEngineUSDataset` for `Simulation`.
 
 ```python
 datasets = pe.us.ensure_datasets(datasets=["populace_us_2024_acs_local"], years=[2024])
@@ -197,6 +233,20 @@ ca = Simulation(
     scoping_strategy=RowFilterStrategy(variable_name="state_fips", variable_value=6),
 )
 ```
+
+For a native managed microsimulation, use the region's registered source and
+row filter together.
+
+```python
+region = pe.us.model.get_region("state/ca")
+ca = pe.us.managed_microsimulation(
+    dataset=region.dataset_path,
+    scoping_strategy=region.scoping_strategy,
+    allow_unmanaged=True,
+)
+```
+
+The same call works with a district such as `congressional_district/CA-01`.
 
 ### UK private data and raw h5 access
 
@@ -436,7 +486,12 @@ Settings that conflict are recorded as an error for that year, and raise when
 the response is calculated.
 
 For managed simulations, `sim.policyengine_bundle` records the actual source
-package, repository type, revision, verified SHA-256, and local path.
+package, repository type, revision, verified SHA-256, and local path. It also
+records this provenance when the explicit Hugging Face URI exactly matches a
+bundle pin. The model uses a pin-specific cache path with verified source bytes
+and any pinned metadata sidecar. US `managed_microsimulation` derives any
+registered legacy SPM declarations from the full source, then aligns them to
+the entity IDs in the selected cohort and its reform branches.
 
 ## Renamed inputs in stored data
 
@@ -486,14 +541,15 @@ under.
 `create_datasets` stamps each year file, after writing everything else, with
 the register it was cut under and a year-file format revision
 (`legacy_inputs.YEAR_FILE_STAMP_H5_DATASET`, UTF-8 JSON
-`{"register": {old: new, ...}, "revision": 1}`). `ensure_datasets` reuses a
-year file only when its stamp equals this release's exactly and its renames
-record lists only renames in the stamped register. Otherwise it logs why and
-creates the year files again; `load_datasets` refuses the file with the same
-reason, which names the renames the file may lack when its register is the
-cause. To decide, both read only the stamp and the record, never the tables
-or the source dataset. `legacy_inputs.year_file_stamp_problem(path)` returns
-the reason, or `None` for a current year file.
+`{"register": {old: new, ...}, "revision": 1}`). The stamp for a managed flat
+year file also contains `source_sha256`. `ensure_datasets` checks that the
+format revision and register match this release and that the renames record
+lists only renames in the stamped register. For managed flat files, it also
+checks that the stamp identifies the source pinned by the bundle. When a
+check fails, it logs why and creates the year files again. `load_datasets`
+refuses the file with the same reason, including any renames the file may
+lack. Both decide from file metadata without reading the tables or the
+source dataset.
 
 A year file is out of date when:
 
@@ -508,6 +564,10 @@ A year file is out of date when:
 - its register has an entry this release lacks, or maps an old name to
   another new name. It may store a new name this release's engine does not
   define, and a run skips any column the engine does not define;
+- it is a managed flat year file whose stored source SHA-256 is missing or
+  differs from the bundle's pin;
+- it records a source SHA-256 for a request whose cache path requires a stamp
+  without a source hash;
 - it has another format revision, or its stamp or record cannot be read.
 
 So any change to `LEGACY_INPUT_RENAMES` makes every year file out of date,

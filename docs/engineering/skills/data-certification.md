@@ -320,7 +320,7 @@ folder (it has `releases.json`), so give each manifest's folder at the commit
 that published it:
 
 ```bash
-python scripts/bundle.py certify-data --country us --data-producer populace \
+python scripts/bundle.py certify-data --country us --data-producer microcosm \
   --manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-national/<build>/release_manifest.json" \
   --regional-manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-local/<build>/release_manifest.json" \
   --model-version "<policyengine-us-version>"
@@ -362,7 +362,7 @@ exact target installed, then certify with the reason and the evidence.
   --limitation "<what the build model and the target differ in>" \
   --output regional-input-surface.json
 
-.venv/bin/python scripts/bundle.py certify-data --country us --data-producer populace \
+.venv/bin/python scripts/bundle.py certify-data --country us --data-producer microcosm \
   --manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-national/<build>/release_manifest.json" \
   --regional-manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-local/<build>/release_manifest.json" \
   --accept-regional-model-mismatch "<who accepted it and why>" \
