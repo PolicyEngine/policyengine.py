@@ -648,13 +648,10 @@ class FakeShell:
             country = argv[argv.index("--country") + 1]
             record = bundle["data_releases"][country]
             record["certification"]["data_build_id"] = "nat-b1"
-            on_record = bool(
-                {"--compatibility-record", "--regional-compatibility-record"}
-                & set(argv)
-            )
+            # The national basis comes from the national build's record alone.
             record["certification"]["compatibility_basis"] = (
                 "compatibility_checked_exact_pair"
-                if on_record
+                if "--compatibility-record" in argv
                 else "built_with_model_package"
             )
             # Like certify-data: a named core, or a record's, binds the
@@ -1066,13 +1063,22 @@ def test_build_without_a_record_outside_the_bound_core_is_refused_first(
     assert FakeShell.runs == []
 
 
+@pytest.mark.parametrize("with_worktree", [False, True], ids=["branch", "worktree"])
 def test_existing_local_branch_is_refused_before_the_worktree(
-    certify_build, monkeypatch, tmp_path
+    certify_build, monkeypatch, tmp_path, with_worktree
 ):
     monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
     checkout = bundle_checkout(tmp_path)
     branch = "certify/uk/nat-b1/policyengine-uk-2.200.0"
-    subprocess.run(["git", "branch", branch], cwd=checkout, check=True)
+    earlier = tmp_path / "earlier-run"
+    if with_worktree:
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "-b", branch, str(earlier)],
+            cwd=checkout,
+            check=True,
+        )
+    else:
+        subprocess.run(["git", "branch", branch], cwd=checkout, check=True)
     hub, _ = hub_for(certify_build, "uk")
     worktree = tmp_path / "second-try"
     args = certify_build.parse(
@@ -1086,9 +1092,15 @@ def test_existing_local_branch_is_refused_before_the_worktree(
 
     assert raised.type is certify_build.CertifyError
     message = str(raised.value)
-    assert f"git branch -D {branch}" in message
-    # A branch checked out in a worktree cannot be deleted, so that goes first.
-    assert message.index("git worktree remove") < message.index("git branch -D")
+    # A finished earlier run is pushed, not thrown away.
+    assert f"git -C {checkout} push -u origin {branch}" in message
+    assert f"git -C {checkout} branch -D {branch}" in message
+    if with_worktree:
+        # A branch checked out in a worktree cannot be deleted, so that goes first.
+        removal = f"git -C {checkout} worktree remove --force {earlier.resolve()}"
+        assert message.index(removal) < message.index("branch -D")
+    else:
+        assert "worktree remove" not in message
     assert not worktree.exists()
 
 
@@ -1118,8 +1130,12 @@ def test_failed_step_names_the_commands_that_clean_up(
 
     message = str(raised.value)
     assert message.startswith("certify-data exited 1")
-    assert f"git worktree remove --force {worktree}" in message
-    assert "git branch -D certify/uk/nat-b1/policyengine-uk-2.200.0" in message
+    # The commands work from any folder.
+    assert f"git -C {checkout} worktree remove --force {worktree}" in message
+    assert (
+        f"git -C {checkout} branch -D certify/uk/nat-b1/policyengine-uk-2.200.0"
+        in message
+    )
 
 
 @pytest.mark.parametrize(
@@ -1374,7 +1390,7 @@ def test_rewritten_constant_files_are_formatted(certify_build, monkeypatch, tmp_
 
     assert certify_outcome(certify_build, args, hub, checkout) == 0
 
-    # The US basis moved, and a longer literal can outgrow the line length.
+    # The US basis moved, and a rewritten literal changes the line's length.
     assert (checkout / "tests/test_release_manifests.py").read_text() == (
         BASIS_TESTS.replace(
             '            "legacy_compatible_model_package"\n',
@@ -1451,3 +1467,57 @@ def test_writer_check_lets_another_local_area_build_be_certified(
 
     assert found == []
     assert len(same) == 1 and same[0].startswith("#1 ")
+
+
+UK_BASIS_TESTS = """class TestBundle:
+    def test__given_uk_manifest__then_has_pinned_model_and_data_packages(self):
+        assert manifest.certification.compatibility_basis == "built_with_model_package"
+
+    def test__given_fixture__then_keeps_its_basis(self):
+        fixture = {"built_with_model_package": {"version": "2.179.2"}}
+        assert basis == "built_with_model_package"
+
+    def test__given_manifest_certification__then_release_bundle_exposes_it(self):
+        manifest = get_release_manifest("uk")
+        assert bundle["compatibility_basis"] == "built_with_model_package"
+"""
+
+
+def test_basis_moves_in_every_test_that_reads_the_countrys_bundle(
+    certify_build, tmp_path
+):
+    (tmp_path / "tests").mkdir()
+    tests = tmp_path / "tests/test_release_manifests.py"
+    tests.write_text(UK_BASIS_TESTS)
+
+    moved = certify_build.rewrite_basis_constant(
+        tmp_path, "uk", "built_with_model_package", "compatibility_checked_exact_pair"
+    )
+
+    assert moved is True
+    lines = tests.read_text().splitlines()
+    assert lines[2].endswith('== "compatibility_checked_exact_pair"')
+    # The fixture's key and its own basis stay as they are.
+    assert lines[3:8] == UK_BASIS_TESTS.splitlines()[3:8]
+    assert lines[-1].endswith('== "compatibility_checked_exact_pair"')
+
+
+def test_finished_run_without_push_says_how_to_push_it(
+    certify_build, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "uk")
+    worktree = tmp_path / "certify-worktree"
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--drop-regional-release",
+         "--base-ref", "HEAD", "--worktree", str(worktree), "--skip-writer-check",
+         "testing"]
+    )  # fmt: skip
+
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
+
+    printed = capsys.readouterr().out
+    branch = "certify/uk/nat-b1/policyengine-uk-2.200.0"
+    assert f"git -C {worktree} push -u origin {branch}" in printed
+    assert "gh pr create --draft" in printed
