@@ -9,6 +9,7 @@ loading a model accepts the certificate only for that build, model and core.
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -816,6 +817,45 @@ class TestScripts:
         assert CompatibilityRecord.model_validate_json(output.read_text()) == (
             _record()
         )
+
+    def test__given_check_compatibility__then_skips_country_model_imports(
+        self, monkeypatch, tmp_path
+    ):
+        """Importing .py must not build the installed country models: their
+        bundle certificate need not cover the installed model version."""
+
+        # setenv first, so teardown removes the value the script sets.
+        monkeypatch.setenv("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "unset by the test")
+        monkeypatch.delenv("POLICYENGINE_SKIP_COUNTRY_IMPORTS")
+        bundle_script = _load_script(monkeypatch, "bundle")
+        skip_values = []
+
+        def check(**kwargs):
+            skip_values.append(os.environ.get("POLICYENGINE_SKIP_COUNTRY_IMPORTS"))
+            return _record()
+
+        monkeypatch.setattr(
+            "policyengine.provenance.compatibility_check.check_build_compatibility",
+            check,
+        )
+
+        bundle_script.main(
+            [
+                "check-compatibility",
+                "--country",
+                "uk",
+                "--manifest-uri",
+                UK_MANIFEST_URI,
+                "--model-version",
+                TARGET_MODEL,
+                "--work-dir",
+                str(tmp_path / "work"),
+                "--output",
+                str(tmp_path / "record.json"),
+            ]
+        )
+
+        assert skip_values == ["1"]
 
     def test__given_certify_data_records__then_forwards_them(self, monkeypatch):
         bundle_script = _load_script(monkeypatch, "bundle")
