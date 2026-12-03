@@ -10,6 +10,8 @@ Fridays, and by hand for a named model version. It uses three commands:
     version named by hand. Leave out a country whose version the bundle
     already pins, or whose version already has a certification pull request
     or a pushed branch without one.
+    A country whose lookup fails is named in the ``unplanned`` output, and
+    the other country is still checked.
     Write the remaining countries as the check job's matrix, each with the
     national and local-area Microcosm builds the bundle pins and the branch
     ``certify/<country>/<national build>/<model package>-<version>``, the
@@ -110,6 +112,9 @@ def plan_countries(
     country, because the US and UK models are versioned separately. Without
     it, each country checks ``newest_version(<model package>)``.
 
+    A country whose lookup fails gets an entry with the action ``error`` and
+    the error as its reason; the other country is still planned.
+
     A version is left out when its branch already has a pull request, or when
     ``branch_exists`` says the branch was pushed without one (a run whose
     pull request step failed after the push): the push would fail, so the
@@ -128,54 +133,83 @@ def plan_countries(
 
     entries = []
     for country in countries:
-        model_package = _check_name(
-            "model package", bundle["countries"][country]["model_package"]
-        )
-        pinned_version = bundle["packages"][model_package]["version"]
-        version = _check_version(
-            model_version
-            if model_version is not None
-            else newest_version(model_package)
-        )
-        release = bundle["data_releases"][country]
-        national_release, national_build = release_and_build(
-            release["release_manifest_uri"]
-        )
-        if release.get("build_id") not in (None, national_build):
-            raise ValueError(
-                f"The {country} bundle pins build {release['build_id']!r} but its "
-                f"manifest address names {national_build!r}."
+        try:
+            entries.append(
+                _plan_country(
+                    bundle,
+                    country,
+                    model_version=model_version,
+                    newest_version=newest_version,
+                    pull_request_exists=pull_request_exists,
+                    branch_exists=branch_exists,
+                )
             )
-        local_area_release, local_area_build = release_and_build(
-            release["regional_release_manifest_uri"]
-        )
-        branch = certification_branch(country, national_build, model_package, version)
-
-        if version == pinned_version:
-            action, reason = "skip", "already_pinned"
-        elif pull_request_exists(branch):
-            action, reason = "skip", "pull_request_exists"
-        elif branch_exists is not None and branch_exists(branch):
-            action, reason = "skip", "branch_exists"
-        else:
-            action, reason = "check", None
-
-        entries.append(
-            {
-                "country": country,
-                "model_package": model_package,
-                "pinned_version": pinned_version,
-                "model_version": version,
-                "national_release": national_release,
-                "national_build": national_build,
-                "local_area_release": local_area_release,
-                "local_area_build": local_area_build,
-                "branch": branch,
-                "action": action,
-                "reason": reason,
-            }
-        )
+        except Exception as error:
+            # One country's lookup failing (PyPI, gh, git, its manifest entry)
+            # must not stop the other's check. The plan command names it, and
+            # the workflow fails the plan job after writing the matrix.
+            entries.append(
+                {
+                    "country": country,
+                    "action": "error",
+                    "reason": f"{type(error).__name__}: {error}",
+                }
+            )
     return entries
+
+
+def _plan_country(
+    bundle: Mapping[str, Any],
+    country: str,
+    *,
+    model_version: Optional[str],
+    newest_version: Callable[[str], str],
+    pull_request_exists: Callable[[str], bool],
+    branch_exists: Optional[Callable[[str], bool]],
+) -> dict[str, Any]:
+    model_package = _check_name(
+        "model package", bundle["countries"][country]["model_package"]
+    )
+    pinned_version = bundle["packages"][model_package]["version"]
+    version = _check_version(
+        model_version if model_version is not None else newest_version(model_package)
+    )
+    release = bundle["data_releases"][country]
+    national_release, national_build = release_and_build(
+        release["release_manifest_uri"]
+    )
+    if release.get("build_id") not in (None, national_build):
+        raise ValueError(
+            f"The {country} bundle pins build {release['build_id']!r} but its "
+            f"manifest address names {national_build!r}."
+        )
+    local_area_release, local_area_build = release_and_build(
+        release["regional_release_manifest_uri"]
+    )
+    branch = certification_branch(country, national_build, model_package, version)
+
+    if version == pinned_version:
+        action, reason = "skip", "already_pinned"
+    elif pull_request_exists(branch):
+        action, reason = "skip", "pull_request_exists"
+    elif branch_exists is not None and branch_exists(branch):
+        action, reason = "skip", "branch_exists"
+    else:
+        action, reason = "check", None
+
+    return {
+        "country": country,
+        "model_package": model_package,
+        "pinned_version": pinned_version,
+        "model_version": version,
+        "national_release": national_release,
+        "national_build": national_build,
+        "local_area_release": local_area_release,
+        "local_area_build": local_area_build,
+        "branch": branch,
+        "action": action,
+        "reason": reason,
+    }
 
 
 def newest_pypi_version(package: str) -> str:
@@ -427,6 +461,13 @@ def _summary(entries: Iterable[Mapping[str, Any]]) -> str:
         "|---|---|---|---|---|---|",
     ]
     for entry in entries:
+        if entry["action"] == "error":
+            reason = " ".join(entry["reason"].split()).replace("|", "\\|")
+            rows.append(
+                f"| {COUNTRY_LABELS[entry['country']]} | | | | | "
+                f"could not plan: {reason} |"
+            )
+            continue
         action = (
             entry["action"]
             if entry["reason"] is None
@@ -452,11 +493,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         branch_exists=remote_branch_exists,
     )
     to_check = [entry for entry in entries if entry["action"] == "check"]
+    unplanned = [entry["country"] for entry in entries if entry["action"] == "error"]
     _write_outputs(
         args.github_output,
         {
             "matrix": json.dumps(to_check, separators=(",", ":"), sort_keys=True),
             "any": "true" if to_check else "false",
+            "unplanned": ",".join(unplanned),
         },
     )
     summary = _summary(entries)

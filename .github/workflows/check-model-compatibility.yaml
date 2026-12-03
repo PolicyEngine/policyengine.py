@@ -45,10 +45,13 @@ on:
 permissions:
   contents: read
 
-# One run at a time, so two runs never push the same branch.
+# One run at a time, so two runs never push the same branch. Waiting runs
+# queue in order (up to 100): without queue: max, a newly queued run would
+# cancel the one already waiting.
 concurrency:
   group: check-model-compatibility
   cancel-in-progress: false
+  queue: max
 
 env:
   UV_VERSION: "0.13.4"
@@ -87,10 +90,19 @@ jobs:
             --model-version "$MODEL_VERSION" \
             --repository "$GITHUB_REPOSITORY" \
             --github-output "$GITHUB_OUTPUT"
+      # After the outputs are written, so the other country is still checked.
+      - name: Fail when a country could not be planned
+        if: steps.plan.outputs.unplanned != ''
+        env:
+          UNPLANNED: ${{ steps.plan.outputs.unplanned }}
+        run: |
+          echo "::error::Could not plan the check for: $UNPLANNED. The step above lists the error."
+          exit 1
 
   check:
     needs: plan
-    if: needs.plan.outputs.any == 'true'
+    # Also when the plan job failed for the other country.
+    if: ${{ !cancelled() && needs.plan.outputs.any == 'true' }}
     runs-on: ${{ vars.CERTIFY_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CERTIFY_RUNNER_X64 || 'ubuntu-latest' }}
     timeout-minutes: 300
     strategy:
