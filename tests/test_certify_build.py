@@ -1,0 +1,903 @@
+"""``scripts/bundle.py certify-build``: one certification command for a
+Microcosm build of either country, named by release and build."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "certify_build.py"
+BUNDLE = json.loads((ROOT / "src/policyengine/data/bundle/manifest.json").read_text())
+
+COMMIT_A = "a" * 40
+COMMIT_B = "b" * 40
+COMMIT_C = "c" * 40
+RELEASES = {
+    "us": ("microcosm-us-2024-national", "microcosm-us-2024-local"),
+    "uk": ("microcosm-uk-2024-25-national", "microcosm-uk-2024-25-dense"),
+}
+REPOS = {"us": "policyengine/populace-us", "uk": "policyengine/populace-uk-private"}
+MODEL_PACKAGES = {"us": "policyengine-us", "uk": "policyengine-uk"}
+
+
+def load_script(module_name: str, script: Path):
+    """Load a script as a module, registered so its dataclasses resolve."""
+    spec = importlib.util.spec_from_file_location(module_name, script)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def certify_build():
+    assert SCRIPT.exists(), "scripts/certify_build.py is missing"
+    return load_script("certify_build_under_test", SCRIPT)
+
+
+@pytest.fixture(scope="module")
+def bundle_script():
+    return load_script("bundle_script_under_test", ROOT / "scripts" / "bundle.py")
+
+
+# --- A Hub that answers from memory ------------------------------------------
+
+
+class HubAnswer:
+    def __init__(self, status_code=200, payload=None, content=None, next_url=None):
+        self.status_code = status_code
+        self._payload = payload
+        if content is None and payload is not None:
+            content = json.dumps(payload).encode()
+        self.content = content or b""
+        self.links = {"next": {"url": next_url}} if next_url else {}
+
+    def json(self):
+        return self._payload
+
+
+def releases_record(release, build, *, withdrawn=False, current=None):
+    return {
+        "schema_version": 1,
+        "default": release,
+        "releases": {
+            release: {
+                "role": "national",
+                "current": current
+                if current is not None
+                else (None if withdrawn else build),
+                "builds": {
+                    build: {
+                        "published_at": "2026-12-01T00:00:00Z",
+                        "withdrawn": withdrawn,
+                    }
+                },
+            }
+        },
+    }
+
+
+def folder_manifest(release, build, *, model="2.200.0", core="3.36.1"):
+    return {
+        "schema_version": 1,
+        "data_package": {"name": "microcosm-data", "version": "0.1.0"},
+        "release": release,
+        "build": build,
+        "built_at": "2026-12-01T00:00:00Z",
+        "built_with_model_package": {"name": "policyengine-uk", "version": model},
+        "built_with_core_package": {"name": "policyengine-core", "version": core},
+        "artifacts": {},
+    }
+
+
+class FakeHubSession:
+    """Answers the Hub's file, paths-info, commit and tree requests."""
+
+    def __init__(self, repo):
+        self.repo = repo
+        self.files = {}
+        self.records = {}
+        self.last_commits = {}
+        self.history_pages = [[]]
+        self.sizes = {}
+
+    def add_build(
+        self, release, build, commit, *, model="2.200.0", size=1000, manifest=None
+    ):
+        path = f"releases/{release}/{build}/release_manifest.json"
+        self.files[(path, commit)] = manifest or folder_manifest(
+            release, build, model=model
+        )
+        self.last_commits[path] = commit
+        self.sizes[(f"releases/{release}/{build}", commit)] = size
+
+    def get(self, url, headers=None, timeout=None):
+        hub = "https://huggingface.co"
+        resolve = f"{hub}/datasets/{self.repo}/resolve/"
+        commits = f"{hub}/api/datasets/{self.repo}/commits/main"
+        tree = f"{hub}/api/datasets/{self.repo}/tree/"
+        if url.startswith(resolve):
+            revision, path = url.removeprefix(resolve).split("/", 1)
+            if path == "releases.json" and revision == "main":
+                return HubAnswer(content=json.dumps(self.records).encode())
+            payload = self.files.get((path, revision))
+            return HubAnswer(404) if payload is None else HubAnswer(payload=payload)
+        if url.startswith(commits):
+            page = int(url.split("p=", 1)[1]) if "p=" in url else 0
+            next_url = (
+                f"{commits}?p={page + 1}"
+                if page + 1 < len(self.history_pages)
+                else None
+            )
+            entries = [{"id": commit} for commit in self.history_pages[page]]
+            return HubAnswer(payload=entries, next_url=next_url)
+        if url.startswith(tree):
+            revision, folder = url.removeprefix(tree).split("/", 1)
+            size = self.sizes.get((folder, revision), 0)
+            return HubAnswer(
+                payload=[{"type": "file", "path": f"{folder}/x.h5", "size": size}]
+            )
+        return HubAnswer(404)
+
+    def post(self, url, headers=None, timeout=None, data=None):
+        path = data["paths"]
+        commit = self.last_commits.get(path)
+        entries = (
+            [] if commit is None else [{"path": path, "lastCommit": {"id": commit}}]
+        )
+        return HubAnswer(payload=entries)
+
+
+def hub_for(certify_build, country, *, national_build="nat-b1", local_build="loc-b1"):
+    national_release, local_release = RELEASES[country]
+    session = FakeHubSession(REPOS[country])
+    record = releases_record(national_release, national_build)
+    record["releases"].update(releases_record(local_release, local_build)["releases"])
+    session.records = record
+    session.add_build(national_release, national_build, COMMIT_A)
+    session.add_build(local_release, local_build, COMMIT_B, model="2.199.0")
+    return certify_build.Hub(token=None, session=session), session
+
+
+# --- bundle.py and the arguments ---------------------------------------------
+
+
+def test_bundle_hands_certify_build_to_its_own_parser(bundle_script, capsys):
+    with pytest.raises(SystemExit) as raised:
+        bundle_script.main(["certify-build", "--help"])
+
+    assert raised.value.code == 0
+    help_text = capsys.readouterr().out
+    for option in (
+        "--national-build",
+        "--national-release",
+        "--local-area-build",
+        "--local-area-release",
+        "--keep-regional-release",
+        "--drop-regional-release",
+        "--model-version",
+        "--core-version",
+        "--in-place",
+        "--skip-writer-check",
+        "--co-author",
+        "--pr-body-footer",
+    ):
+        assert option in help_text
+
+
+def test_bundle_help_lists_certify_build(bundle_script, capsys):
+    with pytest.raises(SystemExit):
+        bundle_script.main(["--help"])
+
+    assert "certify-build" in capsys.readouterr().out
+
+
+BASE_ARGUMENTS = ["--country", "uk", "--national-build", "nat-b1"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--drop-regional-release", "--open-pr"], "--open-pr needs --push"),
+        (
+            ["--drop-regional-release", "--in-place", "--push"],
+            "does not go with --in-place",
+        ),
+        (
+            ["--drop-regional-release", "--national-data-commit", "abc123"],
+            "full 40-character commit",
+        ),
+        (["--local-area-build", "../escape"], "is not a release or build name"),
+        (
+            ["--drop-regional-release", "--local-area-release", "x"],
+            "go with --local-area-build",
+        ),
+        (
+            ["--drop-regional-release", "--co-author", "Someone"],
+            "one line, 'Name <email>'",
+        ),
+        ([], "one of the arguments"),
+        (["--drop-regional-release", "--keep-regional-release"], "not allowed with"),
+    ],
+)
+def test_arguments_refuse_incoherent_requests(certify_build, capsys, extra, message):
+    with pytest.raises(SystemExit) as raised:
+        certify_build.parse(BASE_ARGUMENTS + extra)
+
+    assert raised.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+# --- Reading a build from its folder -----------------------------------------
+
+
+def test_build_is_pinned_at_the_commit_that_published_its_folder(certify_build):
+    hub, _ = hub_for(certify_build, "uk")
+
+    build = certify_build.read_published_build(
+        hub, "uk", "microcosm-uk-2024-25-national", "nat-b1"
+    )
+
+    assert build.commit == COMMIT_A
+    assert (build.model, build.core) == ("2.200.0", "3.36.1")
+    assert build.folder_bytes == 1000
+    assert build.manifest_uri == (
+        f"hf://dataset/policyengine/populace-uk-private@{COMMIT_A}"
+        "/releases/microcosm-uk-2024-25-national/nat-b1/release_manifest.json"
+    )
+
+
+def test_build_not_listed_in_releases_json_is_refused(certify_build):
+    hub, _ = hub_for(certify_build, "uk")
+
+    with pytest.raises(certify_build.CertifyError, match="does not list build other"):
+        certify_build.read_published_build(
+            hub, "uk", "microcosm-uk-2024-25-national", "other"
+        )
+
+
+def test_withdrawn_build_is_refused(certify_build):
+    hub, session = hub_for(certify_build, "uk")
+    session.records = releases_record(
+        "microcosm-uk-2024-25-national", "nat-b1", withdrawn=True
+    )
+
+    with pytest.raises(certify_build.CertifyError, match="withdrawn"):
+        certify_build.read_published_build(
+            hub, "uk", "microcosm-uk-2024-25-national", "nat-b1"
+        )
+
+
+def test_manifest_naming_another_build_is_refused(certify_build):
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(
+        "microcosm-uk-2024-25-national",
+        "nat-b1",
+        COMMIT_A,
+        manifest=folder_manifest("microcosm-uk-2024-25-national", "nat-b2"),
+    )
+
+    with pytest.raises(certify_build.CertifyError, match="names release"):
+        certify_build.read_published_build(
+            hub, "uk", "microcosm-uk-2024-25-national", "nat-b1"
+        )
+
+
+def test_manifest_without_its_model_version_is_refused(certify_build):
+    hub, session = hub_for(certify_build, "uk")
+    manifest = folder_manifest("microcosm-uk-2024-25-national", "nat-b1")
+    del manifest["built_with_model_package"]
+    session.add_build(
+        "microcosm-uk-2024-25-national", "nat-b1", COMMIT_A, manifest=manifest
+    )
+
+    with pytest.raises(certify_build.CertifyError, match="built_with_model_package"):
+        certify_build.read_published_build(
+            hub, "uk", "microcosm-uk-2024-25-national", "nat-b1"
+        )
+
+
+def test_named_commit_must_be_in_mains_history(certify_build):
+    hub, session = hub_for(certify_build, "uk")
+    session.history_pages = [[COMMIT_A], [COMMIT_B]]
+
+    with pytest.raises(certify_build.CertifyError, match="not in main's history"):
+        certify_build.read_published_build(
+            hub, "uk", "microcosm-uk-2024-25-national", "nat-b1", commit=COMMIT_C
+        )
+
+
+def test_named_commit_on_a_later_page_of_mains_history_is_read(certify_build):
+    hub, session = hub_for(certify_build, "uk")
+    session.history_pages = [[COMMIT_A], [COMMIT_C]]
+    session.files[
+        (
+            "releases/microcosm-uk-2024-25-national/nat-b1/release_manifest.json",
+            COMMIT_C,
+        )
+    ] = folder_manifest("microcosm-uk-2024-25-national", "nat-b1")
+
+    build = certify_build.read_published_build(
+        hub, "uk", "microcosm-uk-2024-25-national", "nat-b1", commit=COMMIT_C
+    )
+
+    assert build.commit == COMMIT_C
+
+
+@pytest.mark.parametrize("country", ["us", "uk"])
+def test_release_names_default_to_the_bundles_pinned_releases(certify_build, country):
+    record = BUNDLE["data_releases"][country]
+
+    national = certify_build.pinned_national(record, REPOS[country])
+    local_area = certify_build.pinned_local_area(record, REPOS[country])
+
+    assert national.release == RELEASES[country][0]
+    assert local_area.release == RELEASES[country][1]
+    assert (
+        certify_build.default_release(None, national, "--national-release")
+        == (RELEASES[country][0])
+    )
+    assert (
+        certify_build.default_release("named", national, "--national-release")
+        == "named"
+    )
+
+
+# --- Checks before anything is written ---------------------------------------
+
+
+def fake_listing(monkeypatch, certify_build, pull_requests, branches=""):
+    def run(argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "list"]:
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps(pull_requests), stderr=""
+            )
+        if argv[:2] == ["git", "ls-remote"]:
+            return SimpleNamespace(returncode=0, stdout=branches, stderr="")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(certify_build.subprocess, "run", run)
+
+
+def test_writer_check_finds_a_pull_request_for_the_same_build_and_model(
+    certify_build, monkeypatch, tmp_path
+):
+    fake_listing(
+        monkeypatch,
+        certify_build,
+        [
+            {
+                "number": 1,
+                "title": "Certify policyengine-uk 2.200.0",
+                "body": "national `nat-b1`",
+                "headRefName": "a",
+            },
+            {
+                "number": 2,
+                "title": "Certify policyengine-uk 2.201.0",
+                "body": "national `nat-b1`",
+                "headRefName": "b",
+            },
+        ],
+    )
+
+    found = certify_build.writer_check(
+        tmp_path,
+        "certify/uk/nat-b1/policyengine-uk-2.200.0",
+        "nat-b1",
+        "policyengine-uk 2.200.0",
+    )
+
+    assert len(found) == 1 and found[0].startswith("#1 ")
+
+
+def test_writer_check_finds_the_branch_on_origin(certify_build, monkeypatch, tmp_path):
+    branch = "certify/uk/nat-b1/policyengine-uk-2.200.0"
+    fake_listing(
+        monkeypatch, certify_build, [], branches=f"{COMMIT_A}\trefs/heads/{branch}\n"
+    )
+
+    found = certify_build.writer_check(
+        tmp_path, branch, "nat-b1", "policyengine-uk 2.200.0"
+    )
+
+    assert found == [f"branch {branch} exists on origin"]
+
+
+def test_writer_check_refuses_when_pull_requests_cannot_be_listed(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        certify_build.subprocess,
+        "run",
+        lambda argv, **kwargs: SimpleNamespace(
+            returncode=1, stdout="", stderr="no auth"
+        ),
+    )
+
+    with pytest.raises(
+        certify_build.CertifyError, match="could not list .py pull requests"
+    ):
+        certify_build.writer_check(tmp_path, "b", "nat-b1", "policyengine-uk 2.200.0")
+
+
+def test_free_disk_below_the_builds_size_is_refused(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        certify_build.shutil,
+        "disk_usage",
+        lambda directory: SimpleNamespace(free=2_000_000_000),
+    )
+
+    with pytest.raises(certify_build.CertifyError, match="needs 7.0 GB"):
+        certify_build.check_free_disk(tmp_path / "not-yet", 7_000_000_000)
+    assert certify_build.check_free_disk(tmp_path, 1_000_000_000) == 2_000_000_000
+
+
+# --- Files certification changes ---------------------------------------------
+
+
+def git_repository(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    for command in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.name", "Tester"],
+        ["git", "config", "user.email", "tester@example.com"],
+    ):
+        subprocess.run(command, cwd=path, check=True)
+    return path
+
+
+def commit_all(path: Path, message: str = "base") -> None:
+    subprocess.run(["git", "add", "-A"], cwd=path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=path, check=True)
+
+
+def test_only_generated_files_are_committed(certify_build, tmp_path):
+    checkout = git_repository(tmp_path / "py")
+    for relative in ("pyproject.toml", "README.md", "tests/test_models.py"):
+        (checkout / relative).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / relative).write_text("old\n")
+    commit_all(checkout)
+    (checkout / "pyproject.toml").write_text("new\n")
+    (checkout / "tests/test_models.py").write_text("new\n")
+    (checkout / "changelog.d").mkdir()
+    (checkout / "changelog.d/certify-uk-nat-b1.changed.md").write_text("x\n")
+    (checkout / "notes.txt").write_text("operator notes\n")
+
+    assert certify_build.certification_changes(checkout, "uk", "nat-b1") == [
+        "changelog.d/certify-uk-nat-b1.changed.md",
+        "pyproject.toml",
+        "tests/test_models.py",
+    ]
+
+    (checkout / "README.md").write_text("changed by hand\n")
+    with pytest.raises(certify_build.CertifyError, match="README.md"):
+        certify_build.certification_changes(checkout, "uk", "nat-b1")
+
+
+def record_for(build, revision, model, built_with):
+    return {
+        "certification": {
+            "data_build_id": build,
+            "built_with_model_version": built_with,
+        },
+        "data_package": {"release_manifest_revision": revision, "version": "0.1.0"},
+        "model_package": {"version": model},
+    }
+
+
+def test_constants_move_to_the_new_builds_and_model(certify_build, tmp_path):
+    old = record_for("nat-old", COMMIT_A, "2.199.0", "2.199.0")
+    new = record_for("nat-new", COMMIT_C, "2.200.0", "2.200.0")
+    old_local = certify_build.BuildPin("loc", "loc-old", COMMIT_B)
+    new_local = certify_build.BuildPin("loc", "loc-new", "d" * 40)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_models.py").write_text(
+        f'NATIONAL = "nat-old"\nREVISION = "{COMMIT_A}"\nMODEL = "2.199.0"\n'
+        f'LOCAL = "releases/loc/loc-old/x"\nLOCAL_COMMIT = "@{COMMIT_B}"\n'
+        "UNQUOTED = nat-old\n"
+    )
+
+    changed = certify_build.rewrite_constants(
+        tmp_path, certify_build.constant_replacements(old, new, old_local, new_local)
+    )
+
+    assert changed == ["tests/test_models.py"]
+    assert (tmp_path / "tests/test_models.py").read_text() == (
+        f'NATIONAL = "nat-new"\nREVISION = "{COMMIT_C}"\nMODEL = "2.200.0"\n'
+        f'LOCAL = "releases/loc/loc-new/x"\nLOCAL_COMMIT = "@{"d" * 40}"\n'
+        "UNQUOTED = nat-old\n"
+    )
+
+
+def test_local_area_commit_shared_with_a_national_build_is_left_to_a_person(
+    certify_build,
+):
+    old = record_for("nat-old", COMMIT_A, "2.199.0", "2.199.0")
+    new = record_for("nat-new", COMMIT_C, "2.200.0", "2.200.0")
+    old_local = certify_build.BuildPin("loc", "loc-old", COMMIT_A)
+    new_local = certify_build.BuildPin("loc", "loc-new", COMMIT_B)
+
+    pairs = certify_build.constant_replacements(old, new, old_local, new_local)
+
+    assert (COMMIT_A, COMMIT_C) in pairs
+    assert (COMMIT_A, COMMIT_B) not in pairs
+    assert (
+        certify_build.shared_local_area_commit(old, new, old_local, new_local)
+        == COMMIT_A
+    )
+
+
+# --- The pull request body ---------------------------------------------------
+
+
+def body_context(country, **changes):
+    context = {
+        "country": country,
+        "national_build": "nat-b1",
+        "national_commit": COMMIT_A,
+        "local_area": None,
+        "model_label": f"{MODEL_PACKAGES[country]} 2.200.0",
+        "core": "3.36.1",
+        "core_binding": "bundle_pin",
+        "regional_summary": "local-area build `loc-b1`",
+        "basis": "compatibility_checked_exact_pair",
+        "base_commit": COMMIT_C,
+        "checks": [{"build": "nat-b1", "summary": "passed: no dropped columns"}],
+        "commands": ["python scripts/bundle.py certify-data --country uk"],
+        "uc_floor": "`passed`",
+        "uc_floor_passed": True,
+    }
+    context.update(changes)
+    return context
+
+
+def test_body_lists_the_check_results_and_asks_for_no_qualification_receipts(
+    certify_build,
+):
+    body = certify_build.pr_body(body_context("us"))
+
+    assert "`nat-b1`: passed: no dropped columns" in body
+    assert "compatibility_checked_exact_pair" in body
+    assert "qualification" not in body.lower()
+    assert "Universal Credit" not in body
+    assert "Needs a person" not in body
+
+
+def test_uk_body_asks_a_person_to_accept_a_failed_universal_credit_floor(
+    certify_build,
+):
+    body = certify_build.pr_body(
+        body_context(
+            "uk", uc_floor="`FAILED`", uc_floor_passed=False, footer="Made by a tool"
+        )
+    )
+
+    assert "Universal Credit floor (weighted national totals" in body
+    assert "- [ ] **Universal Credit floor.**" in body
+    assert body.rstrip().endswith("Made by a tool")
+
+
+def test_commit_credits_only_the_named_co_authors(certify_build):
+    assert certify_build.commit_message("Certify x") == "Certify x"
+    assert certify_build.commit_message("Certify x", co_authors=["A B <a@b.c>"]) == (
+        "Certify x\n\nCo-Authored-By: A B <a@b.c>"
+    )
+
+
+# --- The whole command -------------------------------------------------------
+
+
+CHECK_RECORD = {
+    "defaulted_inputs": ["is_disabled"],
+    "never_modelled_columns": ["old_flag", "older_flag"],
+    "artifacts": {
+        "national": {"path": "x.h5", "households": 20000, "sample_households": 2000}
+    },
+}
+
+
+class FakeShell:
+    """Records each command; runs git and gh for real, imitates the rest."""
+
+    runs: list[list[str]] = []
+
+    def __init__(self, cwd, log):
+        self.cwd = cwd
+        self.argvs = []
+        FakeShell.runs = self.argvs
+
+    def public_commands(self, home=None):
+        return [" ".join(argv) for argv in self.argvs]
+
+    def __call__(self, argv, *, step, env=None, check=True, credentials=True):
+        self.argvs.append(list(argv))
+        if argv[0] == "git":
+            subprocess.run(argv, cwd=self.cwd, check=True)
+        elif "certify-data" in argv:
+            bundle_path = self.cwd / "src/policyengine/data/bundle/manifest.json"
+            bundle = json.loads(bundle_path.read_text())
+            country = argv[argv.index("--country") + 1]
+            record = bundle["data_releases"][country]
+            record["certification"]["data_build_id"] = "nat-b1"
+            record["certification"]["compatibility_basis"] = (
+                "compatibility_checked_exact_pair"
+            )
+            bundle_path.write_text(json.dumps(bundle))
+            (self.cwd / "changelog.d").mkdir(exist_ok=True)
+            (self.cwd / f"changelog.d/certify-{country}-nat-b1.changed.md").write_text(
+                "x\n"
+            )
+        elif "check_uk_uc_floor.py" in argv[1]:
+            receipt = {
+                "check": "uk_uc_floor",
+                "passed": True,
+                "measures": [
+                    {"name": "benefit_units", "ratio": 1.0, "passed": True},
+                    {"name": "spend", "ratio": 1.0, "passed": True},
+                ],
+            }
+            Path(argv[argv.index("--output") + 1]).write_text(json.dumps(receipt))
+        elif "check-compatibility" in argv:
+            record = Path(argv[argv.index("--output") + 1])
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(CHECK_RECORD))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def bundle_checkout(tmp_path: Path) -> Path:
+    checkout = git_repository(tmp_path / "py")
+    bundle_path = checkout / "src/policyengine/data/bundle/manifest.json"
+    bundle_path.parent.mkdir(parents=True)
+    bundle_path.write_text(json.dumps(BUNDLE))
+    commit_all(checkout)
+    return checkout
+
+
+def step_names(runs):
+    names = []
+    for argv in runs:
+        if argv[0] == "uv":
+            names.append(f"uv {argv[1]}")
+        elif argv[0] == "git":
+            names.append(f"git {argv[1]}")
+        elif "-m" in argv and "pytest" in argv:
+            names.append("snapshots")
+        else:
+            names.append(
+                next(
+                    argument
+                    for argument in argv[1:]
+                    if not argument.startswith("-") and argument != "scripts/bundle.py"
+                ).split("/")[-1]
+            )
+    return names
+
+
+@pytest.mark.parametrize("country", ["us", "uk"])
+def test_in_place_run_checks_both_builds_then_certifies_without_committing(
+    certify_build, monkeypatch, tmp_path, country
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, country)
+    args = certify_build.parse(
+        ["--country", country, "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--model-version", "2.200.0", "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    code = certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    assert code == 0
+    expected = [
+        "uv sync",
+        "check-compatibility",
+        "check-compatibility",
+        "certify-data",
+        "uv lock",
+        "uv sync",
+        "release_lock.py",
+        "generate",
+        "snapshots",
+        "check",
+    ] + (["check_uk_uc_floor.py"] if country == "uk" else [])
+    assert step_names(FakeShell.runs) == expected
+    checks = [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+    national_uri, local_uri = (
+        argv[argv.index("--manifest-uri") + 1] for argv in checks
+    )
+    assert national_uri.endswith(
+        f"@{COMMIT_A}/releases/{RELEASES[country][0]}/nat-b1/release_manifest.json"
+    )
+    assert local_uri.endswith(
+        f"@{COMMIT_B}/releases/{RELEASES[country][1]}/loc-b1/release_manifest.json"
+    )
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    assert certify_data[certify_data.index("--regional-manifest-uri") + 1] == local_uri
+    assert certify_data[certify_data.index("--model-version") + 1] == "2.200.0"
+    assert "--core-version" not in certify_data
+    assert "--data-producer" in certify_data
+    # The national build was made with 2.200.0, so it is certified without a
+    # record; the local-area build was made with 2.199.0, so on its record.
+    assert "--compatibility-record" not in certify_data
+    assert certify_data[certify_data.index("--regional-compatibility-record") + 1] == (
+        str(tmp_path / "out" / "py.compatibility" / "loc-b1.record.json")
+    )
+    head = subprocess.run(
+        ["git", "log", "--oneline"],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert len(head.splitlines()) == 1
+    # A job that commits the result itself stages exactly these paths.
+    assert (tmp_path / "out" / "py.changed-paths.txt").read_text().splitlines() == [
+        f"changelog.d/certify-{country}-nat-b1.changed.md",
+        "src/policyengine/data/bundle/manifest.json",
+    ]
+    body = (tmp_path / "out" / "py.pr-body.md").read_text()
+    assert f"{MODEL_PACKAGES[country]} 2.200.0" in body
+    assert "`nat-b1`: passed; no stored column dropped" in body
+    assert "1 input takes a default (`is_disabled`)" in body
+    assert "2000 of 20000 households in `x.h5`" in body
+
+
+def test_each_build_made_with_another_model_is_certified_on_its_record(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
+    args = certify_build.parse(
+        ["--country", "us", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--model-version", "2.201.0", "--core-version", "3.37.0",
+         "--in-place", "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    code = certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    assert code == 0
+    work_dir = tmp_path / "out" / "py.compatibility"
+    checks = [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+    assert len(checks) == 2
+    for argv, build in zip(checks, ("nat-b1", "loc-b1")):
+        assert argv[argv.index("--model-version") + 1] == "2.201.0"
+        assert argv[argv.index("--core-version") + 1] == "3.37.0"
+        assert argv[argv.index("--work-dir") + 1] == str(work_dir)
+        assert argv[argv.index("--output") + 1] == str(
+            work_dir / f"{build}.record.json"
+        )
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    assert certify_data[certify_data.index("--compatibility-record") + 1] == str(
+        work_dir / "nat-b1.record.json"
+    )
+    assert certify_data[certify_data.index("--regional-compatibility-record") + 1] == (
+        str(work_dir / "loc-b1.record.json")
+    )
+    assert certify_data[certify_data.index("--core-version") + 1] == "3.37.0"
+
+
+def test_check_summary_names_what_the_check_found(certify_build):
+    record = {
+        "defaulted_inputs": [f"input_{number}" for number in range(12)],
+        "never_modelled_columns": [],
+        "artifacts": {},
+    }
+
+    summary = certify_build.check_summary(record)
+
+    assert summary.startswith(
+        "passed; no stored column dropped; 12 inputs take defaults"
+    )
+    assert "`input_9` and 2 more" in summary
+    assert "the model reads every stored column" in summary
+
+
+def test_worktree_run_commits_on_a_new_branch_with_the_named_co_author(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "uk")
+    worktree = tmp_path / "certify-worktree"
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--drop-regional-release",
+         "--base-ref", "HEAD", "--worktree", str(worktree), "--skip-writer-check",
+         "testing", "--co-author", "A B <a@b.c>"]
+    )  # fmt: skip
+
+    code = certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    assert code == 0
+    branch = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert branch == "certify/uk/nat-b1/policyengine-uk-2.200.0"
+    message = subprocess.run(
+        ["git", "log", "-1", "--format=%B"],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert message.startswith(
+        "Certify Microcosm UK build nat-b1 for policyengine-uk 2.200.0"
+    )
+    assert "Co-Authored-By: A B <a@b.c>" in message
+    committed = subprocess.run(
+        ["git", "show", "--name-only", "--format=", "HEAD"],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert committed == [
+        "changelog.d/certify-uk-nat-b1.changed.md",
+        "src/policyengine/data/bundle/manifest.json",
+    ]
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    assert "--drop-regional-release" in certify_data
+    assert not any(argv[:2] == ["git", "push"] for argv in FakeShell.runs)
+    assert sum("check-compatibility" in argv for argv in FakeShell.runs) == 1
+
+
+def test_keep_regional_release_reads_the_bundles_local_area_build_at_its_commit(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    pinned = certify_build.pinned_local_area(BUNDLE["data_releases"]["uk"], REPOS["uk"])
+    hub, session = hub_for(certify_build, "uk", local_build=pinned.build)
+    session.history_pages = [[pinned.commit]]
+    session.files[
+        (
+            f"releases/{pinned.release}/{pinned.build}/release_manifest.json",
+            pinned.commit,
+        )
+    ] = folder_manifest(pinned.release, pinned.build)
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--keep-regional-release",
+         "--in-place", "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    assert (
+        certify_data[certify_data.index("--regional-manifest-uri") + 1]
+        == (BUNDLE["data_releases"]["uk"]["regional_source_manifest_uri"])
+    )
+
+
+def test_in_place_run_refuses_a_checkout_with_changed_files(certify_build, tmp_path):
+    checkout = bundle_checkout(tmp_path)
+    (checkout / "src/policyengine/data/bundle/manifest.json").write_text("{}")
+    hub, _ = hub_for(certify_build, "uk")
+    args = certify_build.parse(
+        [
+            "--country",
+            "uk",
+            "--national-build",
+            "nat-b1",
+            "--drop-regional-release",
+            "--in-place",
+        ]
+    )
+
+    with pytest.raises(certify_build.CertifyError, match="no changes to tracked files"):
+        certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
