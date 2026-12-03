@@ -100,7 +100,9 @@ def _run_import_probe(cwd, scripts_dir, names, *, warm=False):
             check=False,
         )
     except subprocess.TimeoutExpired:
-        pytest.fail("Import probe timed out after 300 seconds", pytrace=False)
+        raise pytest.fail.Exception(
+            "Import probe timed out after 300 seconds", pytrace=False
+        ) from None
     if result.returncode:
         pytest.fail(
             f"Import probe exited with status {result.returncode}", pytrace=False
@@ -108,7 +110,9 @@ def _run_import_probe(cwd, scripts_dir, names, *, warm=False):
     try:
         return json.loads(result.stdout.splitlines()[-1])
     except (IndexError, UnicodeDecodeError, json.JSONDecodeError):
-        pytest.fail("Import probe returned invalid JSON", pytrace=False)
+        raise pytest.fail.Exception(
+            "Import probe returned invalid JSON", pytrace=False
+        ) from None
 
 
 @pytest.fixture(scope="module")
