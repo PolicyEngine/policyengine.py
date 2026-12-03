@@ -1,3 +1,17 @@
+## [6.20.5] - 2026-12-02
+
+### Fixed
+
+- US simulations built from a dataset (`Simulation(dataset=...)`) list every stored ID and dataset column in the country simulation's `input_variables`, for the reform simulation and its baseline. Since 6.0.0 the US model constructs the country simulation empty and stores the dataset afterwards, and policyengine-core fills the list only at construction, so it held none of the dataset's ordinary columns: only mapped legacy inputs and legacy SPM declarations were listed, plus, in the reform simulation, the five behavioral-response inputs policyengine-us always adds (such as `employment_income_before_lsr`). `marginal_tax_rate` calculates in a copy of the simulation after deleting every value whose variable is not listed, so its copies lost age, location, Social Security and the other dataset inputs. A 67-year-old in Wake County, North Carolina, with $15,000 of earnings and $24,000 of Social Security in 2026 had a `marginal_tax_rate` of 23.64 and a `cliff_gap` of $22,645, against policyengine-us's 0.1174 and $0. A 40-year-old there with $40,000 of earnings, under a reform that raises the 12 % rate to 17 % with a labor-supply substitution elasticity of 0.25, had a labor-supply response of -$591.09, against policyengine-us's -$655.38. Both households now get policyengine-us's values. The federal, state and FICA marginal rates, `marginal_tax_rate_including_health_benefits`, and the variables that attribute income tax revenue to the Social Security and Medicare trust funds (`tob_revenue_total` and the others) delete unlisted values in the same way, so they change too.
+
+
+## [6.20.4] - 2026-12-01
+
+### Fixed
+
+- `Inequality.run` and its Gini calculation sort incomes with numpy's stable sort, so households with equal incomes are ranked in the order of their rows, and the same rows give the same Gini coefficient and income shares on every CPU. numpy's default sort isn't stable, and on x86-64 it picks its implementation from the CPU, so where tied households with different weights sat at the top 10%, top 1% or bottom 50% cutoff, the reported share could differ between hosts. Where a host's sort had put the tied households in a different order from their rows, the reported value moves. In a check of 20 UK top-share values it moved by up to 9.8e-5 relative, but the possible orders of the tied households at one cutoff gave shares up to 4.3e-4 relative apart, so other runs can move further. The Gini moves in its last bits.
+
+
 ## [6.20.3] - 2026-11-24
 
 ### Changed

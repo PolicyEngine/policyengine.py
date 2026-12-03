@@ -18,18 +18,18 @@
         "schema:url": "https://policyengine.org"
       },
       "schema:dateCreated": "2026-11-22T17:14:41.779575+00:00",
-      "schema:description": "TRACE TRO for certified runtime bundle uk-6.20.3 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
+      "schema:description": "TRACE TRO for certified runtime bundle uk-6.20.5 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
       "schema:name": "policyengine uk certified bundle TRO",
       "trov:createdWith": {
         "@type": "schema:SoftwareApplication",
         "schema:name": "policyengine",
-        "schema:softwareVersion": "6.20.3"
+        "schema:softwareVersion": "6.20.5"
       },
       "trov:hasArrangement": [
         {
           "@id": "arrangement/1",
           "@type": "trov:ArtifactArrangement",
-          "rdfs:comment": "Certified arrangement for bundle uk-6.20.3.",
+          "rdfs:comment": "Certified arrangement for bundle uk-6.20.5.",
           "trov:hasArtifactLocation": [
             {
               "@id": "arrangement/1/location/bundle_manifest",
@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for uk",
             "trov:mimeType": "application/json",
-            "trov:sha256": "9bf5b0fc556799117b4254901272d6d742342f156c621f03fc39071d57876b3c"
+            "trov:sha256": "6ef838dd51e4243883d5a47d1c6e7053e77a9b9b7a0c1c121548b6bd99c19f67"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -102,7 +102,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "f34bc3199e85dbb364809c9fde508d24d4f05ffd5486d90e64b911515a659a79"
+          "trov:sha256": "19ab65b994fede0a08b46e1fbd1167ff308504663f12ca53febc1e1c3c659f23"
         }
       },
       "trov:hasPerformance": {

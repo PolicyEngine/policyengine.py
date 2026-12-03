@@ -381,3 +381,128 @@ def test_inequality_weighted():
         # 90% of weight (9 hh) has 270k = 73% of income
         # So top 10% (1 hh with weight 1) has 100k/370k = 27%
         assert abs(inequality.top_10_share - 100000 / 370000) < 0.02
+
+
+def _run_household_inequality(incomes, weights) -> Inequality:
+    """Run the inequality output on households with these incomes and weights."""
+    simulation = _make_household_simulation(
+        pd.DataFrame({"household_weight": weights, "household_net_income": incomes})
+    )
+    inequality = Inequality(
+        simulation=simulation,
+        income_variable="household_net_income",
+        entity="household",
+    )
+    inequality.run()
+    return inequality
+
+
+# Households for the top-share test below. One poorer household holds 70 of
+# the 110 units of weight. Twenty copies of one richer household share an
+# income: ten copies have weight 1 and ten have weight 3. The top 10% cutoff
+# (cumulative weight above 99) and the top 1% cutoff (above 108.9) both fall
+# among the copies, so which copies count towards the top shares depends on
+# the order the copies are ranked in. numpy's default sort leaves a few equal
+# values in row order on some CPUs, so there are enough copies for it to
+# reorder them.
+POORER_HOUSEHOLD_INCOME = 10_000.0
+POORER_HOUSEHOLD_WEIGHT = 70.0
+COPIED_HOUSEHOLD_INCOME = 50_000.0
+LIGHT_COPY_WEIGHTS = [1.0] * 10
+HEAVY_COPY_WEIGHTS = [3.0] * 10
+TOTAL_WEIGHTED_INCOME = 10_000.0 * 70 + 50_000.0 * (10 * 1 + 10 * 3)
+
+
+@pytest.mark.parametrize(
+    ("copy_weights", "copy_weight_in_top_10", "copy_weight_in_top_1"),
+    [
+        # Cumulative weight after each copy: 71, ..., 80, then 83, 86, ...,
+        # 110. Above 99: the last four heavy copies. Above 108.9: the last one.
+        pytest.param(
+            LIGHT_COPY_WEIGHTS + HEAVY_COPY_WEIGHTS, 12.0, 3.0, id="light_copies_first"
+        ),
+        # Cumulative weight after each copy: 73, 76, ..., 100, then 101, ...,
+        # 110. Above 99: the last heavy copy and all ten light copies. Above
+        # 108.9: the last two light copies.
+        pytest.param(
+            HEAVY_COPY_WEIGHTS + LIGHT_COPY_WEIGHTS, 13.0, 2.0, id="heavy_copies_first"
+        ),
+    ],
+)
+def test_top_income_shares_rank_tied_households_in_row_order(
+    copy_weights, copy_weight_in_top_10, copy_weight_in_top_1
+):
+    """Households with equal incomes are ranked in the order of their rows.
+
+    numpy's default sort orders equal values differently on different CPUs, so
+    with it the same rows could give different top shares on different hosts.
+    """
+    inequality = _run_household_inequality(
+        incomes=[POORER_HOUSEHOLD_INCOME]
+        + [COPIED_HOUSEHOLD_INCOME] * len(copy_weights),
+        weights=[POORER_HOUSEHOLD_WEIGHT] + copy_weights,
+    )
+
+    assert inequality.top_10_share == pytest.approx(
+        COPIED_HOUSEHOLD_INCOME * copy_weight_in_top_10 / TOTAL_WEIGHTED_INCOME
+    )
+    assert inequality.top_1_share == pytest.approx(
+        COPIED_HOUSEHOLD_INCOME * copy_weight_in_top_1 / TOTAL_WEIGHTED_INCOME
+    )
+
+
+def test_gini_ranks_tied_incomes_in_row_order():
+    """The Gini depends only on the rows listed by income, ties in row order.
+
+    The Gini is summed in floating point, so the order of tied incomes changes
+    its last bits. Ranking ties in row order gives the same Gini for these rows
+    as for the same rows already listed by income, exactly.
+    """
+    # Twenty households at each of three incomes, listed in blocks of 20,000,
+    # 30,000 and 10,000, with weights 0.1, 0.2, ..., 6.0 in row order.
+    incomes = np.repeat([20_000.0, 30_000.0, 10_000.0], 20)
+    weights = 0.1 * np.arange(1, len(incomes) + 1)
+    # Python's sorted() is stable: it lists the rows by income and keeps
+    # households with equal incomes in their original order.
+    rows_by_income = sorted(range(len(incomes)), key=lambda row: incomes[row])
+
+    assert _gini(incomes, weights) == _gini(
+        incomes[rows_by_income], weights[rows_by_income]
+    )
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_inequality_ranks_tied_households_in_row_order_for_shuffled_rows(seed):
+    """Shuffled rows give the results of the same rows listed by income.
+
+    Each case lists 200 households, with random weights, at eight possible
+    incomes in a random order, so the top 10%, top 1% and bottom 50% cutoffs
+    fall among households with equal incomes. Whichever unstable sort a CPU
+    uses, it would have to leave the tied households of every case in row
+    order to pass.
+    """
+    random_generator = np.random.default_rng(seed)
+    incomes = random_generator.choice(10_000.0 * np.arange(1, 9), size=200)
+    weights = random_generator.uniform(0.5, 5.0, size=200)
+    # Python's sorted() is stable: it lists the rows by income and keeps
+    # households with equal incomes in their original order.
+    rows_by_income = sorted(range(len(incomes)), key=lambda row: incomes[row])
+
+    shuffled = _run_household_inequality(incomes, weights)
+    listed_by_income = _run_household_inequality(
+        incomes[rows_by_income], weights[rows_by_income]
+    )
+
+    # The Gini sums only over the ranked rows, so it matches exactly. Each
+    # share divides by a total summed in the rows' own order, so the shares
+    # match to rounding.
+    assert shuffled.gini == listed_by_income.gini
+    assert shuffled.top_10_share == pytest.approx(
+        listed_by_income.top_10_share, rel=1e-12
+    )
+    assert shuffled.top_1_share == pytest.approx(
+        listed_by_income.top_1_share, rel=1e-12
+    )
+    assert shuffled.bottom_50_share == pytest.approx(
+        listed_by_income.bottom_50_share, rel=1e-12
+    )
