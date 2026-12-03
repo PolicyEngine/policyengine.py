@@ -1,0 +1,702 @@
+"""The Tuesday and Friday model compatibility workflow and its helper script.
+
+``.github/workflows/check-model-compatibility.yaml`` checks each country's
+newest model release against the Microcosm builds the bundle pins, on
+Tuesdays and Fridays and by hand. A pass opens a draft certification pull
+request on a branch named after the country and model version; a failure
+opens or updates one issue per country. ``scripts/compatibility_workflow.py``
+holds the steps that are more than one command. No test here calls GitHub or
+PyPI.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+WORKFLOW_PATH = WORKFLOWS / "check-model-compatibility.yaml"
+SCRIPT_PATH = REPO_ROOT / "scripts" / "compatibility_workflow.py"
+BUNDLE_PATH = REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest.json"
+
+US_NATIONAL_URI = (
+    "https://huggingface.co/datasets/policyengine/populace-us/resolve/"
+    "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3/releases/microcosm-us-2024-national/"
+    "populace-us-2024-spm-20260915/release_manifest.json"
+)
+US_LOCAL_AREA_URI = (
+    "https://huggingface.co/datasets/policyengine/populace-us/resolve/"
+    "28f355b8931d14fd9705ebe818554f578f1719d6/releases/microcosm-us-2024-local/"
+    "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/release_manifest.json"
+)
+UK_NATIONAL_URI = (
+    "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/"
+    "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401/releases/microcosm-uk-2024-25-national/"
+    "uk-frs-calibration-attempt-20261122T100732Z-b891aa69/release_manifest.json"
+)
+UK_LOCAL_AREA_URI = (
+    "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/"
+    "9da099465da06f020d9125f60e49c88180a9e607/releases/microcosm-uk-2024-25-dense/"
+    "uk-local-candidate-f100-s42-20261123T075147Z-7081d968/release_manifest.json"
+)
+
+
+def load_script():
+    assert SCRIPT_PATH.exists(), SCRIPT_PATH
+    spec = importlib.util.spec_from_file_location(
+        "compatibility_workflow_for_test", SCRIPT_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def make_bundle(us_version="2.2.2", uk_version="2.179.2"):
+    """The fields of a bundle manifest that the plan reads."""
+
+    return {
+        "countries": {
+            "us": {"model_package": "policyengine-us"},
+            "uk": {"model_package": "policyengine-uk"},
+        },
+        "packages": {
+            "policyengine-us": {"name": "policyengine-us", "version": us_version},
+            "policyengine-uk": {"name": "policyengine-uk", "version": uk_version},
+        },
+        "data_releases": {
+            "us": {
+                "build_id": "populace-us-2024-spm-20260915",
+                "release_manifest_uri": US_NATIONAL_URI,
+                "regional_release_manifest_uri": US_LOCAL_AREA_URI,
+            },
+            "uk": {
+                "build_id": "uk-frs-calibration-attempt-20261122T100732Z-b891aa69",
+                "release_manifest_uri": UK_NATIONAL_URI,
+                "regional_release_manifest_uri": UK_LOCAL_AREA_URI,
+            },
+        },
+    }
+
+
+def newest_versions(**versions):
+    def newest(package):
+        return versions[package]
+
+    return newest
+
+
+def no_pull_requests(branch):
+    return False
+
+
+def workflow():
+    assert WORKFLOW_PATH.exists(), WORKFLOW_PATH
+    return yaml.safe_load(WORKFLOW_PATH.read_text())
+
+
+def triggers(document):
+    # PyYAML reads the bare key ``on`` as the boolean True.
+    return document.get("on", document.get(True))
+
+
+def steps_of(job):
+    return job["steps"]
+
+
+def step_named(job, name):
+    matches = [step for step in steps_of(job) if step.get("name") == name]
+    assert len(matches) == 1, (name, [step.get("name") for step in steps_of(job)])
+    return matches[0]
+
+
+def step_running(job, command):
+    matches = [step for step in steps_of(job) if command in step.get("run", "")]
+    assert len(matches) == 1, (command, [step.get("name") for step in steps_of(job)])
+    return matches[0]
+
+
+# ── The plan: which model version each country checks ─────────────────────
+
+
+def test_plan_checks_each_countrys_newest_release_against_its_pinned_builds():
+    script = load_script()
+
+    entries = script.plan_countries(
+        make_bundle(),
+        countries=["us", "uk"],
+        model_version=None,
+        newest_version=newest_versions(
+            **{"policyengine-us": "2.150.0", "policyengine-uk": "2.180.0"}
+        ),
+        pull_request_exists=no_pull_requests,
+    )
+
+    assert [entry["country"] for entry in entries] == ["us", "uk"]
+    us_entry, uk_entry = entries
+    assert us_entry == {
+        "country": "us",
+        "model_package": "policyengine-us",
+        "pinned_version": "2.2.2",
+        "model_version": "2.150.0",
+        "national_release": "microcosm-us-2024-national",
+        "national_build": "populace-us-2024-spm-20260915",
+        "local_area_release": "microcosm-us-2024-local",
+        "local_area_build": "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z",
+        "branch": "certify/us/policyengine-us-2.150.0",
+        "action": "check",
+        "reason": None,
+    }
+    assert uk_entry["national_build"] == (
+        "uk-frs-calibration-attempt-20261122T100732Z-b891aa69"
+    )
+    assert uk_entry["local_area_release"] == "microcosm-uk-2024-25-dense"
+    assert uk_entry["local_area_build"] == (
+        "uk-local-candidate-f100-s42-20261123T075147Z-7081d968"
+    )
+    assert uk_entry["branch"] == "certify/uk/policyengine-uk-2.180.0"
+    assert uk_entry["action"] == "check"
+
+
+def test_plan_skips_a_country_whose_newest_release_is_already_pinned():
+    script = load_script()
+
+    entries = script.plan_countries(
+        make_bundle(uk_version="2.180.0"),
+        countries=["us", "uk"],
+        model_version=None,
+        newest_version=newest_versions(
+            **{"policyengine-us": "2.150.0", "policyengine-uk": "2.180.0"}
+        ),
+        pull_request_exists=no_pull_requests,
+    )
+
+    by_country = {entry["country"]: entry for entry in entries}
+    assert by_country["us"]["action"] == "check"
+    assert by_country["uk"]["action"] == "skip"
+    assert by_country["uk"]["reason"] == "already_pinned"
+
+
+def test_plan_skips_a_version_that_already_has_a_pull_request():
+    script = load_script()
+    asked = []
+
+    def pull_request_exists(branch):
+        asked.append(branch)
+        return branch == "certify/us/policyengine-us-2.150.0"
+
+    entries = script.plan_countries(
+        make_bundle(),
+        countries=["us", "uk"],
+        model_version=None,
+        newest_version=newest_versions(
+            **{"policyengine-us": "2.150.0", "policyengine-uk": "2.180.0"}
+        ),
+        pull_request_exists=pull_request_exists,
+    )
+
+    by_country = {entry["country"]: entry for entry in entries}
+    assert by_country["us"]["action"] == "skip"
+    assert by_country["us"]["reason"] == "pull_request_exists"
+    assert by_country["uk"]["action"] == "check"
+    assert sorted(asked) == [
+        "certify/uk/policyengine-uk-2.180.0",
+        "certify/us/policyengine-us-2.150.0",
+    ]
+
+
+def test_plan_checks_a_named_version_for_one_country_without_asking_pypi():
+    script = load_script()
+
+    def newest_version(package):
+        raise AssertionError("a named version must not look up the newest")
+
+    entries = script.plan_countries(
+        make_bundle(),
+        countries=["uk"],
+        model_version="2.179.5",
+        newest_version=newest_version,
+        pull_request_exists=no_pull_requests,
+    )
+
+    assert len(entries) == 1
+    assert entries[0]["country"] == "uk"
+    assert entries[0]["model_version"] == "2.179.5"
+    assert entries[0]["branch"] == "certify/uk/policyengine-uk-2.179.5"
+    assert entries[0]["action"] == "check"
+
+
+def test_plan_refuses_a_named_version_for_both_countries():
+    script = load_script()
+
+    with pytest.raises(ValueError, match="one country"):
+        script.plan_countries(
+            make_bundle(),
+            countries=["us", "uk"],
+            model_version="2.150.0",
+            newest_version=newest_versions(),
+            pull_request_exists=no_pull_requests,
+        )
+
+
+@pytest.mark.parametrize("version", ["2.150.0 ", "2.150.0;rm", "../2.150.0", ""])
+def test_plan_refuses_a_version_that_is_not_a_plain_release_number(version):
+    script = load_script()
+
+    with pytest.raises(ValueError, match="version"):
+        script.plan_countries(
+            make_bundle(),
+            countries=["us"],
+            model_version=version,
+            newest_version=newest_versions(),
+            pull_request_exists=no_pull_requests,
+        )
+
+
+def test_plan_reads_the_committed_bundle():
+    """The committed bundle has every field the plan reads, for both countries."""
+
+    script = load_script()
+    bundle = json.loads(BUNDLE_PATH.read_text())
+
+    entries = script.plan_countries(
+        bundle,
+        countries=["us", "uk"],
+        model_version=None,
+        newest_version=lambda package: "999.0.0",
+        pull_request_exists=no_pull_requests,
+    )
+
+    for entry in entries:
+        assert entry["action"] == "check"
+        assert (
+            entry["national_build"]
+            == bundle["data_releases"][entry["country"]]["build_id"]
+        )
+        assert entry["local_area_build"]
+        assert (
+            entry["pinned_version"]
+            == (bundle["packages"][entry["model_package"]]["version"])
+        )
+
+
+def test_plan_command_writes_the_matrix_of_countries_to_check(tmp_path, monkeypatch):
+    script = load_script()
+    bundle_path = tmp_path / "manifest.json"
+    bundle_path.write_text(json.dumps(make_bundle(uk_version="2.180.0")))
+    github_output = tmp_path / "github_output"
+    monkeypatch.setattr(script, "BUNDLE_PATH", bundle_path)
+    monkeypatch.setattr(
+        script,
+        "newest_pypi_version",
+        newest_versions(**{"policyengine-us": "2.150.0", "policyengine-uk": "2.180.0"}),
+    )
+    monkeypatch.setattr(
+        script,
+        "pull_request_exists",
+        lambda repository, branch: False,
+    )
+
+    exit_code = script.main(
+        [
+            "plan",
+            "--country",
+            "both",
+            "--repository",
+            "PolicyEngine/policyengine.py",
+            "--github-output",
+            str(github_output),
+        ]
+    )
+
+    assert exit_code == 0
+    outputs = dict(
+        line.split("=", 1) for line in github_output.read_text().splitlines()
+    )
+    matrix = json.loads(outputs["matrix"])
+    assert [entry["country"] for entry in matrix] == ["us"]
+    assert matrix[0]["model_version"] == "2.150.0"
+    assert outputs["any"] == "true"
+
+
+def test_plan_command_reports_nothing_to_check(tmp_path, monkeypatch):
+    script = load_script()
+    bundle_path = tmp_path / "manifest.json"
+    bundle_path.write_text(json.dumps(make_bundle(us_version="2.150.0")))
+    github_output = tmp_path / "github_output"
+    monkeypatch.setattr(script, "BUNDLE_PATH", bundle_path)
+    monkeypatch.setattr(script, "newest_pypi_version", lambda package: "2.150.0")
+    monkeypatch.setattr(script, "pull_request_exists", lambda repository, branch: False)
+
+    exit_code = script.main(
+        [
+            "plan",
+            "--country",
+            "us",
+            "--repository",
+            "PolicyEngine/policyengine.py",
+            "--github-output",
+            str(github_output),
+        ]
+    )
+
+    assert exit_code == 0
+    outputs = dict(
+        line.split("=", 1) for line in github_output.read_text().splitlines()
+    )
+    assert json.loads(outputs["matrix"]) == []
+    assert outputs["any"] == "false"
+
+
+# ── The result file each run uploads per country ──────────────────────────
+
+
+def test_record_writes_the_result_a_later_drift_run_reads(tmp_path):
+    script = load_script()
+    entry = script.plan_countries(
+        make_bundle(),
+        countries=["us"],
+        model_version="2.150.0",
+        newest_version=newest_versions(),
+        pull_request_exists=no_pull_requests,
+    )[0]
+    out = tmp_path / "compatibility-us.json"
+
+    exit_code = script.main(
+        [
+            "record",
+            "--entry",
+            json.dumps(entry),
+            "--outcome",
+            "passed",
+            "--pull-request",
+            "https://github.com/PolicyEngine/policyengine.py/pull/900",
+            "--run-url",
+            "https://github.com/PolicyEngine/policyengine.py/actions/runs/1",
+            "--out",
+            str(out),
+        ]
+    )
+
+    assert exit_code == 0
+    record = json.loads(out.read_text())
+    assert record["schema_version"] == 1
+    assert record["country"] == "us"
+    assert record["model_package"] == "policyengine-us"
+    assert record["model_version"] == "2.150.0"
+    assert record["pinned_version"] == "2.2.2"
+    assert record["national_build"] == "populace-us-2024-spm-20260915"
+    assert record["local_area_build"] == (
+        "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
+    )
+    assert record["result"] == "passed"
+    assert record["failed_step"] is None
+    assert record["branch"] == "certify/us/policyengine-us-2.150.0"
+    assert record["pull_request"] == (
+        "https://github.com/PolicyEngine/policyengine.py/pull/900"
+    )
+    assert record["run_url"].endswith("/actions/runs/1")
+    assert record["checked_at"].endswith("Z")
+
+
+def test_record_names_the_step_that_failed(tmp_path):
+    script = load_script()
+    entry = script.plan_countries(
+        make_bundle(),
+        countries=["uk"],
+        model_version="2.180.0",
+        newest_version=newest_versions(),
+        pull_request_exists=no_pull_requests,
+    )[0]
+    out = tmp_path / "compatibility-uk.json"
+
+    script.main(
+        [
+            "record",
+            "--entry",
+            json.dumps(entry),
+            "--outcome",
+            "failed",
+            "--failed-step",
+            "certification",
+            "--run-url",
+            "https://github.com/PolicyEngine/policyengine.py/actions/runs/2",
+            "--out",
+            str(out),
+        ]
+    )
+
+    record = json.loads(out.read_text())
+    assert record["result"] == "failed"
+    assert record["failed_step"] == "certification"
+    assert record["pull_request"] is None
+
+
+# ── The failure issue ─────────────────────────────────────────────────────
+
+
+class FakeIssues:
+    """The issue calls the report makes, recorded instead of sent to GitHub."""
+
+    def __init__(self, open_issues=()):
+        self.open_issues = list(open_issues)
+        self.calls = []
+
+    def list_open(self, repository):
+        self.calls.append(("list", repository))
+        return list(self.open_issues)
+
+    def create(self, repository, title, body):
+        self.calls.append(("create", repository, title, body))
+
+    def comment(self, repository, number, body):
+        self.calls.append(("comment", repository, number, body))
+
+    def close(self, repository, number, comment):
+        self.calls.append(("close", repository, number, comment))
+
+
+def make_entry(script, country="us", version="2.150.0"):
+    return script.plan_countries(
+        make_bundle(),
+        countries=[country],
+        model_version=version,
+        newest_version=newest_versions(),
+        pull_request_exists=no_pull_requests,
+    )[0]
+
+
+RUN_URL = "https://github.com/PolicyEngine/policyengine.py/actions/runs/3"
+REPOSITORY = "PolicyEngine/policyengine.py"
+
+
+def test_a_failure_opens_one_issue_for_the_country():
+    script = load_script()
+    issues = FakeIssues(
+        open_issues=[{"number": 5, "title": "Model compatibility check failed: UK"}]
+    )
+
+    script.report(
+        make_entry(script, "us"),
+        outcome="failed",
+        failed_step="certification",
+        run_url=RUN_URL,
+        repository=REPOSITORY,
+        issues=issues,
+    )
+
+    created = [call for call in issues.calls if call[0] == "create"]
+    assert len(created) == 1
+    _, repository, title, body = created[0]
+    assert repository == REPOSITORY
+    assert title == "Model compatibility check failed: US"
+    assert "policyengine-us 2.150.0" in body
+    assert "populace-us-2024-spm-20260915" in body
+    assert "certification" in body
+    assert RUN_URL in body
+    assert not [call for call in issues.calls if call[0] in ("comment", "close")]
+
+
+def test_a_repeated_failure_comments_on_the_open_issue():
+    script = load_script()
+    issues = FakeIssues(
+        open_issues=[{"number": 7, "title": "Model compatibility check failed: US"}]
+    )
+
+    script.report(
+        make_entry(script, "us", "2.151.0"),
+        outcome="failed",
+        failed_step="certification",
+        run_url=RUN_URL,
+        repository=REPOSITORY,
+        issues=issues,
+    )
+
+    comments = [call for call in issues.calls if call[0] == "comment"]
+    assert len(comments) == 1
+    assert comments[0][2] == 7
+    assert "policyengine-us 2.151.0" in comments[0][3]
+    assert RUN_URL in comments[0][3]
+    assert not [call for call in issues.calls if call[0] in ("create", "close")]
+
+
+def test_a_pass_closes_the_countrys_open_issue():
+    script = load_script()
+    issues = FakeIssues(
+        open_issues=[
+            {"number": 7, "title": "Model compatibility check failed: US"},
+            {"number": 8, "title": "Model compatibility check failed: UK"},
+        ]
+    )
+
+    script.report(
+        make_entry(script, "us", "2.152.0"),
+        outcome="passed",
+        failed_step=None,
+        run_url=RUN_URL,
+        repository=REPOSITORY,
+        issues=issues,
+    )
+
+    closed = [call for call in issues.calls if call[0] == "close"]
+    assert len(closed) == 1
+    assert closed[0][2] == 7
+    assert "policyengine-us 2.152.0" in closed[0][3]
+    assert not [call for call in issues.calls if call[0] in ("create", "comment")]
+
+
+def test_a_pass_with_no_open_issue_changes_nothing():
+    script = load_script()
+    issues = FakeIssues()
+
+    script.report(
+        make_entry(script, "uk", "2.180.0"),
+        outcome="passed",
+        failed_step=None,
+        run_url=RUN_URL,
+        repository=REPOSITORY,
+        issues=issues,
+    )
+
+    assert [call[0] for call in issues.calls] == ["list"]
+
+
+# ── The workflow file ─────────────────────────────────────────────────────
+
+
+def test_the_uk_only_certification_workflow_is_removed():
+    assert not (WORKFLOWS / "certify-uk-release.yaml").exists()
+    for path in WORKFLOWS.glob("*.y*ml"):
+        text = path.read_text()
+        assert "policyengine-uk-release" not in text, path.name
+        assert "policyengine-uk-data-release" not in text, path.name
+
+
+def test_the_workflow_runs_on_tuesdays_and_fridays_and_by_hand():
+    on = triggers(workflow())
+
+    assert set(on) == {"schedule", "workflow_dispatch"}
+    assert on["schedule"] == [{"cron": "17 6 * * 2,5"}]
+    inputs = on["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"country", "model_version"}
+    assert inputs["country"]["type"] == "choice"
+    assert inputs["country"]["options"] == ["both", "us", "uk"]
+    assert inputs["country"]["default"] == "both"
+    assert inputs["model_version"].get("required", False) is False
+
+
+def test_the_workflow_token_only_reads_by_default():
+    document = workflow()
+
+    assert document["permissions"] == {"contents": "read"}
+    assert document["concurrency"]["cancel-in-progress"] is False
+
+
+def test_the_plan_job_passes_the_inputs_to_the_plan_command():
+    plan = workflow()["jobs"]["plan"]
+
+    assert plan["runs-on"] == "ubuntu-latest"
+    assert plan["permissions"] == {"contents": "read", "pull-requests": "read"}
+    step = step_running(plan, "scripts/compatibility_workflow.py plan")
+    assert step["env"]["COUNTRY"] == "${{ inputs.country || 'both' }}"
+    assert step["env"]["MODEL_VERSION"] == "${{ inputs.model_version }}"
+    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert '--country "$COUNTRY"' in step["run"]
+    assert '--github-output "$GITHUB_OUTPUT"' in step["run"]
+    assert set(plan["outputs"]) == {"matrix", "any"}
+
+
+def test_the_check_job_runs_once_per_planned_country():
+    check = workflow()["jobs"]["check"]
+
+    assert check["needs"] == "plan"
+    assert check["if"] == "needs.plan.outputs.any == 'true'"
+    assert check["strategy"]["fail-fast"] is False
+    assert check["strategy"]["matrix"] == {
+        "include": "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    }
+    assert check["permissions"] == {"contents": "read", "issues": "write"}
+
+
+def test_the_check_job_certifies_the_pinned_builds_with_the_planned_version():
+    check = workflow()["jobs"]["check"]
+    step = step_running(check, "scripts/bundle.py certify-build")
+
+    assert step["id"] == "certify"
+    assert step["env"]["HUGGING_FACE_TOKEN"] == "${{ secrets.HUGGING_FACE_TOKEN }}"
+    for option, variable, field in (
+        ("--country", "COUNTRY", "country"),
+        ("--national-release", "NATIONAL_RELEASE", "national_release"),
+        ("--national-build", "NATIONAL_BUILD", "national_build"),
+        ("--local-area-release", "LOCAL_AREA_RELEASE", "local_area_release"),
+        ("--local-area-build", "LOCAL_AREA_BUILD", "local_area_build"),
+        ("--model-version", "MODEL_VERSION", "model_version"),
+    ):
+        assert step["env"][variable] == f"${{{{ matrix.{field} }}}}", variable
+        assert f'{option} "${variable}"' in step["run"], option
+
+
+def test_no_shell_script_interpolates_a_planned_or_typed_value():
+    """Inputs and matrix values reach shell scripts only through env.
+
+    A value written into ``run`` by ``${{ }}`` becomes part of the script, so
+    a crafted version or build name could run commands.
+    """
+
+    for job_name, job in workflow()["jobs"].items():
+        for step in steps_of(job):
+            script = step.get("run", "")
+            for source in ("inputs.", "matrix.", "github.event."):
+                assert "${{ " + source not in script, (job_name, step.get("name"))
+
+
+def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
+    check = workflow()["jobs"]["check"]
+    app_token = step_named(check, "Generate GitHub App token")
+    checkout = next(
+        step
+        for step in steps_of(check)
+        if step.get("uses", "").startswith("actions/checkout@")
+    )
+    pull_request = step_running(check, "gh pr create")
+
+    assert app_token["uses"].startswith("actions/create-github-app-token@")
+    assert app_token["with"]["app-id"] == "${{ secrets.APP_ID }}"
+    assert app_token["with"]["private-key"] == "${{ secrets.APP_PRIVATE_KEY }}"
+    # Pushes and pull requests made with the App's token start the pull
+    # request's own workflows; the job's token would not.
+    assert checkout["with"]["token"] == "${{ steps.app-token.outputs.token }}"
+    assert checkout["with"]["ref"] == "main"
+    assert pull_request["env"]["GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
+    assert pull_request["env"]["BRANCH"] == "${{ matrix.branch }}"
+    assert pull_request["id"] == "pull-request"
+    assert "--draft" in pull_request["run"]
+    assert '--head "$BRANCH"' in pull_request["run"]
+    assert "--base main" in pull_request["run"]
+    # Each run's branch is new: nothing is force-pushed over an earlier run.
+    assert "--force" not in pull_request["run"]
+    assert 'git push origin "HEAD:refs/heads/$BRANCH"' in pull_request["run"]
+
+
+def test_every_run_records_and_reports_its_result():
+    check = workflow()["jobs"]["check"]
+    record = step_running(check, "scripts/compatibility_workflow.py record")
+    upload = next(
+        step
+        for step in steps_of(check)
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    report = step_running(check, "scripts/compatibility_workflow.py report")
+
+    for step in (record, upload, report):
+        assert step["if"] == "always()", step.get("name")
+    assert upload["with"]["name"] == "compatibility-${{ matrix.country }}"
+    assert report["env"]["GH_TOKEN"] == "${{ github.token }}"
+    for step in (record, report):
+        assert step["env"]["ENTRY"] == "${{ toJSON(matrix) }}"
+        assert "steps.certify.outcome" in step["env"]["CERTIFY_OUTCOME"]
+        assert "steps.pull-request.outcome" in step["env"]["PULL_REQUEST_OUTCOME"]
