@@ -114,8 +114,11 @@ pinned model version. Certification refuses a build that has none of them:
   `--regional-compatibility-record <file>` routes regions to the local-area
   build on its own record. The record is stored in
   `src/policyengine/data/compatibility/<country>.json`, and a model accepts
-  the certificate at load time only for that build, wheel and core. A record
-  never applies to the build's own model or together with a qualified pair.
+  the certificate at load time only when that file holds a matching record
+  for the running model and core. The certificate names the core it ran
+  with. Certification refuses a record for other manifest bytes, another
+  build, model, wheel or core, and a record given with `--qualified-pair-id`.
+  Commit the records file with the bundle.
   `certify-build` uses this basis whenever the model is not the build's own.
 - **`legacy_compatible_model_package`.** The publisher's
   `compatible_model_packages` claim covers the model version. It is recorded
@@ -138,7 +141,10 @@ python scripts/bundle.py check-compatibility --country <us|uk> \
 ```
 
 It checks one build against one model version and runs from a checkout of
-.py. It passes only when all of these hold:
+.py, with a Hugging Face token that can read the build in
+`HUGGING_FACE_TOKEN` or `HF_TOKEN`. It refuses a build whose own model is the
+version given: certify that on `built_with_model_package`. It passes only
+when all of these hold:
 
 1. The build's manifest passes the checks `certify-data` makes before it
    downloads anything: a listed build in its own release folder, a recorded
@@ -172,13 +178,14 @@ result. A failure exits 1 and says why.
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
 Tuesdays and Fridays, and by hand for one country and a named version. For
 each country whose newest `policyengine-us` or `policyengine-uk` release the
-bundle doesn't pin yet, and which has no certification pull request for it,
-it runs `certify-build` on the builds the bundle pins with that version. A
-pass opens a draft pull request from branch
-`certify/<country>/<model package>-<version>`; a failure opens or comments on
-the country's "Model compatibility check failed" issue. Every run uploads a
-`compatibility-<country>` result file. A person reviews and merges the pull
-request; earlier ones stay open. The
+bundle doesn't pin yet, and whose certification branch doesn't exist yet, it
+runs `certify-build --in-place` on the builds the bundle pins with that
+version. A pass opens a draft pull request from branch
+`certify/<country>/<national build>/<model package>-<version>`; a failure
+opens or comments on the country's "Model compatibility check failed" issue.
+Each run uploads a `compatibility-<country>` result file per country it
+checks. A person reviews and merges the pull request; earlier ones stay open.
+The
 [runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
 the details.
 

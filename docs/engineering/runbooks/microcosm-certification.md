@@ -80,8 +80,8 @@ The one command:
 2. reads each build from its own folder at the last commit of its
    `release_manifest.json` on `main`, after checking that `releases.json` at
    `main` lists it and has not withdrawn it, and checks the free disk;
-3. runs `scripts/bundle.py check-compatibility` for each build with the model
-   version (see [the compatibility check](../skills/data-certification.md#the-compatibility-check));
+3. runs `scripts/bundle.py check-compatibility` for each build whose own
+   model is not the version given (see [the compatibility check](../skills/data-certification.md#the-compatibility-check));
 4. runs `scripts/bundle.py certify-data` for the national build with the
    chosen regional route, using the check's record as the basis whenever the
    model is not the one the build was made with;
@@ -158,19 +158,25 @@ country).
 
 - A planning job picks, for each country, the newest `policyengine-us` or
   `policyengine-uk` release on PyPI (or the version given by hand). It leaves
-  a country out when the bundle already pins that version or a pull request
-  for it already exists.
-- For each remaining country, a job runs `scripts/bundle.py certify-build`
-  on the national and local-area builds the bundle pins, with that model
-  version. A pass pushes branch `certify/<country>/<model package>-<version>`
-  and opens a draft pull request with the GitHub App's token, so the pull
-  request's own workflows run. A person reviews and merges it as in Step 3.
-  Earlier certification pull requests stay open, so any version that passed
-  can still be chosen.
-- Every run uploads a `compatibility-<country>` result file: the model
-  version, the builds, whether the check passed, and the pull request.
+  a country out when the bundle already pins that version, or when the
+  version's branch already exists, with or without a pull request (open or
+  closed). A branch pushed without a pull request holds that version back
+  until someone opens the pull request or deletes the branch.
+- For each remaining country, a job runs `scripts/bundle.py certify-build
+  --in-place` on the national and local-area builds the bundle pins, with
+  that model version. The checkout holds no GitHub token while the check
+  runs. A pass then commits the files `certify-build` lists to branch
+  `certify/<country>/<national build>/<model package>-<version>` and opens a
+  draft pull request with the body `certify-build` wrote, using the GitHub
+  App's token so the pull request's own workflows run. A person reviews and
+  merges it as in Step 3. Earlier certification pull requests stay open, so
+  any version that passed can still be chosen.
+- For each country it checks, a run uploads a `compatibility-<country>`
+  result file: the model version, the builds, whether the run passed,
+  failed or was cancelled, and the pull request.
 - A failure opens or comments on the issue "Model compatibility check
-  failed: US" (or UK); the next pass closes it.
+  failed: US" (or UK); the next pass closes it, and a cancelled run leaves
+  it as it is.
 
 ## Running the steps by hand
 

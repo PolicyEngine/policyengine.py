@@ -669,7 +669,7 @@ The same for the US and the UK:
    `M` on the national and local-area builds the bundle pins: the
    compatibility check on each build, then certification on its record.
 3. A pass opens a draft pull request from branch
-   `certify/<country>/<model package>-M`; a failure opens or comments on the
+   `certify/<country>/<national build>/<model package>-M`; a failure opens or comments on the
    country's "Model compatibility check failed" issue, and no data rebuild
    starts.
 4. A person reviews and merges the pull request, and the next
