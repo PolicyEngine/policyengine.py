@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Optional
 
@@ -630,6 +631,11 @@ def _validate_supplied_bundle_tro(
         performance = node["trov:hasPerformance"]
         claimed_fingerprint = extract_bundle_tro_reference(tro)["fingerprint"]
         artifact_hashes = [artifact["trov:sha256"] for artifact in artifacts]
+        if not all(
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            for digest in artifact_hashes
+        ):
+            raise ValueError("artifact digest is not a lowercase SHA-256")
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise ValueError("Supplied bundle TRO has invalid bundle provenance") from error
 

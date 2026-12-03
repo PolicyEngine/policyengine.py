@@ -685,6 +685,8 @@ def certified_us_run(tmp_path_factory):
         "wheel-name",
         "wheel-sha",
         "fingerprint",
+        "digest-format",
+        "digest-type",
         None,
     ],
 )
@@ -750,6 +752,19 @@ def test_supplied_run_record_tro_matches_certified_us_bundle(
         performance["pe:certifiedForCoreVersion"] = "3.34.9"
     if mismatch == "fingerprint":
         composition["trov:hasFingerprint"]["trov:sha256"] = "0" * 64
+    if mismatch in {"digest-format", "digest-type"}:
+        release_manifest = next(
+            item for item in artifacts if item["@id"].endswith("/data_release_manifest")
+        )
+        if mismatch == "digest-format":
+            release_manifest["trov:sha256"] = "Z" * 64
+            composition["trov:hasFingerprint"]["trov:sha256"] = (
+                compute_trace_composition_fingerprint(
+                    item["trov:sha256"] for item in artifacts
+                )
+            )
+        else:
+            release_manifest["trov:sha256"] = 0
     if mismatch in {"wheel", "wheel-name", "wheel-sha"}:
         uk_tro = json.loads((bundle_dir / "uk.trace.tro.jsonld").read_text())
         uk_node = uk_tro["@graph"][0]
