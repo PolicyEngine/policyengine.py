@@ -28,9 +28,10 @@ skill first for what certification checks and records.
 - For the UK, whose builds are private, `HUGGING_FACE_TOKEN` (or `HF_TOKEN`)
   exported with read access to `policyengine/populace-uk-private`. The US
   repository, `policyengine/populace-us`, is public.
-- Free disk for both builds' files. The command checks the space before it
-  downloads anything, sized from the builds' manifests (about 10 GB for the
-  US local-area file).
+- Free disk for both builds' files. Before it downloads anything, the
+  command checks for the size of both build folders, as Hugging Face lists
+  their files, plus a 5 GB margin (the US local-area file alone is about
+  10 GB).
 
 ## Step 1: name the builds
 
@@ -116,7 +117,7 @@ them. Never run the full test suite locally for a certification.
 | `--in-place` | Change this checkout's files, which must have no changes to tracked files; make no worktree, branch or commit, and skip the check for another pull request or branch certifying the same build and model. Not with `--worktree`, `--push`, `--co-author` or a `--base-ref` other than `origin/main`. |
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
-| `--output-dir PATH` | Where the command log and the pull request body go. |
+| `--output-dir PATH` | Where the command log, the pull request body and the compatibility check's downloads go (and, with `--in-place`, the list of changed files). |
 | `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same build and model. |
 | `--push` / `--open-pr` | Push the branch; open a draft pull request (needs `--push`). |
 | `--dry-run` | Print the plan only. |
@@ -126,12 +127,14 @@ them. Never run the full test suite locally for a certification.
 Pass exactly one of `--local-area-build`, `--keep-regional-release` and
 `--drop-regional-release`.
 
-A certificate made on a compatibility record always names the core the check
-ran with (`core_binding: certified`), even without `--core-version`. So
-after the bundle's core pin moves, `bundle.py check --strict-tros` refuses
-that certificate until the build is certified again with the new core. Only a
-build certified for its own model, without `--core-version`, follows the pin
-(`core_binding: bundle_pin`).
+When either build is certified on a compatibility record, the certificate
+names the core the check ran with (`core_binding: certified`), even without
+`--core-version`. The other build's core claims are then checked against
+that core, and a core it neither was built with nor claims refuses instead
+of warning. After the bundle's core pin moves, `bundle.py check --strict-tros`
+refuses such a certificate until the build is certified again with the new
+core. Only a certification with no compatibility record for either build and
+no `--core-version` follows the pin (`core_binding: bundle_pin`).
 
 ## Step 3: review the pull request
 

@@ -192,9 +192,10 @@ python scripts/bundle.py update-packages \
 By default a data certificate follows the core pin (`core_binding:
 bundle_pin`), so `--core` can move it; `bundle.py check --include-tros
 --strict-tros` then warns when a data release does not claim the new core. A
-certificate that binds its core (`certify-data --core-version`,
-`core_binding: certified`) instead fails that check until the country is
-re-certified for the new core. See "The core" in the data certification
+certificate that binds its core (`core_binding: certified`: made with
+`--core-version`, or on a compatibility record, as every certification the
+scheduled compatibility workflow makes for a newer model is) instead fails
+that check until the country is re-certified for the new core. See "The core" in the data certification
 skill.
 
 To certify a US or UK Microcosm build, name it by build (the release defaults

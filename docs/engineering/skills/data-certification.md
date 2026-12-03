@@ -371,7 +371,8 @@ After the receipt schema changes, refresh the Budget dashboard's vendored
 The bundle has one core pin, `packages.policyengine-core`, shared by every
 country. A certificate says how it covers it:
 
-- **`core_binding: bundle_pin` (the default, no `--core-version`).** The
+- **`core_binding: bundle_pin` (the default: no `--core-version` and no
+  compatibility record for either build).** The
   certificate names no core and certifies whatever core the bundle pins, so
   the pin can move with another country without re-certifying this one.
   Certification checks the pin against each release's build-time core and
@@ -387,7 +388,11 @@ country. A certificate says how it covers it:
   bundle's core pin to it.
 - **A certificate on a compatibility record** always has `core_binding:
   certified`, naming the core the check ran with (the bundle's pin, unless
-  `--core-version` named another), even without `--core-version`. The record
+  `--core-version` named another), even without `--core-version`. This holds
+  when either build has a record: the other build's core claims are then
+  checked against that core and refuse instead of warning, for example a new
+  national build certified for its own model with `--keep-regional-release`
+  while the local-area build is on a record. The record
   takes the place of the release's core claims, and a model accepts the
   certificate only with that core. So every certification the
   [scheduled workflow](#the-scheduled-workflow) makes for a model other than

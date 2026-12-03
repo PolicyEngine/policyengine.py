@@ -160,7 +160,6 @@ The country model package owns:
 - policy logic
 - variables and parameters
 - reforms
-- a `data_build_fingerprint` for the subset of model logic that affects data construction
 
 It does not own final runtime bundle certification.
 
@@ -583,7 +582,7 @@ TRACE is not the source of truth for compatibility policy.
 In particular, TRACE does not decide:
 
 - whether a new model version can safely reuse an existing data artifact
-- how `data_build_fingerprint` is computed
+- how the compatibility check decides that a build serves a model version
 - which staged artifact becomes a supported runtime default
 
 Those decisions still belong to the country data build manifest and the
@@ -664,7 +663,9 @@ The same for the US and the UK:
 ### A new model release
 
 1. The country model package publishes version `M` to PyPI.
-2. At 06:17 UTC on the next Tuesday or Friday,
+2. At 06:17 UTC on the next Tuesday or Friday, if `M` is still the newest
+   version on PyPI (a version released and then superseded before the run is
+   not checked automatically; run the workflow by hand for it),
    `.github/workflows/check-model-compatibility.yaml` runs `certify-build` for
    `M` on the national and local-area builds the bundle pins: the
    compatibility check on each build not made with `M`, then certification
