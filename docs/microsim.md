@@ -147,8 +147,8 @@ PolicyEngine.py verifies cached source artifacts against the installed bundle's
 SHA-256. It checks derived US year files against the year-file format, the
 input-renames register and any required legacy SPM declarations. Managed flat
 year files also need the source SHA-256 pinned by the bundle. When the bundle
-contains distinct artifacts with the same filename stem, PolicyEngine.py uses
-the source SHA-256 to keep their year files separate.
+records more than one distinct source SHA-256 for a filename stem,
+PolicyEngine.py uses the source SHA-256 to keep the year files separate.
 
 For either US selector pair, `populace_us_2024` and `microcosm_us_2024` or
 `populace_us_2024_acs_local` and `microcosm_us_2024_acs_local`, the two names
@@ -160,10 +160,11 @@ stem separately so their result keys stay unique.
 
 Load the default dataset's current year files with `load_datasets`. For a
 bundled US dataset, PolicyEngine.py writes year files straight into the data
-folder unless the bundle lists two artifacts with the same stem. Each of these
-flat year files records its source SHA-256. `load_datasets` refuses one whose
-recorded hash is missing or differs from the bundle's pin, and
-`ensure_datasets` regenerates it.
+folder unless the bundle records more than one distinct source SHA-256 for
+that filename stem. Each of these flat year files records its source SHA-256.
+`load_datasets` refuses one whose recorded hash is missing or differs from the
+bundle's pin. `ensure_datasets` regenerates it when given the bundle key or
+an exact URI identifying the pinned artifact.
 
 ```python
 pe.us.load_datasets()  # or pe.uk.load_datasets()

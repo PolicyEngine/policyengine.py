@@ -13,6 +13,7 @@ draw ``True``). Both children are WIC-eligible, which each test checks.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import h5py
@@ -796,37 +797,57 @@ def test_create_datasets_stamps_each_year_file_after_saving_it(tmp_path):
         )
 
     paths = [dataset.filepath for dataset in created.values()]
+    staged_paths = [path for action, path in events if action == "save"]
     assert events == [
-        ("save", paths[0]),
-        ("stamp", paths[0]),
-        ("save", paths[1]),
-        ("stamp", paths[1]),
+        ("save", staged_paths[0]),
+        ("stamp", staged_paths[0]),
+        ("save", staged_paths[1]),
+        ("stamp", staged_paths[1]),
     ]
-    for path in paths:
+    for path, staged_path in zip(paths, staged_paths, strict=True):
+        assert staged_path != path
+        assert not Path(staged_path).exists()
         assert year_file_stamp_problem(path) is None
 
 
-def test_a_year_file_whose_stamp_was_never_written_is_out_of_date(tmp_path):
+@pytest.mark.parametrize(
+    ("warm_cache", "interrupted"),
+    [(False, True), (True, True), (True, False)],
+    ids=["cold-interrupted", "warm-interrupted", "warm-missing-stamp"],
+)
+def test_year_file_stamp_failure_preserves_the_cache(tmp_path, warm_cache, interrupted):
     source = _write_entity_tables(tmp_path / "microcosm_layout.h5")
+    data_folder = tmp_path / "data"
+    path = data_folder / f"microcosm_layout_year_{YEAR}.h5"
+    if warm_cache:
+        _ensure(source, data_folder)
+        original = path.read_bytes()
 
-    def stop(path, value):
-        raise RuntimeError("stopped before stamping")
+    def omit_stamp(staged_path, value):
+        assert read_renames_record(staged_path) == RENAME
+        if interrupted:
+            raise RuntimeError("stopped before stamping")
 
-    with patch.object(us_datasets, "write_year_file_stamp", stop):
-        with pytest.raises(RuntimeError, match="stopped before stamping"):
+    error, message = (
+        (RuntimeError, "stopped before stamping")
+        if interrupted
+        else (ValueError, "it has no stamp of the register")
+    )
+    with patch.object(us_datasets, "write_year_file_stamp", omit_stamp):
+        with pytest.raises(error, match=message):
             create_datasets(
                 datasets=[source],
                 years=[YEAR],
-                data_folder=str(tmp_path / "data"),
+                data_folder=str(data_folder),
                 allow_unmanaged=True,
             )
 
-    (path,) = (tmp_path / "data").glob("*_year_*.h5")
-    # The tables and the record were written, but without the stamp the file
-    # is cut again.
-    assert read_renames_record(path) == RENAME
-    assert year_file_stamp_problem(path).startswith("it has no stamp")
-    assert _ensure(source, tmp_path / "data").filepath == str(path)
+    if warm_cache:
+        assert path.read_bytes() == original
+    else:
+        assert not path.exists()
+    assert not list(data_folder.glob(".policyengine-year-*"))
+    assert _ensure(source, data_folder).filepath == str(path)
     assert year_file_stamp_problem(path) is None
 
 

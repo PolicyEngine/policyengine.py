@@ -184,7 +184,10 @@ def write_year_file_stamp(path: str | Path, stamp: Mapping[str, Any]) -> None:
 
 
 def year_file_stamp_problem(
-    path: str | Path, *, expected_source_sha256: str | None = None
+    path: str | Path,
+    *,
+    expected_source_sha256: str | None = None,
+    require_unbound_source: bool = False,
 ) -> str | None:
     """Return why a ``create_datasets`` year file is out of date, or ``None``.
 
@@ -193,6 +196,7 @@ def year_file_stamp_problem(
     - its stamp has the current format revision and register;
     - it stores the renames record, listing only renames in that register;
     - when an expected source SHA-256 is supplied, its stamp identifies that source.
+    - when an unbound stamp is required, it contains no source SHA-256.
 
     The register must match exactly. A file cut under a register that lacks
     an entry may have lost that entry's input, as year files that
@@ -276,6 +280,8 @@ def year_file_stamp_problem(
         )
     if stamped == register:
         if "source_sha256" in stamp:
+            if require_unbound_source:
+                return "it records a source SHA-256 where this cache path expects none"
             source_sha256 = stamp["source_sha256"]
             if not isinstance(source_sha256, str) or not re.fullmatch(
                 r"[0-9a-f]{64}", source_sha256

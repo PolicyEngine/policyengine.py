@@ -473,6 +473,49 @@ class CountryReleaseManifest(BaseModel):
         """Resolve a public selector to the key recorded in this bundle."""
         return resolve_bundled_dataset_key(self.country_id, dataset, self.datasets)
 
+    def _dataset_uri(self, reference: ArtifactPathReference) -> str:
+        return build_hf_uri(
+            repo_id=reference.repo_id or self.data_package.repo_id,
+            path_in_repo=reference.path,
+            revision=reference.revision or _artifact_revision(self.data_package),
+        )
+
+    def bundled_dataset_key_for_uri(self, uri: str) -> Optional[str]:
+        """Return the bundle key for an exact URI with an unambiguous pin."""
+        if "://" not in uri:
+            return None
+        matches = {
+            key: reference
+            for key, reference in self.datasets.items()
+            if self._dataset_uri(reference) == uri
+        }
+        default_key = self.bundled_dataset_key(self.default_dataset)
+        if uri == self.default_dataset_uri and default_key in self.datasets:
+            matches[default_key] = self.datasets[default_key]
+        if not matches:
+            return None
+
+        pins = {
+            (
+                reference.sha256,
+                reference.repo_type or self.data_package.repo_type,
+                reference.metadata_sha256,
+            )
+            for reference in matches.values()
+        }
+        country = self.country_id.upper()
+        if len(pins) > 1:
+            raise ValueError(
+                f"{country} dataset URI {uri!r} matches conflicting bundle artifacts. "
+                f"Select one by its bundle key: {', '.join(sorted(matches))}."
+            )
+        key = default_key if default_key in matches else next(iter(matches))
+        if not matches[key].sha256:
+            raise ValueError(
+                f"{country} dataset URI {uri!r} is missing a bundle SHA-256."
+            )
+        return key
+
     @property
     def default_dataset_uri(self) -> str:
         if (
@@ -480,6 +523,9 @@ class CountryReleaseManifest(BaseModel):
             and self.certified_data_artifact.dataset == self.default_dataset
         ):
             return self.certified_data_artifact.uri
+        reference = self.datasets.get(self.bundled_dataset_key(self.default_dataset))
+        if reference is not None:
+            return self._dataset_uri(reference)
         return resolve_dataset_reference(self.country_id, self.default_dataset)
 
 
@@ -1356,12 +1402,7 @@ def resolve_dataset_reference(country_id: str, dataset: str) -> str:
     manifest = get_release_manifest(country_id)
     path_reference = manifest.datasets.get(manifest.bundled_dataset_key(dataset))
     if path_reference is not None:
-        return build_hf_uri(
-            repo_id=path_reference.repo_id or manifest.data_package.repo_id,
-            path_in_repo=path_reference.path,
-            revision=path_reference.revision
-            or _artifact_revision(manifest.data_package),
-        )
+        return manifest._dataset_uri(path_reference)
 
     local_path = Path(dataset).expanduser()
     if local_path.exists():

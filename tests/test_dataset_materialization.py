@@ -4,14 +4,17 @@ from unittest.mock import patch
 import pytest
 
 import policyengine.provenance.dataset_materialization as dataset_materialization
+import policyengine.provenance.manifest as release_manifest
 from policyengine.provenance.dataset_materialization import (
     DatasetMaterializationError,
     _resolve_bundle_dataset,
     _reuse_or_download_bundle_files,
+    materialize_dataset,
 )
 from policyengine.provenance.manifest import (
     CountryReleaseManifest,
     https_dataset_uri,
+    resolve_dataset_reference,
 )
 
 
@@ -228,6 +231,60 @@ def test_hash_failure_preserves_existing_destination(tmp_path):
         _download(manifest, tmp_path, _Session(_Response(b"wrong")))
 
     assert destination.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("valid_download", [False, True], ids=["mismatch", "match"])
+def test_explicit_bundle_uri_checks_pin_before_updating_raw_cache(
+    monkeypatch, tmp_path, valid_download
+):
+    manifest = _manifest()
+    key = "populace_uk_2023"
+    reference = manifest.datasets[key]
+    verified = b"certified"
+    reference.sha256 = _sha256(verified)
+    for module in (release_manifest, dataset_materialization):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+    uri = resolve_dataset_reference("uk", key)
+    destination = tmp_path / reference.path
+    original = b"old" if valid_download else verified
+    destination.write_bytes(original)
+    payload = verified if valid_download else b"wrong"
+    session = _Session(_Response(payload))
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    if valid_download:
+        source = materialize_dataset("uk", uri, allow_unmanaged=True, data_dir=tmp_path)
+        assert source.path == str(destination)
+        assert source.bundle_dataset is None
+    else:
+        with pytest.raises(DatasetMaterializationError, match="bundle SHA-256"):
+            materialize_dataset("uk", uri, allow_unmanaged=True, data_dir=tmp_path)
+
+    assert destination.read_bytes() == verified
+    assert len(session.calls) == 1
+    assert session.calls[0][0].startswith("https://huggingface.co/datasets/")
+
+
+@pytest.mark.parametrize("field", ["sha256", "repo_type", "metadata_sha256"])
+def test_explicit_default_uri_refuses_conflicting_bundle_artifacts(
+    monkeypatch, tmp_path, field
+):
+    manifest = _manifest()
+    reference = manifest.datasets[manifest.default_dataset]
+    manifest.datasets["duplicate"] = reference.model_copy(
+        update={field: "dataset" if field == "repo_type" else "e" * 64}
+    )
+    monkeypatch.setattr(
+        dataset_materialization, "get_release_manifest", lambda _: manifest
+    )
+    session = _Session()
+    monkeypatch.setattr(dataset_materialization.requests, "get", session.get)
+
+    with pytest.raises(ValueError, match="matches conflicting bundle artifacts"):
+        materialize_dataset("uk", manifest.default_dataset_uri, data_dir=tmp_path)
+
+    assert session.calls == []
+    assert not list(tmp_path.iterdir())
 
 
 def test_download_passes_hugging_face_token(monkeypatch, tmp_path):
