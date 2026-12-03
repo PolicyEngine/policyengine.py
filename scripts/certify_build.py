@@ -723,20 +723,29 @@ def constant_replacements(
     return unique
 
 
-#: The test that pins each country's certificate, basis included.
+#: The tests in ``BASIS_TEST_FILE`` that read a country's packaged
+#: certificate and assert its basis.
 BASIS_TEST_FILE = "tests/test_release_manifests.py"
-BASIS_TEST = "test__given_{country}_manifest__then_has_pinned_model_and_data_packages"
+BASIS_TESTS = {
+    "us": ("test__given_us_manifest__then_has_pinned_model_and_data_packages",),
+    "uk": (
+        "test__given_uk_manifest__then_has_pinned_model_and_data_packages",
+        "test__given_manifest_certification__then_release_bundle_exposes_it",
+    ),
+}
 
 
 def rewrite_basis_constant(
     checkout: Path, country: str, old_basis: Optional[str], new_basis: Optional[str]
 ) -> Optional[bool]:
-    """Move the basis literal in the test that pins ``country``'s certificate.
+    """Move the basis literal in each test that asserts ``country``'s
+    packaged basis (``BASIS_TESTS``).
 
     The same literals name other bases, and fixture keys, elsewhere in the
-    file, so only that test changes. Returns ``None`` when the basis does not
-    move or the file is absent, ``True`` once rewritten, and ``False`` when
-    the test or its literal is not there, which is left to a person.
+    file, so only those tests change. Returns ``None`` when the basis does
+    not move or the file is absent, ``True`` once every one is rewritten, and
+    ``False`` when a test or its literal is not there, which is left to a
+    person.
     """
 
     if not old_basis or not new_basis or old_basis == new_basis:
@@ -745,30 +754,36 @@ def rewrite_basis_constant(
     if not path.exists():
         return None
     lines = path.read_text().splitlines(keepends=True)
-    definition = f"def {BASIS_TEST.format(country=country)}("
-    start = next(
-        (
-            index
-            for index, line in enumerate(lines)
-            if line.lstrip().startswith(definition)
-        ),
-        None,
-    )
-    if start is None:
-        return False
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    end = start + 1
-    while end < len(lines) and (
-        not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent
-    ):
-        end += 1
-    test = "".join(lines[start:end])
     literal = f'"{old_basis}"'
-    if literal not in test:
-        return False
-    lines[start:end] = [test.replace(literal, f'"{new_basis}"')]
+    every_one = True
+    for name in BASIS_TESTS.get(country, ()):
+        definition = f"def {name}("
+        start = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if line.lstrip().startswith(definition)
+            ),
+            None,
+        )
+        if start is None:
+            every_one = False
+            continue
+        indent = len(lines[start]) - len(lines[start].lstrip())
+        end = start + 1
+        while end < len(lines) and (
+            not lines[end].strip()
+            or len(lines[end]) - len(lines[end].lstrip()) > indent
+        ):
+            end += 1
+        test = "".join(lines[start:end])
+        if literal not in test:
+            every_one = False
+            continue
+        rewritten = test.replace(literal, f'"{new_basis}"').splitlines(keepends=True)
+        lines[start:end] = rewritten
     path.write_text("".join(lines))
-    return True
+    return every_one
 
 
 def other_country_values(bundle: Mapping[str, Any], country: str) -> set[str]:
@@ -977,8 +992,9 @@ def pr_body(context: Mapping[str, Any]) -> str:
             "- [ ] **Local-area commit constants.** The previous local-area build "
             f"shared commit `{context['shared_old_commit']}` with a national "
             "build, so rewriting quoted literals cannot tell the two builds' "
-            "constants apart, and this command left the local-area commit to a "
-            "person. Check that each national revision constant names "
+            "constants apart, and this command could not move the local-area "
+            "commit constants on their own. Check that each national revision "
+            "constant names "
             f"`{context['national_commit']}` and each local-area one names "
             + (f"`{regional}`." if regional else "the local-area build's commit.")
         )
@@ -996,9 +1012,10 @@ def pr_body(context: Mapping[str, Any]) -> str:
         old_basis, new_basis = context["basis_left"]
         needs.append(
             "- [ ] **Compatibility basis constant.** The certificate's basis moved "
-            f"from `{old_basis}` to `{new_basis}`, but `{BASIS_TEST_FILE}` has no "
-            f'`"{old_basis}"` in `{BASIS_TEST.format(country=context["country"])}`; '
-            "set the basis that test expects by hand."
+            f"from `{old_basis}` to `{new_basis}`, but this command did not find "
+            f'`"{old_basis}"` in each of '
+            + ", ".join(f"`{name}`" for name in BASIS_TESTS.get(context["country"], ()))
+            + f" in `{BASIS_TEST_FILE}`; set the basis those tests expect by hand."
         )
     if context.get("held_constants"):
         needs.append(
@@ -1307,6 +1324,23 @@ def describe_failure(error: BaseException) -> str:
     return f"a program or file could not be used: {error}."
 
 
+def branch_worktree(repo: Path, branch: str) -> Optional[str]:
+    """The worktree ``branch`` is checked out in, if any."""
+
+    listing = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    for block in listing.split("\n\n"):
+        fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+        if fields.get("branch") == f"refs/heads/{branch}":
+            return fields.get("worktree")
+    return None
+
+
 def local_branch_exists(repo: Path, branch: str) -> bool:
     return (
         subprocess.run(
@@ -1327,8 +1361,10 @@ def certify(
 ) -> int:
     """Certify the named build; see the module docstring.
 
-    A run that fails after making its worktree and branch says how to remove
-    them, since a second run needs neither to exist.
+    A run that fails after making its worktree and branch, but before its
+    commit, says how to remove them, since a second run needs neither to
+    exist. Once the certification is committed, a failure, or a run without
+    ``--push``, says how to push it and open the pull request instead.
     """
 
     # What a failure from here on leaves, and what to do about it.
@@ -1479,11 +1515,22 @@ def _certify(
         if checkout.exists():
             raise CertifyError(f"{checkout} exists; choose another --worktree.")
         if local_branch_exists(repo, branch):
+            in_repo = f"git -C {shlex.quote(str(repo))}"
+            earlier = branch_worktree(repo, branch)
+            removal = (
+                f"its worktree with `{in_repo} worktree remove --force "
+                f"{shlex.quote(earlier)}`, then the branch with "
+                if earlier
+                else "the branch with "
+            )
             raise CertifyError(
-                f"branch {branch} exists in this clone, left by an earlier run; "
-                "remove its worktree, if one remains, with `git worktree remove "
-                f"--force <path>`, then the branch with `git branch -D {branch}`, "
-                "before running again."
+                f"branch {branch} exists in this clone, left by an earlier run"
+                + (f" in {earlier}" if earlier else "")
+                + ". If that run finished, its certification is committed on it: "
+                f"push it with `{in_repo} push -u origin {shlex.quote(branch)}` and "
+                "open the pull request. Otherwise remove "
+                + removal
+                + f"`{in_repo} branch -D {shlex.quote(branch)}`, before running again."
             )
     output_dir = args.output_dir or checkout.parent
     log = output_dir / f"{checkout.name}.certify.log"
@@ -1536,10 +1583,11 @@ def _certify(
             cwd=repo,
             check=True,
         )  # fmt: skip
+        in_repo = f"git -C {shlex.quote(str(repo))}"
         after_failure.append(
             "This run left a worktree and a branch; remove them with "
-            f"`git worktree remove --force {shlex.quote(str(checkout))}` and "
-            f"`git branch -D {shlex.quote(branch)}` before running again."
+            f"`{in_repo} worktree remove --force {shlex.quote(str(checkout))}` and "
+            f"`{in_repo} branch -D {shlex.quote(branch)}` before running again."
         )
     run = shell_factory(checkout, log)
     python = str(checkout / ".venv/bin/python")
@@ -1725,22 +1773,29 @@ def _certify(
                args.pr_base, "--head", branch, "--title", title, "--body-file",
                str(body)]  # fmt: skip
     open_instruction = f"open the pull request with `{shlex.join(open_pr)}`"
-    after_failure.append(
-        f"The certification is committed on branch {branch} in {checkout}; push "
-        f"it with `git -C {shlex.quote(str(checkout))} push -u origin "
+    push_instruction = (
+        f"push it with `git -C {shlex.quote(str(checkout))} push -u origin "
         f"{shlex.quote(branch)}`"
+    )
+    after_failure.append(
+        f"The certification is committed on branch {branch} in {checkout}; "
+        + push_instruction
         + (f" and {open_instruction}" if args.open_pr else "")
         + ". Running this command again is refused once the branch is on origin."
     )
-    if args.push:
-        run(["git", "push", "-u", "origin", branch], step="push")
-        after_failure.append(
-            f"Branch {branch} is pushed"
-            + (f"; {open_instruction}" if args.open_pr else "")
-            + "."
-        )
+    if not args.push:
+        print(f"Next: {push_instruction} and {open_instruction}.")
+        return 0
+    run(["git", "push", "-u", "origin", branch], step="push")
+    after_failure.append(
+        f"Branch {branch} is pushed"
+        + (f"; {open_instruction}" if args.open_pr else "")
+        + "."
+    )
     if args.open_pr:
         run(open_pr, step="pull request")
+    else:
+        print(f"Next: {open_instruction}.")
     return 0
 
 
