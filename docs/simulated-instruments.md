@@ -74,7 +74,7 @@ With `state` left out, it also refuses a county, tract, block, congressional dis
 
 The helper warns about unused columns and well-formed county FIPS codes absent from the model's lookup. The county formula uses the first county in the state when it resolves an unmatched FIPS. A stored county can take precedence.
 
-When the file records its own geography, preparation validates state and county inputs for every covered year. The simulation uses the active county formula to infer counties and keeps inferred values out of county storage. Supplied county inputs retain the loader's precedence. `prepare_flat_file` writes no county inputs for years without a supplied county, so a simulation that loads its frame directly can carry a county it infers for one year into another. Pass the original frame to `pe.us.flat_file_microsimulation` for results.
+When the file records its own geography, preparation validates state and county inputs for every covered year. When no supplied county takes precedence, the active model's county formula infers the county. The simulation keeps inferred values out of county storage, including during input loading. A simulation that loads the prepared frame directly can carry a county it infers for one year into another. Pass the original frame to `pe.us.flat_file_microsimulation` for results.
 
 ## Reading results back
 
@@ -88,7 +88,7 @@ people["state_tax"] = sim.calculate("state_income_tax", 2024, map_to="person").v
 
 ## What a state change clears
 
-Passing `state` sets `state_fips` in every year your file holds. It clears county, ZIP code, congressional district, tract and other local geography for every household, including those already in the assigned state. It also clears location-based inputs such as `is_rural`, `in_la`, ACA rating areas, SNAP utility regions, household-based child care regions and HUD rent lookups. It keeps the four inputs the model treats as a child care provider's location: Oregon's `or_erdc_provider_area`, Mississippi's `ms_ccpp_facility_location`, New York's `ny_ccap_county_group` and Ohio's `oh_ccap_county_rate_category`. A stored outcome such as eligibility or tax can override its formula.
+Passing `state` sets `state_fips` in every year your file holds. It clears county, ZIP code, congressional district, tract and other local geography for every household, including those already in the assigned state. It also clears location-based inputs such as `is_rural`, `in_la`, ACA rating areas, SNAP utility regions, child-care eligibility areas based on household residence and HUD rent lookups. State assignment preserves supplied child-care provider rate areas and county groups. A stored outcome such as eligibility or tax can override its formula.
 
 Rules that read the county enum use the state's first county alphabetically when a county is missing. In Minnesota that is Aitkin County. The bundle defaults to county-based SPM thresholds. The recipe passes `{"geography_kind": "national"}` so every state uses the same national SPM thresholds for the same household inputs. To keep real counties, leave `state` out and run each household where the file records it.
 

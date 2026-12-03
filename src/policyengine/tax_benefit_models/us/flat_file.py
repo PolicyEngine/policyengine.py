@@ -13,8 +13,10 @@ column, and puts each person's groups on their own row.
 
 import hashlib
 import logging
+import sys
 from enum import Enum
 from numbers import Number
+from pathlib import Path
 from typing import Optional, Union
 
 import numpy as np
@@ -41,14 +43,11 @@ ID_VARIABLES = frozenset(
     }
 )
 STATE_LABELS = ("state_code", "state_code_str", "state_name")
-# Household geography, including local flags, programme regions, rating areas
-# and location-based lookups. Child-care provider and facility locations can
-# differ from the household's recorded location.
+# Household geography and residence-based lookups. Child-care provider rate
+# areas can describe a different location, even when their formulas use
+# household county as the default.
 LOCAL_GEOGRAPHY = (
-    "ak_ccap_rate_region",
-    "al_ccsp_region",
     "ami",
-    "ar_sra_zone",
     "average_home_energy_use_in_state",
     "block_geoid",
     "ca_tanf_region1",
@@ -57,17 +56,13 @@ LOCAL_GEOGRAPHY = (
     "county",
     "county_fips",
     "county_str",
-    "ct_c4k_region",
     "ct_tfa_region",
-    "ga_caps_zone",
     "hud_extremely_low_income_limit",
     "hud_fair_market_rent",
     "hud_low_income_limit",
     "hud_utility_allowance",
     "hud_very_low_income_limit",
-    "id_iccp_county_cluster",
     "il_aabd_area",
-    "il_ccap_county_group",
     "il_dhs_csfp_county_eligible",
     "il_tanf_county_group",
     "in_ala",
@@ -90,28 +85,17 @@ LOCAL_GEOGRAPHY = (
     "is_in_snap_abawd_waived_area",
     "is_on_tribal_land",
     "is_rural",
-    "ks_ccap_rate_group",
     "ks_dcf_csfp_county_eligible",
     "ks_tanf_county_group",
-    "ky_ccap_rate_region",
     "lcbp_age_0",
-    "ma_ccfa_region",
     "ma_dese_csfp_county_eligible",
-    "md_ccs_region",
-    "me_ccap_region",
     "medicaid_rating_area",
-    "mo_ccs_region",
-    "ne_child_care_subsidy_location",
-    "nv_ccdp_region",
-    "pa_ccw_region",
     "pa_ccw_stepparent_county_group",
     "pa_tanf_county_group",
     "pha_payment_standard",
     "place_fips",
     "puma",
     "safmr_used_for_hcv",
-    "sc_ccap_geography",
-    "sd_cca_region",
     "slcsp_age_0",
     "slcsp_rating_area",
     "slcsp_rating_area_default",
@@ -123,15 +107,10 @@ LOCAL_GEOGRAPHY = (
     "snap_utility_region_str",
     "spm_unit_geographic_adjustment",
     "three_digit_zip_code",
-    "tn_ccap_county_tier",
     "tract_geoid",
-    "tx_ccs_workforce_board_region",
     "va_ccsp_locality_group",
-    "va_ccsp_ready_region",
     "va_medicaid_lifc_locality_group",
     "vtd",
-    "wa_wccc_center_region",
-    "wa_wccc_region",
     "zcta",
     "zip_code",
     "zip_code_payment_standard",
@@ -458,6 +437,14 @@ def _warn_unknown_county_fips(frame: pd.DataFrame) -> None:
         )
 
 
+def _enum_origin(enum: type[Enum]) -> Optional[tuple[str, Path]]:
+    module = sys.modules.get(enum.__module__)
+    source = getattr(module, "__file__", None)
+    if source is None:
+        return None
+    return enum.__qualname__, Path(source).resolve()
+
+
 def _with_enum_names(frame: pd.DataFrame, variables) -> pd.DataFrame:
     """Use the loader's enum encoding before comparing places by name."""
     from policyengine_us.variables.household.demographic.geographic.county.county_enum import (
@@ -470,24 +457,33 @@ def _with_enum_names(frame: pd.DataFrame, variables) -> pd.DataFrame:
         StateName,
     )
 
-    # Core loads variable files under distinct module names. Accept the model's
-    # public enums and the active registry's enums, matching members by name.
+    # Core loads the same variable file under a distinct module name per system.
+    # Match those enum classes by source and qualified name.
     places = {"state_code": StateCode, "state_name": StateName, "county": County}
     names = {}
     for name, model_enum in places.items():
+        columns = _columns_of(frame, name)
+        if not columns:
+            continue
         enum = variables[name].possible_values
+        allowed_enums = {enum, model_enum}
+        allowed_origins = {_enum_origin(cls) for cls in allowed_enums} - {None}
         members = np.array([member.name for member in enum])
-        for column in _columns_of(frame, name):
+        for column in columns:
             values = np.asarray(frame[column].values)
             if values.dtype.kind == "O":
                 values = values.copy()
                 for index, value in enumerate(values):
-                    if isinstance(value, Enum):
-                        if not isinstance(value, (enum, model_enum)):
+                    if not isinstance(value, Enum):
+                        continue
+                    cls = type(value)
+                    if cls not in allowed_enums:
+                        if _enum_origin(cls) not in allowed_origins:
                             raise ValueError(
                                 f"{column} holds a member outside {enum.__name__}."
                             )
-                        values[index] = value.name
+                        allowed_enums.add(cls)
+                    values[index] = value.name
             if (
                 values.dtype.kind in "iu"
                 and ((values < 0) | (values >= len(members))).any()
@@ -691,8 +687,9 @@ def prepare_flat_file(
             year's value.
         state: A postal code or FIPS code to run every household in. It applies
             to every year the file holds and clears stored state labels and
-            geography such as county, ZIP and tract. Leave it unset to keep the
-            file's own ``state_fips``, which then has to agree with those columns.
+            household geography such as county, ZIP and tract. Supplied child-care
+            provider rate areas are preserved. Leave it unset to keep the file's
+            own ``state_fips``, which then has to agree with those columns.
 
     Returns:
         A new frame, leaving ``people`` as it was. Results come back with
@@ -790,16 +787,35 @@ def flat_file_microsimulation(
         raise ValueError("flat_file_microsimulation builds its dataset from `people`.")
 
     class FlatFileMicrosimulation(Microsimulation):
+        def build_from_populations(self, populations):
+            super().build_from_populations(populations)
+            # The county formula reuses stored counties across years. Set this
+            # before Core loads inputs, since an input handler can run formulas.
+            self.get_holder("county")._do_not_store = True
+
         def build_from_dataset(self):
             # The default US system registers reform variables before loading.
             prepared = _prepare_flat_file(
                 self.dataset.load(), year, state, self.tax_benefit_system
             )
             self.dataset = Dataset.from_dataframe(prepared, year)
-            super().build_from_dataset()
-            # The county formula reuses stored counties across years. Keep its
-            # results out of the holder so only supplied county inputs are reused.
-            self.get_holder("county")._do_not_store = True
+            self._loading_flat_file = True
+            try:
+                super().build_from_dataset()
+            finally:
+                self._loading_flat_file = False
+
+        def set_input(self, variable_name, period, value):
+            calculations_started = self._calculations_started
+            result = super().set_input(variable_name, period, value)
+            if (
+                getattr(self, "_loading_flat_file", False)
+                and self._calculations_started != calculations_started
+            ):
+                # A handler can calculate with only part of the file loaded.
+                # Clear those results before a later input handler can reuse them.
+                self.drop_computed_arrays()
+            return result
 
     microsim = FlatFileMicrosimulation(
         dataset=Dataset.from_dataframe(people, year),

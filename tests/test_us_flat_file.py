@@ -12,8 +12,10 @@ pytest.importorskip("policyengine_us")
 
 from policyengine_core import periods  # noqa: E402
 from policyengine_core.enums import Enum  # noqa: E402
+from policyengine_core.holders import set_input_dispatch_by_period  # noqa: E402
 from policyengine_core.model_api import Variable  # noqa: E402
-from policyengine_us.entities import Person  # noqa: E402
+from policyengine_us.entities import Household, Person  # noqa: E402
+from policyengine_us.system import CountryTaxBenefitSystem  # noqa: E402
 from policyengine_us.variables.household.demographic.geographic.county.county_enum import (  # noqa: E402
     County,
 )
@@ -431,8 +433,24 @@ class TestRefusals:
         for name in ("state_code", "state_name"):
             assert sim.calculate(name, YEAR).tolist() == ["CA"] * 3
 
+    def test_state_enum_members_from_another_system(self):
+        other_system = CountryTaxBenefitSystem()
+        people = in_state(survey()).assign(
+            state_code=other_system.variables["state_code"].possible_values.CA,
+            state_name=other_system.variables["state_name"].possible_values.CA,
+        )
+        sim = pe.us.flat_file_microsimulation(people, year=YEAR, spm=NATIONAL_SPM)
+        for name in ("state_code", "state_name"):
+            assert sim.calculate(name, YEAR).tolist() == ["CA"] * 3
+
     def test_a_different_enum_with_a_matching_index_is_refused(self):
         people = in_state(survey()).assign(state_code=County.BETHEL_CENSUS_AREA_AK)
+        with pytest.raises(ValueError, match=f"state_code__{YEAR}.*StateCode"):
+            prepare_flat_file(people, year=YEAR)
+
+    def test_a_matching_enum_name_from_another_source_is_refused(self):
+        other_enum = Enum("StateCode", {"CA": "CA"}, module=__name__)
+        people = in_state(survey()).assign(state_code=other_enum.CA)
         with pytest.raises(ValueError, match=f"state_code__{YEAR}.*StateCode"):
             prepare_flat_file(people, year=YEAR)
 
@@ -511,6 +529,62 @@ def test_county_and_benefit_between_recorded_geography_years(calculate_2026_firs
         assert sim.calculate("county", 2026).tolist() == [County.ADAMS_COUNTY_MS.name]
     assert sim.calculate("vt_reach_up_housing_allowance", "2025-01").tolist() == [450]
     assert sim.calculate("county", 2025).tolist() == [County.CHITTENDEN_COUNTY_VT.name]
+    assert sim.get_holder("county").get_known_periods() == []
+
+
+@pytest.mark.parametrize("handler_first", [False, True], ids=["after", "before"])
+def test_county_calculated_by_an_input_handler_is_not_reused(handler_first):
+    seen = []
+
+    class research_payment(Variable):
+        label = "Research payment"
+        value_type = float
+        entity = Person
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, array):
+            county = holder.simulation.household("county", period.this_year)
+            seen.extend(county.decode_to_str().tolist())
+            set_input_dispatch_by_period(holder, period, array)
+
+    class research_county(Variable):
+        label = "Research county"
+        value_type = str
+        entity = Household
+        definition_period = periods.MONTH
+
+        def set_input(holder, period, _array):
+            county = holder.simulation.household("county", period.this_year)
+            set_input_dispatch_by_period(holder, period, county.decode_to_str())
+
+    system = CountryTaxBenefitSystem()
+    system.add_variables(research_payment, research_county)
+    geography = {
+        "state_fips__2024": 50,
+        "county_fips__2024": "50007",
+        "pre_subsidy_rent__2024": 12000,
+        "state_fips__2026": 28,
+        "county_fips__2026": "28001",
+    }
+    payment = {"research_payment__2026": 1250}
+    inputs = {**payment, **geography} if handler_first else {**geography, **payment}
+    people = one_person_households([40]).assign(
+        **inputs, research_county__2026="record"
+    )
+    sim = pe.us.flat_file_microsimulation(people, year=2024, tax_benefit_system=system)
+
+    expected = County.ALAMEDA_COUNTY_CA if handler_first else County.ADAMS_COUNTY_MS
+    assert seen == [expected.name]
+    assert sim.calculate("research_payment", "2026-01").tolist() == [1250]
+    assert sim.calculate("research_county", "2026-01").tolist() == [
+        County.ADAMS_COUNTY_MS.name
+    ]
+    assert sim.calculate("vt_reach_up_housing_allowance", "2025-01").tolist() == [450]
+    assert sim.calculate("county", 2025).tolist() == [County.CHITTENDEN_COUNTY_VT.name]
+    # Internal population calls use Core's same-period fast path.
+    assert sim.household("county", 2026).decode_to_str().tolist() == [
+        County.ADAMS_COUNTY_MS.name
+    ]
     assert sim.get_holder("county").get_known_periods() == []
 
 
@@ -886,22 +960,15 @@ def test_stale_location_inputs_let_the_new_state_calculate(
 
 
 LOCATION_INPUTS = (
-    "ak_ccap_rate_region",
-    "al_ccsp_region",
     "ami",
-    "ar_sra_zone",
     "ca_tanf_region1",
-    "ct_c4k_region",
     "ct_tfa_region",
-    "ga_caps_zone",
     "hud_extremely_low_income_limit",
     "hud_fair_market_rent",
     "hud_low_income_limit",
     "hud_utility_allowance",
     "hud_very_low_income_limit",
-    "id_iccp_county_cluster",
     "il_aabd_area",
-    "il_ccap_county_group",
     "il_dhs_csfp_county_eligible",
     "il_tanf_county_group",
     "in_ala",
@@ -920,24 +987,13 @@ LOCATION_INPUTS = (
     "in_wilmington",
     "in_yonkers",
     "is_in_snap_abawd_waived_area",
-    "ks_ccap_rate_group",
     "ks_dcf_csfp_county_eligible",
     "ks_tanf_county_group",
-    "ky_ccap_rate_region",
     "lcbp_age_0",
-    "ma_ccfa_region",
     "ma_dese_csfp_county_eligible",
-    "md_ccs_region",
-    "me_ccap_region",
-    "mo_ccs_region",
-    "ne_child_care_subsidy_location",
-    "nv_ccdp_region",
-    "pa_ccw_region",
     "pa_ccw_stepparent_county_group",
     "pa_tanf_county_group",
     "pha_payment_standard",
-    "sc_ccap_geography",
-    "sd_cca_region",
     "slcsp_age_0",
     "slcsp_rating_area",
     "slcsp_rating_area_default",
@@ -947,13 +1003,8 @@ LOCATION_INPUTS = (
     "snap_utility_region",
     "snap_utility_region_str",
     "taxsim_state",
-    "tn_ccap_county_tier",
-    "tx_ccs_workforce_board_region",
     "va_ccsp_locality_group",
-    "va_ccsp_ready_region",
     "va_medicaid_lifc_locality_group",
-    "wa_wccc_center_region",
-    "wa_wccc_region",
     "zip_code_payment_standard",
 )
 
@@ -1009,6 +1060,352 @@ def test_state_assignment_preserves_oregon_provider_area_for_reimbursement():
         people, year=YEAR, state="OR", spm=NATIONAL_SPM
     )
     assert sim.calculate("or_erdc_maximum_monthly_rate", "2024-06").tolist() == [1041]
+
+
+@pytest.mark.parametrize(
+    "state, month, area, supplied, rate, expected, inputs",
+    [
+        pytest.param(
+            "AK",
+            "2022-01",
+            "ak_ccap_rate_region__2022-01",
+            "ANCHORAGE_MUNICIPALITY_AK",
+            "ak_ccap_max_provider_rate_per_child",
+            1019,
+            {
+                "age": 4,
+                "ak_ccap_child_eligible__2022-01": True,
+                "ak_ccap_provider_type__2022-01": "LICENSED_CENTER",
+                "ak_ccap_care_schedule__2022-01": "FT_MONTH",
+            },
+            id="alaska",
+        ),
+        pytest.param(
+            "AL",
+            "2024-01",
+            "al_ccsp_region",
+            "BIRMINGHAM",
+            "al_ccsp_maximum_weekly_rate",
+            191,
+            {
+                "age": 4,
+                "al_ccsp_eligible_child__2024-01": True,
+                "childcare_hours_per_week": 35,
+                "al_ccsp_provider_type__2024-01": "CENTER",
+                "al_ccsp_quality_tier__2024-01": "STAR_3",
+            },
+            id="alabama",
+        ),
+        pytest.param(
+            "AR",
+            "2026-01",
+            "ar_sra_zone__2026-01",
+            "BENTON_WASHINGTON",
+            "ar_sra_daily_base_rate",
+            38,
+            {"is_ar_sra_child_eligible__2026-01": True, "childcare_hours_per_day": 8},
+            id="arkansas",
+        ),
+        pytest.param(
+            "CT",
+            "2025-01",
+            "ct_c4k_region__2025-01",
+            "EASTERN",
+            "ct_c4k_payment_rate",
+            284,
+            {
+                "ct_c4k_eligible_child__2025-01": True,
+                "ct_c4k_provider_type__2025-01": "CENTER",
+                "ct_c4k_care_level__2025-01": "FULL_TIME",
+                "ct_c4k_age_group__2025-01": "INFANT_TODDLER",
+            },
+            id="connecticut",
+        ),
+        pytest.param(
+            "GA",
+            "2026-04",
+            "ga_caps_zone__2026-04",
+            "ZONE_1",
+            "ga_caps_maximum_weekly_benefit",
+            260,
+            {
+                "ga_caps_eligible_child__2026-04": True,
+                "ga_caps_provider_type__2026-04": "CENTER",
+                "ga_caps_care_type__2026-04": "FULL_TIME",
+            },
+            id="georgia",
+        ),
+        pytest.param(
+            "ID",
+            "2026-01",
+            "id_iccp_county_cluster",
+            "CLUSTER_2",
+            "id_iccp_maximum_monthly_benefit",
+            593,
+            {
+                "id_iccp_eligible_child__2026-01": True,
+                "childcare_hours_per_week": 12,
+                "id_iccp_provider_type__2026-01": "FAMILY",
+                "id_iccp_time_category__2026-01": "PART_TIME",
+            },
+            id="idaho",
+        ),
+        pytest.param(
+            "IL",
+            "2026-01",
+            "il_ccap_county_group__2026-01",
+            "GROUP_1A",
+            "il_ccap_max_daily_rate",
+            34,
+            {
+                "il_ccap_eligible_child__2026-01": True,
+                "il_ccap_provider_type__2026-01": "LICENSED_CENTER",
+                "il_ccap_care_duration__2026-01": "PART_DAY",
+            },
+            id="illinois",
+        ),
+        pytest.param(
+            "KS",
+            "2025-01",
+            "ks_ccap_rate_group",
+            "GROUP_1",
+            "ks_ccap_hourly_rate",
+            7.33,
+            {
+                "ks_ccap_eligible_child__2025-01": True,
+                "ks_ccap_provider_type__2025-01": "CENTER",
+            },
+            id="kansas",
+        ),
+        pytest.param(
+            "KY",
+            "2025-01",
+            "ky_ccap_rate_region__2025-01",
+            "REGION_4",
+            "ky_ccap_daily_rate",
+            47,
+            {
+                "ky_ccap_eligible_child__2025-01": True,
+                "ky_ccap_provider_type__2025-01": "LICENSED_TYPE_I",
+                "childcare_hours_per_day": 8,
+            },
+            id="kentucky",
+        ),
+        pytest.param(
+            "MA",
+            "2026-01",
+            "ma_ccfa_region__2026-01",
+            "METRO_AND_BOSTON_METRO",
+            "ma_ccfa_family_child_care_reimbursement",
+            88.98,
+            {"age": 1},
+            id="massachusetts",
+        ),
+        pytest.param(
+            "MD",
+            "2026-01",
+            "md_ccs_region__2026-01",
+            "REGION_X",
+            "md_ccs_payment_rate",
+            381,
+            {
+                "age": 5,
+                "md_ccs_eligible_child__2026-01": True,
+                "md_ccs_provider_type__2026-01": "LICENSED_CENTER",
+                "childcare_hours_per_day": 8,
+            },
+            id="maryland",
+        ),
+        pytest.param(
+            "ME",
+            "2024-01",
+            "me_ccap_region__2024-01",
+            "CUMBERLAND",
+            "me_ccap_market_rate",
+            303,
+            {
+                "me_ccap_eligible_child__2024-01": True,
+                "me_ccap_time_category__2024-01": "FULL_TIME",
+                "me_ccap_provider_type__2024-01": "LICENSED_CENTER",
+            },
+            id="maine",
+        ),
+        pytest.param(
+            "MO",
+            "2025-01",
+            "mo_ccs_region",
+            "DENSE_URBAN",
+            "mo_ccs_maximum_daily_benefit",
+            96,
+            {
+                "age": 1,
+                "mo_ccs_eligible_child__2025-01": True,
+                "mo_ccs_provider_type__2025-01": "LICENSED_CENTER",
+                "childcare_hours_per_day": 8,
+            },
+            id="missouri",
+        ),
+        pytest.param(
+            "NE",
+            "2026-01",
+            "ne_child_care_subsidy_location",
+            "URBAN",
+            "ne_child_care_subsidy_maximum_provider_rate",
+            132.70,
+            {
+                "ne_child_care_subsidy_provider_eligible__2026-01": True,
+                "ne_child_care_subsidy_provider_type__2026-01": "CENTER",
+                "ne_child_care_subsidy_quality_tier__2026-01": "BASE",
+                "ne_child_care_subsidy_rate_unit__2026-01": "FULL_DAY",
+                "childcare_attending_days_per_month": 2,
+            },
+            id="nebraska",
+        ),
+        pytest.param(
+            "NV",
+            "2025-01",
+            "nv_ccdp_region__2025-01",
+            "MOST_POPULOUS",
+            "nv_ccdp_provider_rate",
+            62.50,
+            {
+                "nv_ccdp_eligible_child__2025-01": True,
+                "nv_ccdp_provider_type__2025-01": "CENTER",
+            },
+            id="nevada",
+        ),
+        pytest.param(
+            "PA",
+            "2025-01",
+            "pa_ccw_region",
+            1,
+            "pa_ccw_market_rate",
+            51.13,
+            {
+                "pa_ccw_eligible_child": True,
+                "pa_ccw_provider_type__2025-01": "CENTER",
+                "childcare_hours_per_day": 8,
+            },
+            id="pennsylvania",
+        ),
+        pytest.param(
+            "SC",
+            "2025-01",
+            "sc_ccap_geography",
+            "URBAN",
+            "sc_ccap_maximum_weekly_benefit",
+            140,
+            {
+                "sc_ccap_eligible_child__2025-01": True,
+                "is_enrolled_in_head_start": True,
+                "childcare_hours_per_week": 30,
+                "sc_ccap_provider_type__2025-01": "CENTER",
+                "sc_ccap_quality_level__2025-01": "C",
+            },
+            id="south-carolina",
+        ),
+        pytest.param(
+            "SD",
+            "2027-01",
+            "sd_cca_region__2027-01",
+            "URBAN",
+            "sd_cca_weekly_rate",
+            180,
+            {
+                "sd_cca_eligible_child__2027-01": True,
+                "sd_cca_provider_type__2027-01": "FAMILY_DAY_CARE",
+                "childcare_hours_per_week": 40,
+            },
+            id="south-dakota",
+        ),
+        pytest.param(
+            "TN",
+            "2026-01",
+            "tn_ccap_county_tier__2026-01",
+            "LOWER_TIER",
+            "tn_ccap_max_weekly_benefit",
+            148,
+            {
+                "age": 4,
+                "tn_ccap_eligible_child__2026-01": True,
+                "childcare_hours_per_week": 35,
+            },
+            id="tennessee",
+        ),
+        pytest.param(
+            "TX",
+            "2025-01",
+            "tx_ccs_workforce_board_region",
+            "DALLAS_COUNTY",
+            "tx_ccs_payment_rate",
+            472,
+            {
+                "tx_ccs_eligible_child__2025-01": True,
+                "tx_ccs_provider_type__2025-01": "LCCC",
+                "tx_ccs_provider_rating__2025-01": "REG",
+                "tx_ccs_care_schedule__2025-01": "FULL_TIME",
+                "childcare_attending_days_per_month": 10,
+            },
+            id="texas",
+        ),
+        pytest.param(
+            "VA",
+            "2024-01",
+            "va_ccsp_ready_region",
+            "CAPITAL_AREA",
+            "va_ccsp_daily_mrr",
+            94,
+            {"va_ccsp_provider_type": "CENTER", "va_ccsp_is_full_day": True},
+            id="virginia",
+        ),
+        pytest.param(
+            "WA",
+            "2025-01",
+            "wa_wccc_center_region__2025-01",
+            "REGION_4",
+            "wa_wccc_max_monthly_reimbursement",
+            2336.57,
+            {
+                "wa_wccc_eligible_child__2025-01": True,
+                "wa_wccc_provider_type__2025-01": "CENTER",
+                "wa_wccc_center_age_group__2025-01": "TODDLER",
+            },
+            id="washington-center",
+        ),
+        pytest.param(
+            "WA",
+            "2025-01",
+            "wa_wccc_region__2025-01",
+            "REGION_3",
+            "wa_wccc_max_monthly_reimbursement",
+            1430,
+            {
+                "wa_wccc_eligible_child__2025-01": True,
+                "wa_wccc_provider_type__2025-01": "FAMILY_HOME",
+                "wa_wccc_family_home_age_group__2025-01": "ENHANCED_TODDLER",
+            },
+            id="washington-family-home",
+        ),
+    ],
+)
+def test_state_assignment_preserves_provider_areas_for_reimbursement(
+    state, month, area, supplied, rate, expected, inputs
+):
+    # Eligibility and care inputs isolate the pinned model's rate lookup.
+    year = int(month[:4])
+    people = in_state(one_person_households([0]), US_STATE_FIPS[state]).assign(**inputs)
+    default = pe.us.flat_file_microsimulation(
+        people, year=year, state=state, spm=NATIONAL_SPM
+    )
+    with_provider_area = pe.us.flat_file_microsimulation(
+        people.assign(**{area: supplied}), year=year, state=state, spm=NATIONAL_SPM
+    )
+    area_name, _, area_period = area.partition("__")
+    assert default.calculate(area_name, area_period or year).tolist() != [supplied]
+    assert default.calculate(rate, month).tolist() != pytest.approx([expected])
+    assert with_provider_area.calculate(rate, month).tolist() == pytest.approx(
+        [expected]
+    )
 
 
 @pytest.mark.parametrize(
