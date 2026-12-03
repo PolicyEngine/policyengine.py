@@ -5,12 +5,10 @@
 # on 23 October 2026. .github/check-agent-notes.sh lists the paths it
 # rejects.
 #
-# pr_code_changes.yaml has a path filter, so a pull request that adds only
-# such files runs none of its jobs. This workflow has no path or branch
-# filter. It checks the pull request's head commit, fetched as data, not the
-# merge with the base, so the base cannot change the result. Main has none
-# of these paths, so a pull request based on main fails exactly when it adds
-# one. "edited" covers a retarget: a stacked pull request whose old base had
+# On each subscribed pull-request event, the guard checks the fetched PR head
+# tree using the default branch's guard when available. Main has none of these
+# paths, so a pull request based on main fails exactly when it adds one.
+# "edited" covers a retarget: a stacked pull request whose old base had
 # no guard first gets one when it is retargeted to main. Every edit runs the
 # full check, so a title edit cannot replace a failure with a skipped run.
 #
