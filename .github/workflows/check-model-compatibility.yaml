@@ -4,7 +4,8 @@
 # The plan job reads the bundle manifest and PyPI. For each country it picks
 # the newest policyengine-us or policyengine-uk release (or the version named
 # by hand) and leaves the country out when the bundle already pins that
-# version, or its branch already exists, with or without a pull request.
+# version, or a pull request from its branch exists (open, closed or merged),
+# or the branch exists without one.
 #
 # The check job runs once per remaining country. scripts/bundle.py
 # certify-build --in-place runs the compatibility check on the pinned national
@@ -126,8 +127,12 @@ jobs:
         env:
           COUNTRY: ${{ matrix.country }}
         run: uv sync --frozen --extra "$COUNTRY" --extra dev --python "$PYTHON_VERSION"
+      # A step that reaches its limit fails, and is recorded as a failed
+      # check. A job that reaches its limit is cancelled, which would be
+      # recorded as cancelled and leave the failure issue alone.
       - name: Check and certify the pinned builds for the model version
         id: certify
+        timeout-minutes: 270
         env:
           HUGGING_FACE_TOKEN: ${{ secrets.HUGGING_FACE_TOKEN }}
           COUNTRY: ${{ matrix.country }}
@@ -173,8 +178,9 @@ jobs:
           NATIONAL_BUILD: ${{ matrix.national_build }}
           OUTPUT_DIR: ${{ runner.temp }}/certification
         run: |
-          # certify-build wrote the pull request body and the list of the
-          # files it changed, one of each, into this otherwise empty directory.
+          # certify-build wrote one pull request body and one list of the
+          # files it changed into this directory, next to its log and the
+          # builds it downloaded.
           shopt -s nullglob
           bodies=("$OUTPUT_DIR"/*.pr-body.md)
           changed=("$OUTPUT_DIR"/*.changed-paths.txt)
