@@ -14,8 +14,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS / "check-model-compatibility.yaml"
 SCRIPT_PATH = REPO_ROOT / "scripts" / "compatibility_workflow.py"
+CERTIFY_BUILD_PATH = REPO_ROOT / "scripts" / "certify_build.py"
 BUNDLE_PATH = REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest.json"
 
 US_NATIONAL_URI = (
@@ -1042,6 +1045,81 @@ def test_the_check_job_certifies_the_pinned_builds_with_the_planned_version():
     assert '--output-dir "$OUTPUT_DIR"' in step["run"]
     assert '--pr-body-footer "$FOOTER"' in step["run"]
     assert "actions/runs/${{ github.run_id }}" in step["env"].get("FOOTER", "")
+
+
+def load_certify_build():
+    """``scripts/certify_build.py``, which ``bundle.py certify-build`` runs."""
+
+    assert CERTIFY_BUILD_PATH.exists(), CERTIFY_BUILD_PATH
+    name = "certify_build_for_compatibility_test"
+    spec = importlib.util.spec_from_file_location(name, CERTIFY_BUILD_PATH)
+    module = importlib.util.module_from_spec(spec)
+    # Registered, so the script's dataclasses resolve their module.
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(("country", "version"), [("us", "2.150.0"), ("uk", "2.180.0")])
+def test_certify_build_accepts_the_options_the_workflow_passes(
+    tmp_path, country, version
+):
+    """The certification step's command, with a planned entry's values in
+    place of its environment variables, parses as certify-build's own
+    arguments and reaches them unchanged."""
+
+    script = load_script()
+    certify_build = load_certify_build()
+    entry = make_entry(script, country, version)
+    step = step_running(workflow()["jobs"]["check"], "scripts/bundle.py certify-build")
+    values = {
+        "$COUNTRY": entry["country"],
+        "$NATIONAL_RELEASE": entry["national_release"],
+        "$NATIONAL_BUILD": entry["national_build"],
+        "$LOCAL_AREA_RELEASE": entry["local_area_release"],
+        "$LOCAL_AREA_BUILD": entry["local_area_build"],
+        "$MODEL_VERSION": entry["model_version"],
+        "$OUTPUT_DIR": str(tmp_path / "certification"),
+        "$FOOTER": "Opened by the check-model-compatibility workflow.",
+    }
+    words = shlex.split(step["run"].replace("\\\n", " "))
+    arguments = words[words.index("certify-build") + 1 :]
+    unknown = [
+        word for word in arguments if word.startswith("$") and word not in values
+    ]
+    assert not unknown, unknown
+
+    args = certify_build.parse([values.get(word, word) for word in arguments])
+
+    assert args.country == entry["country"]
+    assert args.national_release == entry["national_release"]
+    assert args.national_build == entry["national_build"]
+    assert args.local_area_release == entry["local_area_release"]
+    assert args.local_area_build == entry["local_area_build"]
+    assert args.model_version == entry["model_version"]
+    assert args.in_place is True
+    assert args.output_dir == (tmp_path / "certification").resolve()
+    assert args.pr_body_footer == values["$FOOTER"]
+
+
+@pytest.mark.parametrize(("country", "version"), [("us", "2.150.0"), ("uk", "2.180.0")])
+def test_certify_build_names_its_branches_as_the_workflow_does(country, version):
+    """A pull request certify-build opens by hand stops the workflow from
+    opening a second one for the same check, and the other way round."""
+
+    script = load_script()
+    certify_build = load_certify_build()
+    entry = make_entry(script, country, version)
+
+    assert (
+        certify_build.branch_name(
+            entry["country"],
+            entry["national_build"],
+            entry["local_area_build"],
+            f"{entry['model_package']} {entry['model_version']}",
+        )
+        == entry["branch"]
+    )
 
 
 def test_no_shell_script_interpolates_a_planned_or_typed_value():
