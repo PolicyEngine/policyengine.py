@@ -1,3 +1,23 @@
+## [6.21.0] - 2026-12-03
+
+### Added
+
+- Add `native_input_period` for explicit local TIME_PERIOD_ARRAYS files. A four-digit year string sets the input and calculation defaults before the country constructor while preserving each stored period. The option requires a nonempty `.h5` file.
+- `pe.uk.calculate_budgetary_impact` and `pe.uk.BudgetaryImpact` give a UK reform's budgetary impact from the government's accounts: the change in `gov_tax`, which counts employer National Insurance, less the change in the government's spending. Spending is `household_benefits` plus the two terms policyengine-uk's `gov_spending` adds to it, because `gov_spending` leaves out what the benefit uprating reforms pay. `pe.uk.configure_budgetary_impact_variables` adds what isn't a default UK output to any number of simulations before they run. The UK `economic_impact_analysis` is unchanged.
+
+### Changed
+
+- Report PR code checks on opened, synchronised, reopened and edited pull requests and on manual dispatch. Skip code jobs when a pull request’s changed paths match the documentation exclusions. Check changelog fragments against the pull request’s target.
+
+  Run UK candidate qualification on manual dispatch only. Install and smoke-test the built wheel before uploading distributions to PyPI.
+
+### Fixed
+
+- Allow explicit local US datasets with `allow_unmanaged=True` to record the local file’s SHA-256 and checked package-version metadata with unverified provenance. Keep the explicit local year-file helpers and standalone long-term loader independent of the unused bundled data.
+
+  Check current US runtime certification for managed materialisation, simulation runs and output reuse, model bundle receipts, model TRACE exports and run records with an attached US model. Validate a supplied bundle TRO against the attached model before writing a run record. Bind year files to their source and runtime. Bind cached US outputs to the calculation inputs, resolved legacy SPM profile, reforms, effective scope, requested columns and runtime. Require self-contained HDF5 for explicit local inputs, including standalone long-term loads, and retain in-file virtual storage. Report a missing absolute US dataset path before checking bundled-data certification.
+
+
 ## [6.20.7] - 2026-12-03
 
 ### Fixed
