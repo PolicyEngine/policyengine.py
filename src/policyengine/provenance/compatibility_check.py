@@ -4,9 +4,8 @@
 The check passes only when all of these hold:
 
 1. The build's manifest passes the metadata checks ``certify-data`` makes
-   before it downloads anything: a pinned, listed build in its own release
-   folder, a recorded build model and core, and a SHA-256 for every
-   microdata H5 file.
+   before it downloads anything: the tagged-layout check, a recorded build
+   model and core, and a SHA-256 for every microdata H5 file.
 2. Each H5 file, downloaded and verified against the manifest's SHA-256,
    stores no column its build model defines and the new model does not.
    The build model is read in a throwaway ``uv run`` environment as the
@@ -28,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import subprocess
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -49,6 +49,7 @@ from policyengine.provenance.compatibility_probe import (
     SAMPLE_SALT,
 )
 from policyengine.provenance.compatibility_record import (
+    SHA256_PATTERN,
     CompatibilityArtifactCheck,
     CompatibilityModelPackage,
     CompatibilityRecord,
@@ -136,7 +137,9 @@ def probe_command(
 
     As for the build model, ``--isolated --no-project --no-config`` gives a
     fresh environment that ignores the caller's project and uv settings, and
-    PyPI is the only index.
+    PyPI is the only index. The checkout is installed editable, so the probe
+    imports the checkout's current source; uv caches a wheel it builds from
+    a plain directory and could reuse it after the source changes.
     """
     extras = [
         argument
@@ -153,7 +156,7 @@ def probe_command(
         BUILD_MODEL_INDEX,
         "--python",
         BUILD_MODEL_PYTHON,
-        "--with",
+        "--with-editable",
         str(policyengine_source),
         "--with",
         str(wheel_path),
@@ -412,6 +415,9 @@ def check_build_compatibility(
             columns_by_period=periods,
         )
         years[name] = int(min(periods))
+    # A build that records no ``built_at`` is read without ``--exclude-newer``,
+    # so the build model's dependencies resolve to their newest compatible
+    # releases rather than those available when the build was made.
     try:
         build_variables, build_inputs = _build_model_surface(
             build_model.version,
@@ -498,6 +504,11 @@ def check_build_compatibility(
         )
 
     # 7. The sample and its totals.
+    policyengine_version = result.get("policyengine_version")
+    if not isinstance(policyengine_version, str) or not policyengine_version:
+        raise CompatibilityCheckError(
+            f"The sample run under {label} reported no policyengine_version."
+        )
     reported = result.get("artifacts")
     if not isinstance(reported, dict) or set(reported) != set(files):
         raise CompatibilityCheckError(
@@ -508,6 +519,9 @@ def check_build_compatibility(
     checks: dict[str, CompatibilityArtifactCheck] = {}
     for name, path in files.items():
         entry = reported[name]
+        if not isinstance(entry, dict):
+            problems.append(f"{name}: the run reported {entry!r}, not a mapping")
+            continue
         households = entry.get("households")
         sample_households = entry.get("sample_households")
         expected_sample = (
@@ -515,13 +529,28 @@ def check_build_compatibility(
             if isinstance(households, int) and households > 0
             else None
         )
-        if expected_sample is None or sample_households != expected_sample:
+        if (
+            not isinstance(households, int)
+            or expected_sample is None
+            or sample_households != expected_sample
+        ):
             problems.append(
                 f"{name}: the sample holds {sample_households} of {households} "
                 f"households, not {expected_sample}"
             )
             continue
-        totals = entry.get("totals") or {}
+        totals = entry.get("totals")
+        if not isinstance(totals, dict):
+            totals = {}
+        sample_digest = entry.get("sample_household_ids_sha256")
+        if not isinstance(sample_digest, str) or not re.fullmatch(
+            SHA256_PATTERN, sample_digest
+        ):
+            problems.append(
+                f"{name}: sample_household_ids_sha256 is {sample_digest!r}, "
+                "not a SHA-256"
+            )
+            continue
         artifact_problems = total_problems(totals, headline)
         if artifact_problems:
             problems.extend(f"{name}: {problem}" for problem in artifact_problems)
@@ -533,8 +562,8 @@ def check_build_compatibility(
             sha256=artifact.sha256,
             year=years[name],
             households=households,
-            sample_households=sample_households,
-            sample_household_ids_sha256=entry.get("sample_household_ids_sha256"),
+            sample_households=expected_sample,
+            sample_household_ids_sha256=sample_digest,
             totals={variable: float(totals[variable]) for variable in headline},
         )
     if problems:
@@ -557,7 +586,7 @@ def check_build_compatibility(
             wheel_url=wheel_url,
         ),
         core_version=core_version,
-        policyengine_version=result.get("policyengine_version") or "",
+        policyengine_version=policyengine_version,
         sample=CompatibilitySample(
             method=SAMPLE_METHOD, salt=SAMPLE_SALT, size=SAMPLE_HOUSEHOLDS
         ),

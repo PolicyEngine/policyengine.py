@@ -640,7 +640,6 @@ Things that should usually not affect the fingerprint:
    (`compatibility_basis: legacy_compatible_model_package` — the publisher's claim,
    recorded with a warning and made good by the test suite passing on the
    pinned pair)
-
 3. a compatibility check of exactly this build, model wheel and core passed
    (`compatibility_basis: compatibility_checked_exact_pair`). `python
    scripts/bundle.py check-compatibility` runs it from a checkout, for one
@@ -658,9 +657,9 @@ Things that should usually not affect the fingerprint:
 
 If none is true, certification fails hard and a new data build, a published
 compatibility claim or a passed compatibility check is required. A
-`data_build_fingerprint`
-basis (same fingerprint as the build-time model) is a planned third
-basis; it requires fingerprint metadata from the installed model package.
+`data_build_fingerprint` basis (same fingerprint as the build-time model)
+is planned as a further basis; it requires fingerprint metadata from the
+installed model package.
 
 ## Artifact states
 

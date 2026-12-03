@@ -1127,6 +1127,19 @@ def _specifier_matches(version: str, specifier: str) -> bool:
         return False
 
 
+def _installed_core_version(runtime_core_version: Optional[str]) -> Optional[str]:
+    """The running core: the one given, else the installed one, else ``None``."""
+
+    if runtime_core_version is not None:
+        return runtime_core_version
+    from importlib import metadata
+
+    try:
+        return metadata.version("policyengine-core")
+    except metadata.PackageNotFoundError:
+        return None
+
+
 def _runtime_core_is_certified(
     certification: DataCertification, runtime_core_version: Optional[str]
 ) -> bool:
@@ -1139,13 +1152,9 @@ def _runtime_core_is_certified(
 
     if certification.compatibility_basis not in EXACT_PAIR_COMPATIBILITY:
         return True
+    runtime_core_version = _installed_core_version(runtime_core_version)
     if runtime_core_version is None:
-        from importlib import metadata
-
-        try:
-            runtime_core_version = metadata.version("policyengine-core")
-        except metadata.PackageNotFoundError:
-            return False
+        return False
     return certification.certified_for_core_version == runtime_core_version
 
 
@@ -1178,22 +1187,25 @@ def _compatibility_record_gaps(
 
 
 def _require_regional_compatibility_record(
-    country_id: str, country_manifest: CountryReleaseManifest
+    country_id: str,
+    country_manifest: CountryReleaseManifest,
+    runtime_model_version: str,
+    runtime_core_version: Optional[str],
 ) -> None:
-    """Refuse a bundle that routes regions on a record the package lacks."""
+    """Refuse a regional release on a record that does not cover this run.
+
+    The record was checked with one model and one core, so it must name the
+    running model and the running core, as the national certificate's
+    record must.
+    """
     if country_manifest.regional_compatibility_basis != BASIS_COMPATIBILITY_CHECKED:
         return
-    certification = country_manifest.certification
-    gaps = (
-        ["the bundle has no certificate"]
-        if certification is None
-        else _compatibility_record_gaps(
-            country_id,
-            country_manifest,
-            manifest_sha256=country_manifest.regional_source_manifest_sha256,
-            model_version=certification.certified_for_model_version,
-            core_version=certification.certified_for_core_version,
-        )
+    gaps = _compatibility_record_gaps(
+        country_id,
+        country_manifest,
+        manifest_sha256=country_manifest.regional_source_manifest_sha256,
+        model_version=runtime_model_version,
+        core_version=_installed_core_version(runtime_core_version),
     )
     if gaps:
         raise ValueError(
@@ -1210,7 +1222,9 @@ def certify_data_release_compatibility(
     runtime_core_version: Optional[str] = None,
 ) -> DataCertification:
     country_manifest = get_release_manifest(country_id)
-    _require_regional_compatibility_record(country_id, country_manifest)
+    _require_regional_compatibility_record(
+        country_id, country_manifest, runtime_model_version, runtime_core_version
+    )
     try:
         data_release_manifest = get_data_release_manifest(country_id)
     except DataReleaseManifestUnavailableError as exc:
