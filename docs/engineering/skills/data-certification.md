@@ -266,9 +266,51 @@ Microcosm national release with one of:
   `src/policyengine/data/schemas/execution_receipt.v1.schema.json`.
 
 Either way, certification checks that the regional release serves the pinned
-model by its own build or compatibility claims (a `--qualified-pair-id` names
-the primary release only), checks its core claims as for the primary release
+model by its own build, its compatibility claims or a
+`--regional-compatibility-record` (a `--qualified-pair-id` names the primary
+release only), checks its core claims as for the primary release
 (below), and HEAD-checks every artifact it carries.
+
+### Certifying a build for a newer model with a compatibility check
+
+A build can be certified for a model version it was not built with, and that
+no publisher claim covers, by checking it against that version:
+
+```bash
+python scripts/bundle.py check-compatibility --country uk \
+  --manifest-uri "hf://dataset/<repo_id>@<revision>/releases/<release>/<build>/release_manifest.json" \
+  --model-version <model version> \
+  --work-dir <local folder> --output <record.json>
+```
+
+Run it from a checkout of this repository, with a Hugging Face token that can
+read the build in `HUGGING_FACE_TOKEN` or `HF_TOKEN`. One run checks one
+build, UK or US. It refuses a build whose model is the version given (certify
+that on `built_with_model_package`), downloads the model's PyPI wheel and each
+microdata H5 file and checks their SHA-256s, refuses a file that stores a
+column the build's model defines and the given version does not, and runs a
+2,000-household sample of each file through .py under exactly that wheel and
+core (the bundle's pin, or `--core-version`). Every headline variable must
+have a finite, positive weighted total. A pass writes a record to `--output`
+that names the build by the SHA-256 of its `release_manifest.json` and the
+model by its wheel's SHA-256.
+
+Certify with the record (`--regional-compatibility-record` for the regional
+release):
+
+```bash
+python scripts/bundle.py certify-data --country uk --data-producer populace \
+  --manifest-uri "<the same URI>" --model-version <model version> \
+  --compatibility-record <record.json>
+```
+
+The basis is `compatibility_checked_exact_pair`. The certificate names the
+core, and certification stores the record in
+`src/policyengine/data/compatibility/<country>.json`; commit that file with
+the bundle. Certification refuses a record for other manifest bytes, another
+build, model, wheel or core, and a record given with `--qualified-pair-id`. At
+load, a model accepts the certificate only when that file holds a matching
+record for the running model and core.
 
 ### The core
 
@@ -287,7 +329,8 @@ country. A certificate says how it covers it:
   core (`certified_for_core_version`). Certification refuses a core that a
   release neither was built with nor claims, and the strict check refuses a
   pin that differs from the named core, so moving the core needs a
-  re-certification first. A qualified exact pair always binds its core.
+  re-certification first. A qualified exact pair and a compatibility check's
+  record always bind their core.
 
 Use the default unless a release must not run on any other core.
 

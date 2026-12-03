@@ -80,6 +80,10 @@ def _certify_data(args: argparse.Namespace) -> int:
 
 def _check_compatibility(args: argparse.Namespace) -> int:
     """Check one build against one model version; write the record of a pass."""
+    # Building the installed country models at import would check the
+    # bundle's certificate against the installed model version, which the
+    # check does not use and the bundle need not cover.
+    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     from policyengine.provenance import compatibility_check
 
     if not (REPO_ROOT / "pyproject.toml").is_file():

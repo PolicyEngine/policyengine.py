@@ -1210,8 +1210,8 @@ def _require_regional_compatibility_record(
     if gaps:
         raise ValueError(
             f"The bundle serves country '{country_id}''s regional release on a "
-            "compatibility check whose record is not installed: "
-            f"{'; '.join(gaps)}."
+            "compatibility check, and no installed record covers it with this "
+            f"model and core: {'; '.join(gaps)}."
         )
 
 
