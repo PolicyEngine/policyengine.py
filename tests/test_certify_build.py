@@ -1358,3 +1358,33 @@ def test_failure_after_the_commit_keeps_the_certification(
     assert advice in message
     assert "git branch -D" not in message
     assert "git worktree remove" not in message
+
+
+def test_rewritten_constant_files_are_formatted(certify_build, monkeypatch, tmp_path):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    (checkout / "tests").mkdir()
+    (checkout / "tests/test_release_manifests.py").write_text(BASIS_TESTS)
+    commit_all(checkout)
+    hub, _ = hub_for(certify_build, "us")
+    args = certify_build.parse(
+        ["--country", "us", "--national-build", "nat-b1", "--drop-regional-release",
+         "--in-place", "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
+
+    # The US basis moved, and a longer literal can outgrow the line length.
+    assert (checkout / "tests/test_release_manifests.py").read_text() == (
+        BASIS_TESTS.replace(
+            '            "legacy_compatible_model_package"\n',
+            '            "built_with_model_package"\n',
+        )
+    )
+    formats = [argv for argv in FakeShell.runs if argv[1:4] == ["-m", "ruff", "format"]]
+    assert formats == [
+        [str(checkout / ".venv/bin/python"), "-m", "ruff", "format",
+         "tests/test_release_manifests.py"]
+    ]  # fmt: skip
+    steps = step_names(FakeShell.runs)
+    assert steps.index("ruff") < steps.index("snapshots")
