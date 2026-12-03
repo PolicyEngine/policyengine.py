@@ -337,9 +337,7 @@ def test_plan_command_writes_the_matrix_of_countries_to_check(tmp_path, monkeypa
         "pull_request_exists",
         lambda repository, branch: False,
     )
-    monkeypatch.setattr(
-        script, "remote_branch_exists", lambda branch: False, raising=False
-    )
+    monkeypatch.setattr(script, "remote_branch_exists", lambda branch: False)
 
     exit_code = script.main(
         [
@@ -371,9 +369,7 @@ def test_plan_command_reports_nothing_to_check(tmp_path, monkeypatch):
     monkeypatch.setattr(script, "BUNDLE_PATH", bundle_path)
     monkeypatch.setattr(script, "newest_pypi_version", lambda package: "2.150.0")
     monkeypatch.setattr(script, "pull_request_exists", lambda repository, branch: False)
-    monkeypatch.setattr(
-        script, "remote_branch_exists", lambda branch: False, raising=False
-    )
+    monkeypatch.setattr(script, "remote_branch_exists", lambda branch: False)
 
     exit_code = script.main(
         [
@@ -408,7 +404,6 @@ def test_plan_command_skips_a_branch_already_on_github(tmp_path, monkeypatch):
         script,
         "remote_branch_exists",
         lambda branch: asked.append(branch) or True,
-        raising=False,
     )
 
     exit_code = script.main(
@@ -860,6 +855,19 @@ def test_the_check_job_runs_once_per_planned_country():
     assert check["permissions"] == {"contents": "read", "issues": "write"}
 
 
+def test_a_check_that_runs_too_long_fails_its_step_before_the_job_limit():
+    """GitHub cancels a job that reaches its own time limit, which would be
+    recorded as cancelled and leave the issue alone. A step that reaches its
+    limit fails instead, and the result and issue steps still have time."""
+
+    check = workflow()["jobs"]["check"]
+    certify = step_running(check, "scripts/bundle.py certify-build")
+
+    step_limit = certify.get("timeout-minutes")
+    assert isinstance(step_limit, int), step_limit
+    assert step_limit <= check["timeout-minutes"] - 20
+
+
 def test_the_check_job_certifies_the_pinned_builds_with_the_planned_version():
     check = workflow()["jobs"]["check"]
     step = step_running(check, "scripts/bundle.py certify-build")
@@ -977,7 +985,8 @@ def test_the_app_token_is_made_after_certification_for_the_push_only():
     assert script.index("gh auth setup-git") < script.index("git push")
 
 
-GITHUB_BASH = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+# How GitHub runs a step that names no shell, on Linux.
+GITHUB_BASH = ["bash", "-e"]
 FAKE_COMMAND = """#!/bin/sh
 {{
   printf '%s' '{name}'
