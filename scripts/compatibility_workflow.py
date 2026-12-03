@@ -11,7 +11,8 @@ Fridays, and by hand for a named model version. It uses three commands:
     already pins, or whose version already has a certification pull request.
     Write the remaining countries as the check job's matrix, each with the
     national and local-area Microcosm builds the bundle pins and the branch
-    ``certify/<country>/<model package>-<version>``.
+    ``certify/<country>/<national build>/<model package>-<version>``, the
+    name ``scripts/bundle.py certify-build`` gives its own branches.
 
 ``record``
     Write one run's result for one country: the file the workflow uploads as
@@ -80,8 +81,16 @@ def release_and_build(manifest_uri: str) -> tuple[str, str]:
     return _check_name("release", release), _check_name("build", build)
 
 
-def certification_branch(country: str, model_package: str, model_version: str) -> str:
-    return f"{BRANCH_PREFIX}/{country}/{model_package}-{model_version}"
+def certification_branch(
+    country: str, national_build: str, model_package: str, model_version: str
+) -> str:
+    """The branch ``scripts/bundle.py certify-build`` would make for this pair.
+
+    It names the national build too, so a newly pinned build is checked again
+    for a version already checked against an earlier build.
+    """
+
+    return f"{BRANCH_PREFIX}/{country}/{national_build}/{model_package}-{model_version}"
 
 
 def plan_countries(
@@ -132,7 +141,7 @@ def plan_countries(
         local_area_release, local_area_build = release_and_build(
             release["regional_release_manifest_uri"]
         )
-        branch = certification_branch(country, model_package, version)
+        branch = certification_branch(country, national_build, model_package, version)
 
         if version == pinned_version:
             action, reason = "skip", "already_pinned"

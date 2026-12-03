@@ -7,10 +7,11 @@
 # version or a pull request for it already exists.
 #
 # The check job runs once per remaining country. scripts/bundle.py
-# certify-build runs the compatibility check on the pinned national and
-# local-area builds with that model version and certifies them for it. A pass
-# pushes the result to the new branch certify/<country>/<model
-# package>-<version> and opens a draft pull request, which a person merges.
+# certify-build --in-place runs the compatibility check on the pinned national
+# and local-area builds with that model version and certifies them for it,
+# changing only this checkout's files. A pass commits the files it lists to
+# the new branch certify/<country>/<national build>/<model package>-<version>
+# and opens a draft pull request with its body, which a person merges.
 # Earlier certification pull requests stay open, so any checked version can
 # still be chosen.
 #
@@ -128,6 +129,12 @@ jobs:
           LOCAL_AREA_RELEASE: ${{ matrix.local_area_release }}
           LOCAL_AREA_BUILD: ${{ matrix.local_area_build }}
           MODEL_VERSION: ${{ matrix.model_version }}
+          OUTPUT_DIR: ${{ runner.temp }}/certification
+          FOOTER: >-
+            Opened by the check-model-compatibility workflow in
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+            Each run opens its own pull request and leaves earlier ones open;
+            merge the version you want.
         run: |
           uv run --no-sync python scripts/bundle.py certify-build \
             --country "$COUNTRY" \
@@ -135,7 +142,10 @@ jobs:
             --national-build "$NATIONAL_BUILD" \
             --local-area-release "$LOCAL_AREA_RELEASE" \
             --local-area-build "$LOCAL_AREA_BUILD" \
-            --model-version "$MODEL_VERSION"
+            --model-version "$MODEL_VERSION" \
+            --in-place \
+            --output-dir "$OUTPUT_DIR" \
+            --pr-body-footer "$FOOTER"
       - name: Open a draft certification pull request
         id: pull-request
         env:
@@ -144,23 +154,29 @@ jobs:
           COUNTRY: ${{ matrix.country }}
           MODEL_PACKAGE: ${{ matrix.model_package }}
           MODEL_VERSION: ${{ matrix.model_version }}
-          PINNED_VERSION: ${{ matrix.pinned_version }}
           NATIONAL_BUILD: ${{ matrix.national_build }}
-          LOCAL_AREA_BUILD: ${{ matrix.local_area_build }}
+          OUTPUT_DIR: ${{ runner.temp }}/certification
         run: |
+          # certify-build wrote the pull request body and the list of the
+          # files it changed, one of each, into this otherwise empty directory.
+          shopt -s nullglob
+          bodies=("$OUTPUT_DIR"/*.pr-body.md)
+          changed=("$OUTPUT_DIR"/*.changed-paths.txt)
+          if (( ${#bodies[@]} != 1 || ${#changed[@]} != 1 )); then
+            echo "::error::certify-build left ${#bodies[@]} pull request bodies and ${#changed[@]} changed-path lists in $OUTPUT_DIR, not one of each."
+            exit 1
+          fi
+          body="${bodies[0]}"
           label="${COUNTRY^^}"
           git switch -c "$BRANCH"
-          git add -A
+          git add --pathspec-from-file="${changed[0]}"
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Certify $MODEL_PACKAGE $MODEL_VERSION for the pinned $label builds"
+              commit -q -m "Certify Microcosm $label build $NATIONAL_BUILD for $MODEL_PACKAGE $MODEL_VERSION"
           git push origin "HEAD:refs/heads/$BRANCH"
-          body="Certifies $MODEL_PACKAGE $MODEL_VERSION (the bundle pins $PINNED_VERSION) for the $label builds .py pins: national \`$NATIONAL_BUILD\`, local-area \`$LOCAL_AREA_BUILD\`. The compatibility check passed in ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}.
-
-          Opened by the check-model-compatibility workflow. Each run opens its own pull request and leaves earlier ones open; merge the version you want."
           url=$(gh pr create --draft --base main --head "$BRANCH" \
-            --title "Certify $MODEL_PACKAGE $MODEL_VERSION for the $label builds" \
-            --body "$body")
+            --title "Certify Microcosm $label build $NATIONAL_BUILD for $MODEL_PACKAGE $MODEL_VERSION" \
+            --body-file "$body")
           echo "url=$url" >> "$GITHUB_OUTPUT"
       - name: Write the result file
         if: always()
