@@ -152,6 +152,25 @@ def _resolve_bundle_dataset(
     )
 
 
+def _require_us_data_certification():
+    """US data entrypoints call this before selecting any bundled data."""
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    return us_latest.require_data_certification()
+
+
+def _us_local_dataset_path(dataset: str) -> Optional[Path]:
+    """Distinguish local paths from dataset names and remote URIs."""
+    if "://" in dataset:
+        return None
+    path = Path(dataset).expanduser()
+    if path.exists():
+        return path
+    if path.is_absolute() or dataset.startswith(("./", "../")):
+        raise FileNotFoundError(f"Explicit local US dataset not found: {path}")
+    return None
+
+
 def materialize_dataset(
     country_id: str,
     dataset: Optional[str] = None,
@@ -177,6 +196,9 @@ def materialize_dataset(
             manifest=manifest,
         )
 
+    if country_id == "us" and _us_local_dataset_path(dataset) is None:
+        if allow_unmanaged and (dataset.startswith("hf://") or "://" not in dataset):
+            _require_us_data_certification()
     source_uri = resolve_managed_dataset_reference(
         country_id,
         dataset,
@@ -198,6 +220,8 @@ def _use_bundle_dataset(
     data_dir: Path,
     manifest: CountryReleaseManifest,
 ) -> DatasetSource:
+    if country_id == "us":
+        _require_us_data_certification()
     bundle_dataset = _reuse_or_download_bundle_files(
         _resolve_bundle_dataset(
             country_id,

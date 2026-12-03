@@ -105,6 +105,15 @@ class TaxBenefitModelVersion(BaseModel):
             "The TaxBenefitModel class must define a method to load simulations."
         )
 
+    def _validate_cached_output(self) -> None:
+        """Check model-specific requirements before reusing a cached output."""
+
+    def _matches_cached_output(
+        self, simulation: "Simulation", cached: "Simulation"
+    ) -> bool:
+        """Check whether a cached output belongs to the request."""
+        return True
+
     def add_parameter(self, param: "Parameter") -> None:
         """Add a parameter and index it for fast lookup."""
         self.parameters.append(param)

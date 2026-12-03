@@ -1,3 +1,10 @@
+## [6.20.7] - 2026-12-03
+
+### Fixed
+
+- Correct the survey-weighted Gini coefficient by weighting each income gap by the survey population on either side.
+
+
 ## [6.20.6] - 2026-12-03
 
 ### Changed

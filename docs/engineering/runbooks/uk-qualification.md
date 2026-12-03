@@ -1,10 +1,12 @@
 # UK candidate qualification: what the ledger shows, and reproducing a gate
 
-The `certify-uk-release` workflow qualifies each new policyengine-uk wheel
-or uk-data release before promotion (`scripts/check_uk_candidate.py`,
-`policyengine.provenance.uk_candidate`). Each attempt's gate results and
-evidence are written to the `uk-qualification-ledger` branch, which is
-public, so the evidence keeps nothing from the survey data that could
+UK candidate qualification starts via `workflow_dispatch` and resolves legacy
+uk-data pairs. Scheduled recovery and requalification are disabled.
+
+The workflow qualifies candidate policyengine-uk and uk-data pairs before
+promotion (`scripts/check_uk_candidate.py`, `policyengine.provenance.uk_candidate`).
+It writes each attempt's gate results and evidence to the public
+`uk-qualification-ledger` branch and withholds any survey data that could
 identify a record.
 
 ## What the ledger withholds
@@ -66,17 +68,19 @@ some from fewer than 10 records, so never commit, paste or publish it.
 Automatic promotion moves main to a qualified candidate only once the newest
 run of each workflow and event on the candidate branch, from this repository,
 has passed, including a `pr_code_changes.yaml` run dispatched on the branch
-itself. Runs of pull requests from other branches or forks at the same
-commit do not count. The `refresh-pr-checks` step re-runs a failed, timed-out or
-cancelled run until it has had four attempts, within GitHub's 30 days of its
-first attempt.
+itself. The candidate-tree code-check dispatch remains reachable. Replay and
+acceptance still refresh candidate PR checks. The schedule-only recovery job
+and its two self-dispatches are unreachable. Runs of pull requests from other
+branches or forks at the same commit do not count. The `refresh-pr-checks`
+step re-runs a failed, timed-out or cancelled run until it has had four
+attempts, within GitHub's 30 days of its first attempt.
 
 When the candidate waits on a run that refresh will not re-run, the promote
 job fails with `::error::<branch> waits on runs refresh will not re-run`,
 naming each run, its result and its attempts. That covers a run at four
 attempts, one older than 30 days, and one whose result refresh never re-runs
 (`action_required`, `skipped`, `stale`, `startup_failure` and the like). The
-job fails on every scheduled run until one of these clears it:
+job fails on each run until one of these clears it:
 
 - Fix the cause, then re-run the named run by hand
   (`gh run rerun <run id> --repo PolicyEngine/policyengine.py`); a passing
@@ -133,8 +137,8 @@ drops main's area routing (`--drop-regional-release`), because the routing
 belongs to the line the pair would replace, and leaves the test constants that
 pin main's certificate as they are, so the candidate's own tests fail. Its pull
 request says it is never promoted, and promotion closes it once its receipt is
-published, at the commit that receipt qualified. The catch-up does not recover
-such a run: re-run it by hand with `force`. A run whose attempt dies before it
-publishes a receipt leaves its pull request open; close that one by hand. Changing the data line
+published, at the commit that receipt qualified. Re-run the workflow by hand
+with `force` to recover an attempt. If an attempt dies before publishing a
+receipt, close its open pull request by hand. Changing the data line
 is a reviewed certification pull request (see
 `docs/engineering/skills/data-certification.md`), not a promotion.
