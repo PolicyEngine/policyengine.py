@@ -188,7 +188,7 @@ bundle doesn't pin yet, and whose certification branch has never had a pull
 request and doesn't exist, it runs `certify-build --in-place` on the builds
 the bundle pins with that
 version. A pass opens a draft pull request from branch
-`certify/<country>/<national build>/<model package>-<version>`; a failure
+`certify/<country>/<national build>/<local-area build>/<model package>-<version>`; a failure
 opens or comments on the country's "Model compatibility check failed" issue.
 Each run uploads a `compatibility-<country>` result file per country it
 checks. A person reviews and merges the pull request; earlier ones stay open.

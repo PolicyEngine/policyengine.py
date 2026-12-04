@@ -28,10 +28,10 @@ skill first for what certification checks and records.
 - For the UK, whose builds are private, `HUGGING_FACE_TOKEN` (or `HF_TOKEN`)
   exported with read access to `policyengine/populace-uk-private`. The US
   repository, `policyengine/populace-us`, is public.
-- Free disk for both builds' files. Before it downloads anything, the
-  command checks for the size of both build folders, as Hugging Face lists
-  their files, plus a 5 GB margin (the US local-area file alone is about
-  10 GB).
+- Free disk for the builds the compatibility check downloads (those not
+  made with the model version). Before it downloads anything, the command
+  checks for the size of those build folders, as Hugging Face lists their
+  files, plus a 5 GB margin (the US local-area file alone is about 10 GB).
 
 ## Step 1: name the builds
 
@@ -84,12 +84,16 @@ default to the releases the bundle pins now; pass `--national-release` or
 
 The one command:
 
-1. refuses when an open pull request or a branch already certifies this
-   national build for this model version (`--skip-writer-check "<why>"`
-   skips that check);
+1. refuses when an open pull request or a branch already certifies these
+   builds for this model version (`--skip-writer-check "<why>"` skips that
+   check). Its branch is
+   `certify/<country>/<national build>/<local-area build>/<model package>-<version>`,
+   the name the scheduled workflow uses, without the local-area part when regions
+   are routed to no local-area build (`--drop-regional-release`);
 2. reads each build from its own folder at the last commit of its
    `release_manifest.json` on `main`, after checking that `releases.json` at
-   `main` lists it and has not withdrawn it, and checks the free disk;
+   `main` lists it and has not withdrawn it, and checks the free disk for
+   the builds the next step downloads;
 3. runs `scripts/bundle.py check-compatibility` for each build whose own
    model is not the version given (see [the compatibility check](../skills/data-certification.md#the-compatibility-check));
 4. runs `scripts/bundle.py certify-data` for the national build with the
@@ -123,12 +127,13 @@ them. Never run the full test suite locally for a certification.
 | `--local-area-data-commit COMMIT` | With `--local-area-build`: read it at this commit on `main` (a full 40-character commit). |
 | `--model-version VERSION` | The model version to certify for (default: the national build's own; pass the bundle's pin to keep a newer pin, see Step 1). |
 | `--core-version VERSION` | Run the check with this policyengine-core, bind the certificate to it and move the bundle's core pin to it (default: the bundle's pin; see the note below). |
-| `--in-place` | Change this checkout's files, which must have no changes to tracked files; make no worktree, branch or commit, and skip the check for another pull request or branch certifying the same build and model. Not with `--worktree`, `--push`, `--co-author` or a `--base-ref` other than `origin/main`. |
+| `--in-place` | Change this checkout's files, which must have no changes to tracked files; make no worktree, branch or commit, and skip the check for another pull request or branch certifying the same builds and model. Not with `--worktree`, `--push`, `--co-author`, a `--base-ref` other than `origin/main` or a `--pr-base` other than `main`. |
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
 | `--output-dir PATH` | Where the command log, the pull request body, the compatibility check's downloads, the UK Universal Credit floor receipt and, with `--in-place`, the list of changed files go (default: the folder that holds the worktree or checkout). |
-| `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same build and model. |
+| `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same builds and model. |
 | `--push` / `--open-pr` | Push the branch; open a draft pull request (needs `--push`). |
+| `--pr-base BRANCH` | The branch the draft pull request merges into (default: `main`). |
 | `--dry-run` | Print the plan only. |
 | `--co-author NAME <EMAIL>` | Add a co-author line to the commit (repeatable). |
 | `--pr-body-footer TEXT` | A closing line for the pull request body. |
@@ -178,16 +183,19 @@ country).
 - A planning job picks, for each country, the newest `policyengine-us` or
   `policyengine-uk` release on PyPI (or the version given by hand). It leaves
   a country out when the bundle already pins that version, when any pull
-  request (open or closed) has come from the version's branch, or when the
-  branch exists without one. So a version whose pull request was closed is
-  not checked again, even after its branch is deleted; a branch pushed
+  request (open, closed or merged) has come from the version's branch, or
+  when the branch exists without one. The branch names both pinned builds,
+  so a version is checked again once a new national or local-area build is
+  pinned. A version whose pull request was closed is not checked again
+  against the same builds, even after its branch is deleted; a branch pushed
   without a pull request holds the version back until someone opens the pull
-  request or deletes the branch.
+  request or deletes the branch. A country that can't be planned fails the
+  run, but the other country is still checked.
 - For each remaining country, a job runs `scripts/bundle.py certify-build
   --in-place` on the national and local-area builds the bundle pins, with
   that model version. The checkout holds no GitHub token while the check
   runs. A pass then commits the files `certify-build` lists to branch
-  `certify/<country>/<national build>/<model package>-<version>` and opens a
+  `certify/<country>/<national build>/<local-area build>/<model package>-<version>` and opens a
   draft pull request with the body `certify-build` wrote, using the GitHub
   App's token so the pull request's own workflows run. A person reviews and
   merges it as in Step 3. Earlier certification pull requests stay open, so
@@ -197,7 +205,9 @@ country).
   failed or was cancelled, and the pull request.
 - A failure opens or comments on the issue "Model compatibility check
   failed: US" (or UK); the next pass closes it, and a cancelled run leaves
-  it as it is.
+  it as it is. A certification step that runs longer than 270 minutes fails
+  and counts as a failure.
+- One run goes at a time; later runs wait in a queue.
 
 ## Running the steps by hand
 
