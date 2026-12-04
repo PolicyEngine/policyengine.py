@@ -420,8 +420,18 @@ def test_a_valid_digest_cannot_widen_exact_pair_certification(
     _install_compatibility_record(monkeypatch, _manifest_bytes(_payload()))
     monkeypatch.setenv(ENVIRONMENT_VARIABLE, str(local_path))
 
-    with pytest.raises(ValueError, match="not certified|different model package"):
+    with pytest.raises(ValueError, match="not certified"):
         _certify(**runtime)
+
+
+def test_a_manifest_built_with_another_model_package_is_refused(tmp_path, monkeypatch):
+    payload = _payload()
+    payload["build"]["built_with_model_package"]["name"] = "another-model"
+    local_path, _, _ = _install_bundle(tmp_path, monkeypatch, payload)
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, str(local_path))
+
+    with pytest.raises(ValueError, match="different model package"):
+        _certify()
 
 
 @pytest.mark.parametrize(

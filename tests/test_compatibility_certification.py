@@ -620,6 +620,24 @@ class TestRuntimeAcceptance:
                     )
         version.assert_called_with("policyengine-core")
 
+    @pytest.mark.parametrize("online", [True, False])
+    def test__given_publisher_claim_certificate_and_another_core__then_loads(
+        self, online
+    ):
+        """Only an exact pair holds for one core: a certificate on a publisher
+        claim that names a core still loads while another core runs."""
+        certificate = DataCertification(
+            compatibility_basis="legacy_compatible_model_package",
+            certified_for_model_version=TARGET_MODEL,
+            certified_for_core_version=CORE,
+            data_build_id=UK_TAG,
+        )
+        remote = self._remote(model_claims=(f"=={TARGET_MODEL}",)) if online else None
+
+        loaded = self._load(certificate, remote=remote, core=OTHER_CORE)
+
+        assert loaded.compatibility_basis == "legacy_compatible_model_package"
+
     def test__given_no_record__then_refuses(self):
         with pytest.raises(ValueError, match="not certified"):
             self._load(_certificate(), remote=self._remote(), records=[])
