@@ -11,6 +11,8 @@ Examples:
         --manifest-uri hf://... --model-version 2.180.0 \
         --work-dir /tmp/check --output record.json
     python scripts/bundle.py certify-data --country uk --manifest-uri hf://...
+    python scripts/bundle.py certify-build --country uk --national-build <build> \
+        --local-area-build <build>
     python scripts/bundle.py generate
     python scripts/bundle.py generate --include-tros
     python scripts/bundle.py check
@@ -384,6 +386,16 @@ def _parser() -> argparse.ArgumentParser:
         "--output", required=True, help="Where to write the record of a pass."
     )
     compatibility.set_defaults(func=_check_compatibility)
+    # Listed for --help only: main() hands certify-build's arguments to
+    # scripts/certify_build.py before this parser runs.
+    subparsers.add_parser(
+        "certify-build",
+        add_help=False,
+        help=(
+            "Certify a Microcosm build of either country, named by release and "
+            "build, on a new branch (see scripts/certify_build.py)."
+        ),
+    )
 
     packages = subparsers.add_parser(
         "update-packages",
@@ -474,8 +486,15 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    if arguments[:1] == ["certify-build"]:
+        # Its own parser holds its options, and importing it loads .py, so it
+        # is imported only when it runs.
+        from certify_build import main as certify_build_main
+
+        return certify_build_main(arguments[1:])
     parser = _parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     if getattr(args, "strict_tros", False) and not args.include_tros:
         parser.error("--strict-tros requires --include-tros")
     try:
