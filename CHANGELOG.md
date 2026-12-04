@@ -1,3 +1,15 @@
+## [6.22.0] - 2026-12-04
+
+### Added
+
+- `python scripts/bundle.py check-compatibility` checks one UK or US Microcosm build against one model version, from a checkout. It runs `certify-data`'s metadata checks, downloads the model's PyPI wheel and each microdata H5 file and checks their SHA-256s, refuses a file that stores a column the build's model defines and the new model does not, and runs a deterministic 2,000-household sample of each file through .py under exactly that wheel and core, requiring finite, positive weighted totals for the headline variables. A pass writes a record naming the build by the SHA-256 of its `release_manifest.json` and the model by its wheel's SHA-256. `certify-data --compatibility-record` (and `--regional-compatibility-record`) certifies on it with the new basis `compatibility_checked_exact_pair` and stores the record in `src/policyengine/data/compatibility/<country>.json`; a model accepts such a certificate at load only when that file holds a matching record for the running model, wheel and core.
+- `python scripts/bundle.py certify-build --country uk|us --national-build <build> (--local-area-build <build> | --keep-regional-release | --drop-regional-release)` certifies a Microcosm build of either country by release and build name. It reads each build's folder at the Hugging Face commit that published it, runs `check-compatibility` on a build made with a model version other than the target and certifies the others on the version they were made with, then runs `certify-data`, regenerates the lock and provenance files, moves the test constants that name the certified build, and runs the strict bundle check (and, for the UK, the Universal Credit floor). It commits the result on `certify/<country>/<national build>/<local-area build>/<model package>-<version>` in a new worktree, with a pull request body listing anything left to a person; `--push` and `--open-pr` publish it, and `--in-place` makes the same changes in the current checkout without committing.
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261203T195135Z-6608c43f` (microcosm_uk_2024_25, policyengine-uk 2.179.2) into the PolicyEngine bundle manifest.
+
+
 ## [6.21.0] - 2026-12-03
 
 ### Added
