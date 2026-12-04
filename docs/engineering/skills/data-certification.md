@@ -9,46 +9,58 @@ A data release is published on Hugging Face with a release manifest: per-
 artifact repo/revision/sha256 pins, build provenance, compatibility claims,
 and region dataset templates. Certification asserts that *this*
 `policyengine.py` release, with the model package pinned in
-`pyproject.toml`, serves that data release — and the assertion is only made
-good by the test suite passing on the exact pinned pair.
+`pyproject.toml`, serves that data release. The assertion rests on one of the
+[compatibility bases](#compatibility-bases) and is made good by the test
+suite passing on the exact pinned pair in the certification pull request's CI.
 
 There is no intermediate bundle repo. The `data_releases.{country}` entry in
 `src/policyengine/data/bundle/manifest.json` is derived directly from the data
 release manifest.
 
-## Certifying a release
+## Certifying a build
 
-Open the work on a fresh branch from current `main` (use a clean worktree if
-the checkout is dirty).
+US and UK Microcosm builds are certified the same way, with one command:
 
 ```bash
-python scripts/bundle.py certify-data --country uk --data-producer populace \
-  --manifest-uri "hf://dataset/policyengine/populace-uk-private@<cut-tag>/releases/<release-id>/release_manifest.json"
+python scripts/bundle.py certify-build --country <us|uk> \
+  --national-build <national build> \
+  --local-area-build <local-area build> \
+  --push --open-pr
 ```
 
-Pin the cut tag (`@<cut-tag>`), never `main`: each cut of a Microcosm release
-line rewrites that line's `releases/<release-id>/` directory, for example
-`releases/microcosm-uk-2024-25-national/`. Microcosm records the line name as
-`build.build_id` on every cut and the cut in `build.cut_tag`; certification
-uses the cut tag as the build id (`data_releases.<country>.version`, the
-certification's `data_build_id` and the changelog fragment name), so two cuts
-of one line never look identical.
+It checks each build not made with the model version against it, certifies the national build
+with its regional route, regenerates everything derived from the bundle, and
+opens a draft pull request. The model version defaults to the national
+build's own; `--model-version` certifies the builds for another. Certifying
+moves the bundle's model pin to that version, so when the bundle already pins
+a newer model, pass that pin as `--model-version` to keep it. The
+[Microcosm certification runbook](../runbooks/microcosm-certification.md)
+gives the steps, every option and what the pull request should change.
+
+For a new model release you usually run nothing: the
+[scheduled workflow](#the-scheduled-workflow) checks each country's newest
+model release twice a week and opens the pull request itself.
 
 ### Builds in their own release folders
 
-Once Microcosm publishes each build in its own folder,
-`releases/<release>/<build>/`, a build is never changed after publishing and
-gets no Hugging Face tag. The repository's root `releases.json` records which
-build of each release is current. That build's `release_manifest.json` names
-its `release` and `build` as strings, for example
+Microcosm publishes each build in its own folder,
+`releases/<release>/<build>/`, in `policyengine/populace-us` and
+`policyengine/populace-uk-private`. A build is never changed after publishing
+and gets no Hugging Face tag. The repository's root `releases.json` records
+which build of each release is current. That build's `release_manifest.json`
+names its `release` and `build` as strings, for example
 `microcosm-uk-2024-25-national` and
-`uk-frs-calibration-attempt-20261019T083323Z-6cba5d71`. Certify the build from
-its own folder, at the commit that published it:
+`uk-frs-calibration-attempt-20261019T083323Z-6cba5d71`. A build is certified
+from its own folder, at a commit that holds it:
 
 ```bash
 python scripts/bundle.py certify-data --country uk --data-producer populace \
   --manifest-uri "hf://dataset/policyengine/populace-uk-private@<commit>/releases/<release>/<build>/release_manifest.json"
 ```
+
+`certify-build` finds that commit itself (the last commit of the build's
+`release_manifest.json` on `main`) and runs `certify-data` for you. The rules
+`certify-data` applies:
 
 - The URI must be the build's own folder: a manifest that names another
   release or build than the folder it was read from is refused.
@@ -82,300 +94,136 @@ python scripts/bundle.py certify-data --country uk --data-producer populace \
   was certified keeps loading in every installed .py release whose bundle pins
   it. Certifying again changes only the .py releases published afterwards.
 
-Manifests published before this layout, whose `build` is an object, are
-certified as described above, but only from a repository that has no
-`releases.json` at `main`. A repository is read in one layout: once it has
-`releases.json`, a tagged manifest (primary or `--regional-manifest-uri`) is
-refused, and the build is certified from its own folder instead. Only Hugging
-Face's 404 for `releases.json` means the repository has none; a 404 whose
-error code is `RepoNotFound` or `RevisionNotFound`, or any other failure,
-refuses certification rather than being taken for a tagged repository.
+A repository is read in one layout. Once it has `releases.json` (both
+Microcosm repositories do), a manifest address with a tag instead of a build
+folder, primary or `--regional-manifest-uri`, is refused. Only Hugging Face's
+404 for `releases.json` means a repository has none; a 404 whose error code
+is `RepoNotFound` or `RevisionNotFound`, or any other failure, refuses
+certification. [Earlier certifications](#earlier-certifications) records how
+builds were certified before the build folders.
 
-### UK constituency and local-authority regions
+### Compatibility bases
 
-UK constituency and local-authority regions row-filter the dataset a regional
-release routes them to (`region_datasets.constituency` and
-`region_datasets.local_authority`), and the national dataset when nothing is
-routed. policyengine-sim-api accepts a UK default without area codes
-(`constituency_code_oa`, `la_code_oa`) only when both are routed. Certify a
-Microcosm national release with one of:
+The certificate's `compatibility_basis` says why the build may run with the
+pinned model version. Certification refuses a build that has none of them:
 
-- **A Microcosm local-area release (ship together).** The release declares
-  `dataset_role: non_default_local_area`, as for the US below.
+- **`built_with_model_package`.** The model version is the one the build was
+  made with (`built_with_model_package` in its manifest).
+- **`compatibility_checked_exact_pair`.** `check-compatibility` passed for
+  exactly this build, model wheel and core (see
+  [the compatibility check](#the-compatibility-check)).
+  `certify-data --compatibility-record <file>` certifies on that record, and
+  `--regional-compatibility-record <file>` routes regions to the local-area
+  build on its own record. The record is stored in
+  `src/policyengine/data/compatibility/<country>.json`, and a model accepts
+  the certificate at load time only when that file holds a matching record
+  for the running model and core. The certificate names the core it ran
+  with. Certification refuses a record for other manifest bytes, another
+  build, model, wheel or core, and a record given with `--qualified-pair-id`.
+  Commit the records file with the bundle.
+  `certify-build` uses this basis whenever the model is not the build's own.
+  Such a certificate always binds its core (`core_binding: certified`), and
+  the record's core takes the place of the release's core claims: the core
+  claim check below doesn't apply to it.
+- **`legacy_compatible_model_package`.** The publisher's
+  `compatible_model_packages` claim covers the model version. It is recorded
+  with a warning; the claim is made good only by this repository's test suite
+  passing on the pinned pair. A compatibility record replaces it when both
+  apply.
+- **`qualified_exact_pair`.** A receipt of the retired UK qualification
+  workflow (`--qualified-pair-id`). No .py release has pinned a certificate
+  on it, and no new certification uses it.
 
-  ```bash
-  python scripts/bundle.py certify-data --country uk --data-producer populace \
-    --manifest-uri "hf://dataset/policyengine/populace-uk-private@<national-cut-tag>/releases/microcosm-uk-2024-25-national/release_manifest.json" \
-    --regional-manifest-uri "hf://dataset/policyengine/populace-uk-private@<local-cut-tag>/releases/<local-release-id>/release_manifest.json" \
-    --model-version "<policyengine-uk-version>"
-  ```
-
-  This records `regional_release_kind: local_area`, and the default UK region
-  registry then includes all 650 constituencies and 361 local authorities.
-
-- **The enhanced FRS (national first).** When the national release is ready
-  before a local one, route the area regions to a certified policyengine-uk-data
-  release whose households carry area codes:
-
-  ```bash
-  python scripts/bundle.py certify-data --country uk --data-producer populace \
-    --manifest-uri "hf://dataset/policyengine/populace-uk-private@<national-cut-tag>/releases/microcosm-uk-2024-25-national/release_manifest.json" \
-    --regional-manifest-uri "hf://model/policyengine/policyengine-uk-data-private@<revision>/releases/<version>/release_manifest.json" \
-    --regional-release-kind area_coded_national \
-    --model-version "<policyengine-uk-version>"
-  ```
-
-  Certification carries that release's national dataset
-  (`enhanced_frs_2024_25`) and its `weights` artifacts (the constituency and
-  local-authority matrices and `local_geography_weights`) at their own repo
-  and revision, records `regional_release_kind: area_coded_national`, and
-  leaves area regions out of the default registry: the API keeps serving them
-  from the matrices. The enhanced FRS release must itself claim the pinned
-  policyengine-uk version (built with it or listed in
-  `compatible_model_packages`); otherwise policyengine-uk-data must publish a
-  claim first. Its `frs_2024_25` is not carried, so keep it loadable with a
-  `dataset_overlays.uk` entry.
-
-- **An older local-area release, on an accepted mismatch.** When the national
-  cut moves to a new policyengine-uk before a local-area cut on that version
-  exists, a reviewer can accept retaining the older regional route. A reason
-  and a byte-bound input-surface audit are both required. First audit the
-  actual local H5 with the exact target model installed. The audit also needs
-  `uv` and access to PyPI (see below):
-
-  ```bash
-  .venv/bin/python scripts/audit_regional_input_surface.py \
-    --regional-manifest-uri "<the routed local-area release_manifest.json URI>" \
-    --artifact "microcosm_uk_2024_25_dense=/local/dense.h5" \
-    --model-version 2.147.2 \
-    --audited-by "<reviewer>" \
-    --limitation "the dense cut's VAT predates the policyengine-uk VAT factor fix (#2187, 2.135.7); the dashboard holds a VAT limit" \
-    --output regional-input-surface.json
-
-  .venv/bin/python scripts/bundle.py certify-data --country uk --data-producer populace \
-    --manifest-uri "hf://dataset/policyengine/populace-uk-private@<national-cut-tag>/releases/microcosm-uk-2024-25-national/release_manifest.json" \
-    --regional-manifest-uri "<the routed local-area release_manifest.json URI>" \
-    --accept-regional-model-mismatch "<who accepted it and why>" \
-    --regional-input-surface-evidence regional-input-surface.json \
-    --model-version 2.147.2
-  ```
-
-  The audit compares the entity-table columns the H5 actually stores, in each
-  period, with two models: the build model and core the regional manifest
-  records (`build.built_with_model_package` and
-  `build.built_with_core_package`), and the target. As in Microcosm #1348's
-  `tools/certify_uk_cut_in_policyengine_py.py`, the build model is the
-  baseline:
-
-  - **Dropped columns** are stored columns the build model defines and the
-    target does not. The target's loaders skip them. Certification refuses
-    **any dropped column**; there is no override.
-  - **Never-modelled columns** are stored columns neither model defines:
-    Microcosm's own area codes (among them `constituency_code_oa` and
-    `la_code_oa`), build and source ids, clone indices and SPI donor fields.
-    No model ever loaded them, so they are recorded, not refused.
-  - **Defaulted inputs** are target inputs the file does not store, after the
-    target's input aliases, that were not inputs of the build model. Area runs
-    default them where the build model did not. Inputs absent under both
-    models are not changes.
-
-  The audit reads the build model's variables and inputs in a throwaway
-  `uv run --isolated --no-project --no-config --default-index
-  https://pypi.org/simple --exclude-newer <build.built_at> --with
-  policyengine-uk==<build> --with policyengine-core==<core>` environment, so
-  it needs `uv` and access to PyPI. `--isolated` makes the environment fresh:
-  without it, uv reuses an environment that already meets both pins, such as
-  a `.venv` in the working directory, and neither the index nor the cutoff
-  applies. `--exclude-newer` is the manifest's build time, so the build
-  model's other dependencies resolve as they did then, and every `UV_*`
-  setting except the cache, Python-install and connection ones is removed. A
-  regional manifest that does not record both build versions has no
-  baseline, and one without `build.built_at` cannot be read as of its build;
-  the audit refuses both. The evidence binds the regional release identity,
-  original manifest bytes, actual H5 bytes, both build versions and the exact
-  target model version, and keeps both models' full variable and input lists.
-
-  Certification does not trust those lists. It reads the target model in
-  process, so the environment that runs `certify-data` must have the target
-  policyengine-uk installed, as the audit's does, and reads the build model
-  again with `uv`; any list or input alias that differs refuses. Only the
-  stored columns rest on the auditor's word: they cannot be re-read without
-  the H5, and the evidence binds them to its SHA-256. The record says so,
-  with `stored_columns: auditor_attested`. Certification then
-  recomputes all three lists and refuses missing or mismatched evidence,
-  including evidence without `schema_version: 2`, from before the comparison
-  was relative to the build model. It records the never-modelled columns,
-  every defaulted input and the free-text limitations in the validated
-  `regional_certification`, and adds one limitation naming the defaulted
-  inputs; the bundle hash binds that record.
-
-  The policyengine-uk 2.147.2 dataset loaders silently skip columns absent
-  from the model's variables: both the
-  [generic dataset loader](https://github.com/PolicyEngine/policyengine-uk/blob/fe0b99a36bd309a722b19937345e34290cb6dd73/policyengine_uk/simulation.py#L1113-L1127)
-  and the
-  [UK multi-year loader](https://github.com/PolicyEngine/policyengine-uk/blob/fe0b99a36bd309a722b19937345e34290cb6dd73/policyengine_uk/simulation.py#L1186-L1196)
-  use `continue` without warning. A removed or renamed input can therefore
-  disappear silently at runtime; the audit must catch that column loss before
-  certification.
-
-  The national certificate never widens. Area status remains `uncertified`:
-  the certificate still covers the national dataset only (#685). TRACE
-  carries the whole regional record, evidence included, separately from the
-  national certification. An area run's execution receipt carries a summary
-  of it (both model versions, the reason, the three lists and the
-  limitations) and `record_sha256`, the digest of the whole record; check it
-  with `verify_regional_certification`. A national receipt carries none: its
-  `certificate_sha256` already digests the record. The flag applies to UK and
-  US local-area releases (see [US](#us) for the US audit); an empty or
-  invisible reason, a release that already covers the target model, or a
-  missing regional release refuses.
-  The regional core checks still apply. Re-certifying with
-  `--drop-regional-release` removes the regional record, routes and artifact.
-
-  For the Budget route, the audit of dense cut
-  `microcosm-uk-2024-25-dense-20261019T000432Z-ee5c2dbe`, built with
-  policyengine-uk 2.132.6 and policyengine-core 3.33.3, measured in #699:
-
-  - **83 never-modelled columns**, and **no dropped column** under either
-    2.147.2 or 2.151.0. The first version of this audit counted those 83 as
-    dropped and refused the cut, even against its own build model.
-  - **16 new defaults under 2.147.2:**
-    `additional_residential_property_purchased`,
-    `defined_benefit_pension_share`, `directly_held_shares`,
-    `early_years_school_start_deferred`, `is_full_year_category_a_director`,
-    `local_bus_uncapped_single_fare`, `non_residential_property_purchased`,
-    `non_residential_property_secured_debt`,
-    `other_residential_property_secured_debt`,
-    `pension_annual_allowance_taxable_lump_sum_death_benefits`,
-    `pension_contributions_via_salary_sacrifice_pre_2015`, `pip_dl_points`,
-    `pip_m_points`, `salary_sacrifice_returned_to_income`,
-    `unit_and_investment_trusts`, and `war_widows_pension_reported`.
-  - **37 new defaults under 2.151.0:** those 16 and 21 more. The 21 include
-    the gambling duty inputs, liquid and solid fuel consumption, and bonus
-    sacrifice (`pension_contributions_via_bonus_sacrifice`), so area
-    breakdowns of those measures use defaults on 2.151.0. Certification
-    names every defaulted input in the limitations.
-  - Another **123 inputs already defaulted under 2.132.6**. They are absent
-    under both models, so they are not changes; the first version listed
-    them too, giving 139 defaults under 2.147.2 and 160 under 2.151.0.
-
-  Record the pre-fix VAT limitation shown above for this dense cut.
-
-  After the receipt schema changes, refresh the Budget dashboard's vendored
-  `tests/fixtures/w4/execution_receipt.v1.schema.json` from
-  `src/policyengine/data/schemas/execution_receipt.v1.schema.json`.
-
-Either way, certification checks that the regional release serves the pinned
-model by its own build, its compatibility claims or a
-`--regional-compatibility-record` (a `--qualified-pair-id` names the primary
-release only), checks its core claims as for the primary release
-(below; a `--regional-compatibility-record` names the core it ran instead),
-and HEAD-checks every artifact it carries.
-
-### Certifying a build for a newer model with a compatibility check
-
-A build can be certified for a model version it was not built with, and that
-no publisher claim covers, by checking it against that version:
+### The compatibility check
 
 ```bash
-python scripts/bundle.py check-compatibility --country uk \
-  --manifest-uri "hf://dataset/<repo_id>@<revision>/releases/<release>/<build>/release_manifest.json" \
-  --model-version <model version> \
-  --work-dir <local folder> --output <record.json>
+python scripts/bundle.py check-compatibility --country <us|uk> \
+  --manifest-uri "hf://dataset/<repo>@<commit>/releases/<release>/<build>/release_manifest.json" \
+  --model-version "<model version>" \
+  [--core-version "<policyengine-core version>"] \
+  --work-dir <folder for downloads> \
+  --output record.json
 ```
 
-Run it from a checkout of this repository, with a Hugging Face token that can
-read the build in `HUGGING_FACE_TOKEN` or `HF_TOKEN`. One run checks one
-build, UK or US. It refuses a build whose model is the version given (certify
-that on `built_with_model_package`), downloads the model's PyPI wheel and each
-microdata H5 file and checks their SHA-256s, refuses a file that stores a
-column the build's model defines and the given version does not, and runs a
-2,000-household sample of each file through .py under exactly that wheel and
-core (the bundle's pin, or `--core-version`). Every headline variable must
-have a finite, positive weighted total. A pass writes a record to `--output`
-that names the build by the SHA-256 of its `release_manifest.json` and the
-model by its wheel's SHA-256.
+It checks one build against one model version and runs from a checkout of
+.py, with a Hugging Face token that can read the build in
+`HUGGING_FACE_TOKEN` or `HF_TOKEN`. It refuses a build whose own model is the
+version given: certify that on `built_with_model_package`. It passes only
+when all of these hold:
 
-Certify with the record (`--regional-compatibility-record` for the regional
-release):
+1. The build's manifest passes the checks `certify-data` makes before it
+   downloads anything: a listed build in its own release folder, a recorded
+   build model and core, and a SHA-256 for every microdata H5 file.
+2. Each H5 file, downloaded and verified against the manifest's SHA-256,
+   stores no column that the build's model defines and the new model does
+   not. The build's model is read in a throwaway `uv run --isolated` with the
+   build's model and core versions; the new model in the sample run's
+   environment.
+3. A 2,000-household sample of each file loads and runs through .py under
+   exactly the new model's PyPI wheel (checked against PyPI's SHA-256) and
+   the core, and every headline variable has a finite, positive weighted
+   total: `household_net_income` and `income_tax`, plus `universal_credit`,
+   `child_benefit`, `state_pension`, `pension_credit` and `housing_benefit`
+   for the UK, and `snap`, `ssi` and `social_security` for the US.
 
-```bash
-python scripts/bundle.py certify-data --country uk --data-producer populace \
-  --manifest-uri "<the same URI>" --model-version <model version> \
-  --compatibility-record <record.json>
-```
+The sample is fixed by the household IDs: each ID, written as its decimal
+integer, is ranked by the SHA-256 of
+`policyengine-compatibility-sample-v1:<id>`, and the 2,000 lowest-ranked are
+kept (every household when a file has 2,000 or fewer). The core defaults to
+the bundle's pin. The `--work-dir` folder holds the downloaded wheel and H5
+files; files already there with the expected SHA-256 are reused.
 
-The basis is `compatibility_checked_exact_pair`. The certificate names the
-core, and certification stores the record in
-`src/policyengine/data/compatibility/<country>.json`; commit that file with
-the bundle. Certification refuses a record for other manifest bytes, another
-build, model, wheel or core, and a record given with `--qualified-pair-id`. At
-load, a model accepts the certificate only when that file holds a matching
-record for the running model and core.
+A pass writes the record to `--output`: the build, named by the SHA-256 of
+its `release_manifest.json`; the model, named by its wheel's SHA-256; the
+core version; the sample's method and the SHA-256 of its IDs; and each file's
+result. A failure exits 1 and says why.
 
-### The core
+### The scheduled workflow
 
-The bundle has one core pin, `packages.policyengine-core`, shared by every
-country. A certificate says how it covers it:
+`.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
+Tuesdays and Fridays, and by hand for one or both countries, with an
+optional model version for a single country. For
+each country whose newest `policyengine-us` or `policyengine-uk` release the
+bundle doesn't pin yet, and whose certification branch has never had a pull
+request and doesn't exist, it runs `certify-build --in-place` on the builds
+the bundle pins with that
+version. A pass opens a draft pull request from branch
+`certify/<country>/<national build>/<local-area build>/<model package>-<version>`; a failure
+opens or comments on the country's "Model compatibility check failed" issue.
+Each run uploads a `compatibility-<country>` result file per country it
+checks. A person reviews and merges the pull request; earlier ones stay open.
+The
+[runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
+the details.
 
-- **`core_binding: bundle_pin` (the default, no `--core-version`).** The
-  certificate names no core and certifies whatever core the bundle pins, so
-  the pin can move with another country without re-certifying this one.
-  Certification checks the pin against each release's build-time core and
-  core claims, and warns, without refusing, when the pin is outside them.
-  `bundle.py check --include-tros --strict-tros` warns the same way when the
-  pin later moves outside the claims. Receipts then certify the pin without
-  the release's claim; the warning, the certificate and its TRO say so.
-- **`core_binding: certified` (`--core-version`).** The certificate names the
-  core (`certified_for_core_version`). Certification refuses a core that a
-  release neither was built with nor claims, unless a qualified exact pair or
-  a compatibility check's record ran it, and the strict check refuses a
-  pin that differs from the named core, so moving the core needs a
-  re-certification first. A qualified exact pair and a compatibility check's
-  record always bind their core.
+### Regional routes
 
-Use the default unless a release must not run on any other core.
+US state and congressional-district regions, and UK constituency and
+local-authority regions, are row filters over one shared, certified
+local-area dataset. Certify a national build with one of these routes
+(`certify-build` options; `certify-data` takes the matching manifest flags):
 
-### Re-certifying a routed bundle
+- **A local-area build** (`--local-area-build`, or `certify-data
+  --regional-manifest-uri`). Its release manifest must declare
+  `dataset_role: non_default_local_area`, `is_default: false`, no default
+  datasets, and exactly one pinned H5 microdata artifact. Certification
+  records `regional_release_kind: local_area`. For the UK, the default region
+  registry then includes all 650 constituencies and 361 local authorities;
+  policyengine-sim-api accepts a UK default without area codes
+  (`constituency_code_oa`, `la_code_oa`) only when both are routed.
+- **The local-area build the bundle routes to now**
+  (`--keep-regional-release`).
+- **No local-area build** (`--drop-regional-release`). Area regions then
+  filter the national dataset.
 
-Certification rewrites `data_releases.<country>` from the manifests it is
-given. While the bundle routes regions (`regional_source_manifest_uri` is set),
-a run without `--regional-manifest-uri` is refused; pass the current regional
-release again (or its replacement), or `--drop-regional-release` to remove the
-routing on purpose. The two flags cannot be combined.
+Certification checks that the local-area build serves the pinned model, by
+its own build model, a compatibility record or its compatibility claims;
+checks its core claims as for the national build (below), unless a
+compatibility record names the core it ran with instead; and HEAD-checks
+every artifact it carries.
 
-An overlay may never shadow a certified dataset name, so certification removes
-any `dataset_overlays.<country>` entry whose name the new release certifies. A
-rollback to policyengine-uk-data with `--drop-regional-release`, for example,
-removes the enhanced FRS overlays. `bundle.py check` refuses a bundle with an
-overlay that shadows a certified name.
-
-Removed overlays do not come back by themselves. Certification warns about
-every dataset name that stops resolving. After a certification that stops
-certifying a name that must stay loadable (rolling forward after a rollback,
-or a ship-together run after a national-first one), re-add its overlay from
-the previous bundle, as #685 did for `enhanced_frs_2024_25`, `frs_2024_25` and
-their `_tiny` files.
-
-### US
-
-For US Microcosm certification, certify the Microcosm release manifests
-directly. `policyengine/populace-us` publishes each build in its own release
-folder (it has `releases.json`), so give each manifest's folder at the commit
-that published it:
-
-```bash
-python scripts/bundle.py certify-data --country us --data-producer populace \
-  --manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-national/<build>/release_manifest.json" \
-  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-local/<build>/release_manifest.json" \
-  --model-version "<policyengine-us-version>"
-```
-
-US state and congressional-district regions are row filters over one shared,
-certified ACS-local Microcosm dataset. Its release manifest must declare
-`dataset_role: non_default_local_area`, `is_default: false`, no default
-datasets, and exactly one pinned H5 microdata artifact. Certification writes
-each dataset's path in its build folder:
+Certification writes each dataset's path in its build folder, for example
+for the US:
 
 ```json
 "region_datasets": {
@@ -385,39 +233,110 @@ each dataset's path in its build folder:
 }
 ```
 
-The ACS-local artifact is a second entry in `data_releases.us.datasets`; it is
-not a dataset overlay and it never replaces the national `default_dataset`.
+The local-area artifact is a second entry in `data_releases.<country>.datasets`;
+it is not a dataset overlay and it never replaces the national
+`default_dataset`. If a Microcosm release publishes derived `states/*.h5` or
+`districts/*.h5` files for compatibility checks, certification omits them
+from the runtime bundle.
 
-If the Microcosm release publishes derived `states/*.h5` or `districts/*.h5`
-files for compatibility checks, certification omits them from the runtime
-bundle. The country-wide default and ACS-local dataset are each single shared
-files; region registries select one and then filter its rows.
+#### An older local-area build, on an accepted mismatch
 
-**An older ACS-local release, on an accepted mismatch.** When the bundle
-moves to a policyengine-us the ACS-local release was neither built with nor
-claims, route it on an accepted mismatch as for the UK: audit the H5 with the
-exact target installed, then certify with the reason and the evidence.
+`certify-build` checks the local-area build against the model version with
+the compatibility check, so an accepted mismatch is needed only when that
+check can't be run and a reviewer accepts routing regions to a local-area
+build that neither was built with nor claims the target model. Run
+`certify-data` by hand with a reason and a byte-bound audit of the build's
+input columns. First audit the actual local H5 with the exact target model
+installed; the audit also needs `uv` and access to PyPI:
 
 ```bash
 .venv/bin/python scripts/audit_regional_input_surface.py \
-  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-local/<build>/release_manifest.json" \
-  --artifact "populace_us_2024_acs_local=/local/populace_us_2024_acs_local.h5" \
-  --model-version "<policyengine-us-version>" \
+  --regional-manifest-uri "hf://dataset/<repo>@<commit>/releases/<local-area release>/<build>/release_manifest.json" \
+  --artifact "<dataset name>=/local/<file>.h5" \
+  --model-version "<model version>" \
   --audited-by "<reviewer>" \
   --limitation "<what the build model and the target differ in>" \
   --output regional-input-surface.json
 
-.venv/bin/python scripts/bundle.py certify-data --country us --data-producer populace \
-  --manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-national/<build>/release_manifest.json" \
-  --regional-manifest-uri "hf://dataset/policyengine/populace-us@<commit>/releases/microcosm-us-2024-local/<build>/release_manifest.json" \
+.venv/bin/python scripts/bundle.py certify-data --country <us|uk> --data-producer populace \
+  --manifest-uri "hf://dataset/<repo>@<commit>/releases/<national release>/<build>/release_manifest.json" \
+  --regional-manifest-uri "hf://dataset/<repo>@<commit>/releases/<local-area release>/<build>/release_manifest.json" \
   --accept-regional-model-mismatch "<who accepted it and why>" \
   --regional-input-surface-evidence regional-input-surface.json \
-  --model-version "<policyengine-us-version>"
+  --model-version "<model version>"
 ```
 
-The audit, the comparison and the record are the UK's (see the accepted
-mismatch under [UK constituency and local-authority regions](#uk-constituency-and-local-authority-regions)),
-with three US differences:
+The audit compares the entity-table columns the H5 actually stores, in each
+period, with two models: the build model and core the regional manifest
+records (`built_with_model_package` and `built_with_core_package`), and the
+target. The build model is the baseline:
+
+- **Dropped columns** are stored columns the build model defines and the
+  target does not. The target's loaders skip them. Certification refuses
+  **any dropped column**; there is no override.
+- **Never-modelled columns** are stored columns neither model defines:
+  Microcosm's own area codes (among them `constituency_code_oa` and
+  `la_code_oa`), build and source ids, clone indices and SPI donor fields.
+  No model ever loaded them, so they are recorded, not refused.
+- **Defaulted inputs** are target inputs the file does not store, after the
+  target's input aliases, that were not inputs of the build model. Area runs
+  default them where the build model did not. Inputs absent under both
+  models are not changes.
+
+The audit reads the build model's variables and inputs in a throwaway
+`uv run --isolated --no-project --no-config --default-index
+https://pypi.org/simple --exclude-newer <built_at> --with
+<model package>==<build> --with policyengine-core==<core>` environment, so
+it needs `uv` and access to PyPI. `--isolated` makes the environment fresh:
+without it, uv reuses an environment that already meets both pins, such as
+a `.venv` in the working directory, and neither the index nor the cutoff
+applies. `--exclude-newer` is the manifest's build time, so the build
+model's other dependencies resolve as they did then, and every `UV_*`
+setting except the cache, Python-install and connection ones is removed. A
+regional manifest that does not record both build versions has no
+baseline, and one without `built_at` cannot be read as of its build; the
+audit refuses both. The evidence binds the regional release identity,
+original manifest bytes, actual H5 bytes, both build versions and the exact
+target model version, and keeps both models' full variable and input lists.
+
+Certification does not trust those lists. It reads the target model in
+process, so the environment that runs `certify-data` must have the target
+model installed, as the audit's does, and reads the build model again with
+`uv`; any list or input alias that differs refuses. Only the stored columns
+rest on the auditor's word: they cannot be re-read without the H5, and the
+evidence binds them to its SHA-256. The record says so, with
+`stored_columns: auditor_attested`. Certification then recomputes all three
+lists and refuses missing or mismatched evidence, including evidence without
+`schema_version: 2`. It records the never-modelled columns, every defaulted
+input and the free-text limitations in the validated
+`regional_certification`, and adds one limitation naming the defaulted
+inputs; the bundle hash binds that record.
+
+Model dataset loaders silently skip columns absent from the model's
+variables (policyengine-uk 2.147.2's
+[generic dataset loader](https://github.com/PolicyEngine/policyengine-uk/blob/fe0b99a36bd309a722b19937345e34290cb6dd73/policyengine_uk/simulation.py#L1113-L1127)
+and
+[UK multi-year loader](https://github.com/PolicyEngine/policyengine-uk/blob/fe0b99a36bd309a722b19937345e34290cb6dd73/policyengine_uk/simulation.py#L1186-L1196)
+both use `continue` without warning). A removed or renamed input can
+therefore disappear silently at runtime; the audit, like the compatibility
+check, must catch that column loss before certification.
+
+The national certificate never widens. Area status remains `uncertified`:
+the certificate still covers the national dataset only (#685). TRACE
+carries the whole regional record, evidence included, separately from the
+national certification. A UK area run's execution receipt carries a summary
+of it (both model versions, the reason, the three lists and the
+limitations) and `record_sha256`, the digest of the whole record; check it
+with `verify_regional_certification`. A national receipt carries none: its
+`certificate_sha256` already digests the record. .py writes execution
+receipts for UK results only, so a US run carries no per-run record; the US
+record is `data_releases.us.regional_certification` in the bundle manifest
+and the US TRO. An empty or invisible reason, a release that already covers
+the target model, or a missing regional release refuses. The regional core
+checks still apply. Re-certifying with `--drop-regional-release` removes the
+regional record, routes and artifact.
+
+The US audit differs from the UK's in three ways:
 
 - **The file layout.** The audit reads either layout .py's US loader reads,
   and only names, never values. The Microcosm ACS-local release stores entity
@@ -445,31 +364,83 @@ with three US differences:
 - **The models.** The build model is read with `--with policyengine-us==<build>`,
   and certification runs with the target policyengine-us installed.
 
-.py writes execution receipts for UK results only, so a US run carries no
-per-run record of the exception. The record is `data_releases.us.regional_certification`
-in the bundle manifest, its evidence included, and the US TRO, which carries
-it separately from the national certification. The national certificate
-itself does not change.
+After the receipt schema changes, refresh the Budget dashboard's vendored
+`tests/fixtures/w4/execution_receipt.v1.schema.json` from
+`src/policyengine/data/schemas/execution_receipt.v1.schema.json`.
 
-The script fetches and validates the manifest (every artifact must carry a
-revision pin; the certified dataset must be reachable), writes the canonical
-bundle manifest, exact-pins the country model package in that same manifest,
-regenerates derived bundle metadata, and writes a Towncrier changelog fragment.
+### The core
+
+The bundle has one core pin, `packages.policyengine-core`, shared by every
+country. A certificate says how it covers it:
+
+- **`core_binding: bundle_pin` (the default: no `--core-version` and no
+  compatibility record for either build).** The
+  certificate names no core and certifies whatever core the bundle pins, so
+  the pin can move with another country without re-certifying this one.
+  Certification checks the pin against each release's build-time core and
+  core claims, and warns, without refusing, when the pin is outside them.
+  `bundle.py check --include-tros --strict-tros` warns the same way when the
+  pin later moves outside the claims. Receipts then certify the pin without
+  the release's claim; the warning, the certificate and its TRO say so.
+- **`core_binding: certified` (`--core-version`).** The certificate names the
+  core (`certified_for_core_version`). Certification refuses a core that a
+  release neither was built with nor claims, and the strict check refuses a
+  pin that differs from the named core, so moving the core needs a
+  re-certification first. `certify-build --core-version` also moves the
+  bundle's core pin to it.
+- **A certificate on a compatibility record** always has `core_binding:
+  certified`, naming the core the check ran with (the bundle's pin, unless
+  `--core-version` named another), even without `--core-version`. This holds
+  when either build has a record: the other build's core claims are then
+  checked against that core and refuse instead of warning, for example a new
+  national build certified for its own model with `--keep-regional-release`
+  while the local-area build is on a record. The record
+  takes the place of the release's core claims, and a model accepts the
+  certificate only with that core. So every certification the
+  [scheduled workflow](#the-scheduled-workflow) makes for a model other than
+  the build's own must be made again before the core pin moves.
+
+Use the default unless a release must not run on any other core.
+
+### Re-certifying a routed bundle
+
+Certification rewrites `data_releases.<country>` from the manifests it is
+given. While the bundle routes regions (`regional_source_manifest_uri` is set),
+a `certify-data` run without `--regional-manifest-uri` is refused; pass the
+current regional release again (or its replacement), or
+`--drop-regional-release` to remove the routing on purpose. The two flags
+cannot be combined. `certify-build` always asks for one route.
+
+An overlay may never shadow a certified dataset name, so certification removes
+any `dataset_overlays.<country>` entry whose name the new release certifies.
+`bundle.py check` refuses a bundle with an overlay that shadows a certified
+name.
+
+Removed overlays do not come back by themselves. Certification warns about
+every dataset name that stops resolving. After a certification that stops
+certifying a name that must stay loadable, re-add its overlay from the
+previous bundle, as #685 did for `enhanced_frs_2024_25`, `frs_2024_25` and
+their `_tiny` files.
+
+### What a certification changes
+
+`certify-data` fetches and validates the manifest (every artifact must carry
+a revision pin; the certified dataset must be reachable), writes the
+canonical bundle manifest, exact-pins the country model package in that same
+manifest, regenerates derived bundle metadata, and writes a Towncrier
+changelog fragment. `certify-build` then regenerates the lock, the TRACE
+sidecars, the certified constants tests pin and the household snapshots, and
+runs `bundle.py check --published-spm --include-tros --strict-tros`. The
+pull request's CI runs the test suite; don't run the full suite locally.
 
 Private data (UK) requires `HUGGING_FACE_TOKEN` or `HF_TOKEN`.
-
-After running:
-
-- run `python scripts/bundle.py check`,
-- run the full test suite — snapshot drift from a model bump is refreshed
-  with `PE_UPDATE_SNAPSHOTS=1 pytest tests/test_household_calculator_snapshot.py`,
-- commit `src/policyengine/data/bundle/manifest.json`, `pyproject.toml`, the
-  Towncrier fragment, and any regenerated TRO sidecars together.
 
 A certification PR should normally change only:
 
 - `src/policyengine/data/bundle/manifest.json` (+ `{country}.trace.tro.jsonld`)
-- `pyproject.toml`
+- `src/policyengine/data/compatibility/<country>.json`, on a compatibility
+  record
+- `pyproject.toml` and `uv.lock`, when a pin moved
 - one Towncrier fragment under `changelog.d/`
 - test constants/snapshots that pin certified versions
 
@@ -478,29 +449,30 @@ A certification PR should normally change only:
 Hard failures (certification refuses): missing national default dataset,
 default dataset absent from artifacts, any artifact without a revision pin,
 unreachable certified dataset, missing required supplemental release files
-(for example Microcosm-US `us_source_coverage.json`), a malformed shared
-local-area release, area-coded national release or legacy per-state artifacts
-when `--regional-manifest-uri` is used, a regional release that does not serve
-the pinned model version, an unreachable regional artifact, a re-certification
-that would silently drop regional routing, unknown country.
+(for example Microcosm-US `us_source_coverage.json`), a build outside its own
+release folder or not listed in `releases.json`, a withdrawn build, a tagged
+manifest address in a repository with `releases.json`, a malformed shared
+local-area release or legacy per-state artifacts when
+`--regional-manifest-uri` is used, a regional release that does not serve the
+pinned model version, an unreachable regional artifact, a re-certification
+that would silently drop regional routing, a compatibility record that names
+another build, wheel or core, unknown country.
 
-Certification gate: the model version must either exactly match the
-build-time model (`compatibility_basis: built_with_model_package`) or be
-covered by the publisher's `compatible_model_packages` claim
-(`compatibility_basis: legacy_compatible_model_package`, recorded with a
-warning — the publisher's claim is made good only by this repo's test
-suite passing on the pinned pair). Neither basis means certification is
-refused: a new data build or a published compatibility claim is required.
+Certification refuses a model version that none of the
+[compatibility bases](#compatibility-bases) covers: a new data build, a
+passed compatibility check or a published compatibility claim is required.
 
-Warnings (recorded, not blocking): artifacts without sha256, and the
-publisher-claim basis above.
+Warnings (recorded, not blocking): artifacts without sha256, the
+publisher-claim basis, and a core pin outside a release's core claims under
+`core_binding: bundle_pin`.
 
 ## Acceptance evidence for a UK default switch
 
-A PR that changes the UK default dataset carries, besides the UK candidate
-qualification gates, the Universal Credit coverage floor from #491: benefit
-units with Universal Credit and Universal Credit spend in Great Britain within
-10% of DWP's and the OBR's figures.
+A PR that changes the UK default dataset carries the Universal Credit
+coverage floor from #491: benefit units with Universal Credit and Universal
+Credit spend in Great Britain within 10% of DWP's and the OBR's figures.
+`certify-build` runs it for every UK certification and reports a failure in
+the pull request body. To run it alone:
 
 ```bash
 python scripts/check_uk_uc_floor.py --dataset <candidate .h5 or bundle dataset name> \
@@ -515,43 +487,107 @@ Before quoting any other figure from UK data in a PR, apply the UKDS output
 rules: no unit-record values, no cells under 10 unweighted cases, no
 differencing.
 
-**Recorded exceptions (policyengine.py#685, October 2026).**
+## Release runbooks
 
-- **UC floor.** The Microcosm UK national cut
+Concrete, fill-in-the-id runbooks live under `docs/engineering/runbooks/`.
+[`runbooks/microcosm-certification.md`](../runbooks/microcosm-certification.md)
+is the US and UK certification procedure.
+
+## Earlier certifications
+
+This section is history. Current .py refuses the tagged addresses below for
+`policyengine/populace-us` and `policyengine/populace-uk-private`, which now
+have `releases.json`; certify every build from its own folder.
+
+**Tagged release folders.** Before the build folders, each build of a
+Microcosm release rewrote that release's `releases/<release-id>/` folder, and
+each build was pinned by a Hugging Face tag. Certification read:
+
+```text
+hf://dataset/policyengine/populace-uk-private@<cut-tag>/releases/<release-id>/release_manifest.json
+hf://dataset/policyengine/populace-us@<tag>/releases/<tag>/release_manifest.json
+```
+
+Microcosm recorded the release name as `build.build_id` and the tag in
+`build.cut_tag`, and certification used the tag as the build id. The US
+runbook of that time passed `@$NATIONAL_RELEASE_ID/releases/$NATIONAL_RELEASE_ID/`
+and `@$LOCAL_AREA_RELEASE_ID/releases/$LOCAL_AREA_RELEASE_ID/` for the
+national and local-area releases.
+
+**The enhanced FRS as the UK area route.** Before a UK local-area build
+existed, UK area regions were routed to a certified policyengine-uk-data
+release whose households carried area codes
+(`--regional-release-kind area_coded_national`, with
+`--regional-manifest-uri "hf://model/policyengine/policyengine-uk-data-private@<revision>/releases/<version>/release_manifest.json"`).
+Certification carried its `enhanced_frs_2024_25` and its area weight
+matrices, recorded `regional_release_kind: area_coded_national`, and left
+area regions out of the default registry. A rollback to policyengine-uk-data
+with `--drop-regional-release` removed the enhanced FRS overlays. No current
+certification uses this route.
+
+**The UK qualification workflow.** `certify-uk-release.yaml` qualified each
+new policyengine-uk wheel or uk-data release before promotion and recorded a
+receipt in the `uk-qualification-ledger` branch, the basis
+`qualified_exact_pair`. The compatibility check and the scheduled workflow
+replace it.
+
+**The UK default switch (policyengine.py#685, October 2026).**
+
+- **UC floor.** The Microcosm UK national build
   `microcosm-uk-2024-25-national-20261019T083323Z-6cba5d71` became the default
   with benefit units at 0.897 of the floor's 6.7m benchmark; spend passed at
   0.959. The floor's benchmarks are not the figures Microcosm calibrates to
   (DWP Stat-Xplore's 6.2m households on Universal Credit in payment, and its own
-  OBR spend line). Their definitions are to be settled when the UK data checks
-  move to the data pipelines. Until then, a later Microcosm cut with the same
+  OBR spend figure). Their definitions are to be settled when the UK data checks
+  move to the data pipelines. Until then, a later Microcosm build with the same
   gap needs the same explicit acceptance in its pull request, recorded here.
-- **Comparison gates.** The metrics review and the scorecard replay measure a
-  candidate against the previous certified pair, and a change of data line
+- **Comparison checks.** The metrics review and the scorecard replay measure a
+  candidate against the previous certified pair, and a change of data source
   moves the totals by design, so they were not run for that switch; its pull
-  request compares the two lines' weighted totals instead. The other gates,
-  reform responsiveness included, were run on the national cut.
+  request compares the two sources' weighted totals instead. The other
+  qualification checks, reform responsiveness included, were run on the
+  national build.
 - **Budget-critical inputs: needs review.** `incapacity_benefit_reported` is
   missing from the Microcosm file but was a column of the enhanced FRS. The
   enhanced FRS column carries no values (Incapacity Benefit is closed), so
   both datasets give zero. Accepted by María Juaristi in #685.
 - **Reform responsiveness: needs review.** The metrics tool's small-cell rule
-  withholds a standard reform's figures, so the gate cannot recompute that
+  withholds a standard reform's figures, so the check cannot recompute that
   reform's verdict. Accepted by María Juaristi in #685.
 
-## Release runbooks
+**The dense build's input audit (#699).** For the Budget route, the audit of
+dense build `microcosm-uk-2024-25-dense-20261019T000432Z-ee5c2dbe`, built
+with policyengine-uk 2.132.6 and policyengine-core 3.33.3, measured:
 
-Concrete, fill-in-the-id runbooks that replay a specific certification live
-under `docs/engineering/runbooks/`. See
-`runbooks/build-m-us-populace-certification.md` for the reusable US national
-and local-area certification procedure. The historical filename is retained
-so existing links remain valid.
+- **83 never-modelled columns**, and **no dropped column** under either
+  2.147.2 or 2.151.0. The first version of the audit counted those 83 as
+  dropped and refused the build, even against its own build model.
+- **16 new defaults under 2.147.2:**
+  `additional_residential_property_purchased`,
+  `defined_benefit_pension_share`, `directly_held_shares`,
+  `early_years_school_start_deferred`, `is_full_year_category_a_director`,
+  `local_bus_uncapped_single_fare`, `non_residential_property_purchased`,
+  `non_residential_property_secured_debt`,
+  `other_residential_property_secured_debt`,
+  `pension_annual_allowance_taxable_lump_sum_death_benefits`,
+  `pension_contributions_via_salary_sacrifice_pre_2015`, `pip_dl_points`,
+  `pip_m_points`, `salary_sacrifice_returned_to_income`,
+  `unit_and_investment_trusts`, and `war_widows_pension_reported`.
+- **37 new defaults under 2.151.0:** those 16 and 21 more. The 21 include
+  the gambling duty inputs, liquid and solid fuel consumption, and bonus
+  sacrifice (`pension_contributions_via_bonus_sacrifice`), so area
+  breakdowns of those measures use defaults on 2.151.0.
+- Another **123 inputs already defaulted under 2.132.6**. They are absent
+  under both models, so they are not changes; the first version listed
+  them too, giving 139 defaults under 2.147.2 and 160 under 2.151.0.
 
-## Legacy paths
+That build's accepted mismatch recorded a limitation: its VAT predates the
+policyengine-uk VAT factor fix (#2187, 2.135.7), and the dashboard holds a
+VAT limit.
 
-Do not hand-edit bundle data releases for normal updates. Countries whose
-current data release predates release manifests need a data-producer strategy
-before they can be updated through this path.
-
-The retired `policyengine-bundles` flow (candidates → generated bundle →
-archive import) is preserved read-only in that repo's history; bundles
-4.15.x–4.16.x remain the historical record of earlier certifications.
+**Before release manifests.** Countries whose current data release predates
+release manifests need a data-producer strategy before they can be updated
+through this path; do not hand-edit bundle data releases. The retired
+`policyengine-bundles` flow (candidates → generated bundle → archive import)
+is preserved read-only in that repo's history; bundles 4.15.x–4.16.x remain
+the historical record of earlier certifications.
