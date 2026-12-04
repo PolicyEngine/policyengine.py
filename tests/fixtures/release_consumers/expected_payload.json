@@ -1,0 +1,21 @@
+{
+  "client_payload": {
+    "bundle": {
+      "uk": {
+        "certificate_sha256": "d6e1229d267a88dc70d8e00c9d45dd5de30b12605cbd6ef11935001afb3eba58",
+        "compatibility_basis": "built_with_model_package",
+        "core_version": "3.33.3",
+        "data_release_version": "0.1.0",
+        "dataset": "microcosm_uk_2024_25",
+        "dataset_sha256": "810ba980005a8b907cb51464279fa5e0125464b7af9a4871b7f6744c30951ece",
+        "model_package": "policyengine-uk",
+        "model_version": "2.132.6",
+        "model_wheel_sha256": "cc54025f2a3bc54be4f8d024d1e6f11ed29fed75ca513b214f2d2963c5bf4354"
+      }
+    },
+    "qualification": null,
+    "release_url": "https://github.com/PolicyEngine/policyengine.py/releases/tag/6.9.0",
+    "version": "6.9.0"
+  },
+  "event_type": "policyengine-release"
+}
