@@ -531,8 +531,8 @@ new policyengine-uk wheel or uk-data release before promotion and recorded a
 receipt for each pair it accepted, certified on the basis
 `qualified_exact_pair`. The compatibility check and the scheduled workflow
 replace it. The workflow was removed first, and its code, data files, tests
-and basis afterwards. Its receipts are kept at the tag
-`uk-qualification-ledger-final`.
+and basis afterwards. Its receipts are kept on the
+`uk-qualification-ledger` branch.
 
 **The UK default switch (policyengine.py#685, October 2026).**
 
