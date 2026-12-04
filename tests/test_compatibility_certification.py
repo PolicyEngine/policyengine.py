@@ -593,6 +593,33 @@ class TestRuntimeAcceptance:
 
         assert certificate.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
 
+    @pytest.mark.parametrize(
+        ("installed", "accepted"), [(CORE, True), (OTHER_CORE, False)]
+    )
+    def test__given_no_runtime_core__then_checks_the_installed_core(
+        self, installed, accepted
+    ):
+        """A model load passes no core, so the certificate must name the
+        installed policyengine-core."""
+        with patch("importlib.metadata.version", return_value=installed) as version:
+            if accepted:
+                certificate = self._load(
+                    _certificate(),
+                    remote=self._remote(),
+                    records=[_record()],
+                    core=None,
+                )
+                assert certificate.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+            else:
+                with pytest.raises(ValueError, match="not certified"):
+                    self._load(
+                        _certificate(),
+                        remote=self._remote(),
+                        records=[_record()],
+                        core=None,
+                    )
+        version.assert_called_with("policyengine-core")
+
     def test__given_no_record__then_refuses(self):
         with pytest.raises(ValueError, match="not certified"):
             self._load(_certificate(), remote=self._remote(), records=[])

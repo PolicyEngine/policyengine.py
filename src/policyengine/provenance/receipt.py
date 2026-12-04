@@ -4006,9 +4006,8 @@ def _projected_years(
 ) -> tuple[int, ...]:
     """Years the installed policyengine-uk projects a single-year dataset to.
 
-    The same rule as the qualification ``supported_years`` gate: build the
-    multi-year dataset as ``policyengine_uk.Simulation`` does for a
-    single-year file, without running a formula, and keep the years from the
+    Build the multi-year dataset as ``policyengine_uk.Simulation`` does for
+    a single-year file, without running a formula, and keep the years from the
     dataset's own year onwards. Cached by file bytes and model version.
     """
 

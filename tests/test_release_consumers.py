@@ -475,6 +475,37 @@ def test_the_released_bundle_request_needs_a_size_source(consumers):
         )
 
 
+def test_the_released_bundle_request_keeps_the_null_rules_of_the_removed_model(
+    consumers,
+):
+    """As the removed request model did, a null member of ``requested_by`` is
+    left out and a null in ``expected_release_bundle`` is kept."""
+    release_bundle = {**_golden_release_bundle(), "data_build_fingerprint": None}
+
+    request = _released_bundle_request(
+        consumers,
+        MICROCOSM_BUNDLE,
+        hf_file=lambda *request: _microcosm_manifest_without_sizes(),
+        hf_size=lambda *request: 5,
+        release_bundle=release_bundle,
+        requested_by={
+            "repository": "PolicyEngine/policyengine.py",
+            "workflow_run_id": None,
+            "run_attempt": None,
+            "commit": "e" * 40,
+            "run_url": None,
+        },
+    )
+
+    assert request["requested_by"] == {
+        "repository": "PolicyEngine/policyengine.py",
+        "commit": "e" * 40,
+    }
+    expected = request["candidate"]["expected_release_bundle"]
+    assert "data_build_fingerprint" in expected
+    assert expected["data_build_fingerprint"] is None
+
+
 def test_the_released_bundle_request_is_checked_against_the_scorecard_schema(
     consumers,
 ):
