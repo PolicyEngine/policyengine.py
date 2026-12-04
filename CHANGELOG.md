@@ -1,3 +1,10 @@
+## [6.22.1] - 2026-12-04
+
+### Changed
+
+- On Tuesdays and Fridays, and by hand for a named version, a workflow now checks each country's newest model release against the Microcosm builds the bundle pins and opens a draft certification pull request when it passes. It replaces `certify-uk-release.yaml`, which checked policyengine-uk wheels only against policyengine-uk-data releases.
+
+
 ## [6.22.0] - 2026-12-04
 
 ### Added
