@@ -69,6 +69,15 @@ def _calculate_intra_decile_values(
         selected &= analysis.groups.eq(decile).fillna(False).to_numpy(dtype=bool)
 
     selected_weights = analysis.effective_weight[selected]
+    if not np.all(np.isfinite(selected_weights)):
+        raise ValueError("Included effective weights must contain only finite values")
+
+    max_weight = selected_weights.max(initial=0.0)
+    if max_weight > np.finfo(float).max / (2 * max(1, selected_weights.size)):
+        # Leave headroom for rounding in the total and category sums.
+        _, exponent = np.frexp(max_weight)
+        with np.errstate(under="ignore"):
+            selected_weights = np.ldexp(selected_weights, -exponent)
     total_weight = float(np.sum(selected_weights))
     if total_weight == 0:
         return _IntraDecileImpactValues(

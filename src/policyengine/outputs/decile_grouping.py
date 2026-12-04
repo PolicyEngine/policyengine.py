@@ -1,10 +1,12 @@
 """Shared weighted grouping for decile-based outputs."""
 
+from collections.abc import Iterator
+from itertools import accumulate
+from operator import index, mul
 from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
-from microdf import MicroSeries
 
 
 def _validate_nonnegative_finite(values: np.ndarray, *, name: str) -> None:
@@ -39,19 +41,7 @@ def _get_analysis_weight(
     return analysis_weight
 
 
-def _get_decile_weights(
-    baseline_data: Any,
-    *,
-    entity: str,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return entity survey weights and effective population weights."""
-    analysis_weight = _get_analysis_weight(
-        baseline_data,
-        entity=entity,
-    )
-    if entity != "household":
-        return analysis_weight, analysis_weight.copy()
-
+def _get_household_sizes(baseline_data: Any) -> np.ndarray:
     multiplier_variable = "household_count_people"
     if multiplier_variable not in baseline_data.columns:
         raise ValueError(
@@ -67,7 +57,65 @@ def _get_decile_weights(
         people_count,
         name=multiplier_variable,
     )
-    return analysis_weight, analysis_weight * people_count
+    return people_count
+
+
+def _get_decile_weights(
+    baseline_data: Any,
+    *,
+    entity: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return entity survey weights and effective population weights."""
+    analysis_weight = _get_analysis_weight(
+        baseline_data,
+        entity=entity,
+    )
+    if entity != "household":
+        return analysis_weight, analysis_weight.copy()
+
+    people_count = _get_household_sizes(baseline_data)
+    with np.errstate(over="ignore"):
+        return analysis_weight, analysis_weight * people_count
+
+
+def _integer_weight_units(weights: np.ndarray) -> Iterator[int]:
+    # Every float is an exact fraction with a power-of-two denominator.
+    # Express all weights in common units without rounding.
+    float_weights: list[float] = weights.tolist()
+    denominator = max(weight.as_integer_ratio()[1] for weight in float_weights)
+    for weight in float_weights:
+        numerator, divisor = weight.as_integer_ratio()
+        yield numerator * (denominator // divisor)
+
+
+def _weighted_quantile_groups(
+    values: np.ndarray,
+    weights: np.ndarray,
+    quantiles: int,
+    *,
+    household_sizes: Optional[np.ndarray],
+) -> np.ndarray:
+    unique_values, tie_blocks = np.unique(values, return_inverse=True)
+    block_weights = [0] * unique_values.size
+
+    weight_units = _integer_weight_units(weights)
+    if household_sizes is not None:
+        # The common unit for the products is the product of the two units.
+        weight_units = map(mul, weight_units, _integer_weight_units(household_sizes))
+    for block, weight in zip(tie_blocks, weight_units):
+        block_weights[block] += weight
+
+    total = sum(block_weights)
+    quantiles = index(quantiles)
+    groups = np.fromiter(
+        (
+            max(1, (cumulative * quantiles + total - 1) // total)
+            for cumulative in accumulate(block_weights)
+        ),
+        dtype=np.int64,
+        count=len(block_weights),
+    )
+    return groups[tie_blocks]
 
 
 def calculate_decile_groups(
@@ -91,8 +139,10 @@ def calculate_decile_groups(
     Precomputed groups are returned unchanged. Callers that use values outside
     ``1..quantiles`` (including the conventional ``-1`` sentinel) can therefore
     intentionally exclude rows from reported groups. Shared analysis code can
-    pass ``validated_effective_weight`` to reuse weights already prepared by
-    ``_get_decile_weights``.
+    pass ``validated_effective_weight`` to supply the effective weights directly.
+    When computed from household columns, grouping uses exact products of
+    survey weights and household sizes. If all finite rankings carry zero weight,
+    the nonnegative ones are assigned group 1.
     """
 
     if quantiles < 1:
@@ -103,21 +153,23 @@ def calculate_decile_groups(
             index=baseline_data.index,
         )
 
+    household_sizes = None
     if validated_effective_weight is None:
-        _, effective_weight = _get_decile_weights(
-            baseline_data,
-            entity=entity,
-        )
+        ranking_weight = _get_analysis_weight(baseline_data, entity=entity)
+        if entity == "household":
+            household_sizes = _get_household_sizes(baseline_data)
     else:
-        effective_weight = np.asarray(
-            validated_effective_weight,
-            dtype=float,
-        )
-        if len(effective_weight) != len(baseline_data):
+        ranking_weight = np.asarray(validated_effective_weight, dtype=float)
+        if len(ranking_weight) != len(baseline_data):
             raise ValueError(
                 "Effective grouping weights must align with baseline output data"
             )
-    if np.sum(effective_weight) == 0:
+        _validate_nonnegative_finite(ranking_weight, name="Effective grouping weights")
+
+    positive_weight = ranking_weight > 0
+    if household_sizes is not None:
+        positive_weight &= household_sizes > 0
+    if not np.any(positive_weight):
         raise ValueError("Effective grouping weights must have a positive total")
 
     ranking_array = np.asarray(ranking_values, dtype=float)
@@ -132,22 +184,18 @@ def calculate_decile_groups(
     if not np.any(finite):
         return groups
 
-    finite_weights = effective_weight[finite]
-    if np.sum(finite_weights) == 0:
-        raise ValueError(
-            "Finite ranking values must have a positive effective weight total"
+    finite_values = ranking_array[finite]
+    if np.any(positive_weight[finite]):
+        finite_groups = _weighted_quantile_groups(
+            finite_values,
+            ranking_weight[finite],
+            quantiles,
+            household_sizes=household_sizes[finite]
+            if household_sizes is not None
+            else None,
         )
-    weighted_values = MicroSeries(
-        ranking_array[finite],
-        index=baseline_data.index[finite],
-        weights=finite_weights,
-    )
-    percentile_ranks = np.asarray(weighted_values.rank(pct=True))
-    finite_groups = np.clip(
-        np.ceil(percentile_ranks * quantiles),
-        1,
-        quantiles,
-    ).astype(int)
-    finite_groups[ranking_array[finite] < 0] = -1
+    else:
+        finite_groups = np.ones(len(finite_values), dtype=int)
+    finite_groups[finite_values < 0] = -1
     groups.loc[finite] = finite_groups
     return groups

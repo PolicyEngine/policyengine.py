@@ -144,7 +144,11 @@ def _prepare_decile_analysis(
         decile_variable=decile_variable,
         entity=target_entity,
         quantiles=quantiles,
-        validated_effective_weight=effective_weight,
+        # Household grouping ranks by the weight and size factors before
+        # their product is rounded for the aggregate calculations.
+        validated_effective_weight=(
+            effective_weight if target_entity != "household" else None
+        ),
     )
     included = groups.isin(range(1, quantiles + 1)).to_numpy(dtype=bool)
 
