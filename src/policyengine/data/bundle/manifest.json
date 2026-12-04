@@ -16,7 +16,7 @@
   },
   "data_releases": {
     "uk": {
-      "build_id": "uk-frs-calibration-attempt-20261122T100732Z-b891aa69",
+      "build_id": "uk-frs-calibration-attempt-20261203T195135Z-6608c43f",
       "bundle_id": "uk-6.21.0",
       "certification": {
         "built_with_model_version": "2.179.2",
@@ -24,23 +24,23 @@
         "certified_for_model_version": "2.179.2",
         "compatibility_basis": "built_with_model_package",
         "core_binding": "bundle_pin",
-        "data_build_id": "uk-frs-calibration-attempt-20261122T100732Z-b891aa69"
+        "data_build_id": "uk-frs-calibration-attempt-20261203T195135Z-6608c43f"
       },
       "certified_data_artifact": {
-        "build_id": "uk-frs-calibration-attempt-20261122T100732Z-b891aa69",
+        "build_id": "uk-frs-calibration-attempt-20261203T195135Z-6608c43f",
         "data_package": {
           "name": "microcosm-data",
           "version": "0.1.0"
         },
         "dataset": "microcosm_uk_2024_25",
-        "sha256": "ae116bc3cff798fe68df253083f0b26d779e02a0a818ee68df7d29fbc557165a",
-        "uri": "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/microcosm_uk_2024_25.h5@a80a4bf70ab4ffeac77357fe0633d3cee4ce7401"
+        "sha256": "96b1c955105721d3db75b0796bb441bfe39bfd9fe52cca295fb7e0ec033581a7",
+        "uri": "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25.h5@80834866d45da9965518c4dc5561a0dd523549d3"
       },
       "country_id": "uk",
       "data_package": {
         "name": "microcosm-data",
-        "release_manifest_path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/release_manifest.json",
-        "release_manifest_revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
+        "release_manifest_path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/release_manifest.json",
+        "release_manifest_revision": "80834866d45da9965518c4dc5561a0dd523549d3",
         "repo_id": "policyengine/populace-uk-private",
         "repo_type": "dataset",
         "version": "0.1.0"
@@ -48,22 +48,22 @@
       "data_producer": "populace",
       "datasets": {
         "calibration_diagnostics": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/calibration_diagnostics.json",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/calibration_diagnostics.json",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
-          "sha256": "0ab9c6ae913ff641326d68df73ab97ae691ffe6d6187d784e8a2069d8acf8309"
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
+          "sha256": "2b41672b12ed8a060fada0ccc8c6d82bde0b3e573f0c98951685f0fe720f441d"
         },
         "microcosm_uk_2024_25": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/microcosm_uk_2024_25.h5",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25.h5",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
-          "sha256": "ae116bc3cff798fe68df253083f0b26d779e02a0a818ee68df7d29fbc557165a"
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
+          "sha256": "96b1c955105721d3db75b0796bb441bfe39bfd9fe52cca295fb7e0ec033581a7"
         },
         "microcosm_uk_2024_25_calibration": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/microcosm_uk_2024_25_calibration.npz",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25_calibration.npz",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
-          "sha256": "365d8f479dc468e8d400723291395c692c7ec9925e8c50cfb16f656686d5dec8"
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
+          "sha256": "74a335c107e6fd457071312aabba8c4951faeb97135c3afdea51a024079ff02e"
         },
         "microcosm_uk_2024_25_dense": {
           "path": "releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/microcosm_uk_2024_25_dense.h5",
@@ -73,38 +73,38 @@
           "sha256": "cf1c98acd76467cd8421df67820e49c9e8bfc4b4f64eb0af27adf88994d63a15"
         },
         "release_certification": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/release_certification.json",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/release_certification.json",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
-          "sha256": "3c63764a9977727dc5cac32f2b15bb38b995115224826e938010fdd817d44c54"
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
+          "sha256": "e1fc14db36a2aa89ea2c08ec0c0135405da7af8a323d310e2f6ed3ac7d70f0f6"
         },
         "release_cut_gates": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/release_cut_gates.json",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/release_cut_gates.json",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
-          "sha256": "567d0dbf9c635086b5b78de1d23ec07de8854f903e8354aa6b16f2d06fb6a72d"
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
+          "sha256": "c0612895572ced06ff5017ad4eab75832a0ed2784047de9f476b4392e3524786"
         },
         "score_vs_reference": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/score_vs_reference.json",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/score_vs_reference.json",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
-          "sha256": "0dbea6cd05aa5c7e00f4a884ef84fa5baf508b4ae8110545c0bd61f9ce6c99ca"
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
+          "sha256": "a6b280fade8c4b74ba0bb1f0210947448dfa0a6ae19917dc7ad3bbfff540d92c"
         },
         "spine_gates": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/spine_gates.json",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/spine_gates.json",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
           "sha256": "821332b7f7b9804fd6816cee0ba58b7f82a43480fc0a205c6eda8b04b5b834ca"
         },
         "terminal_gates": {
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/terminal_gates.json",
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/terminal_gates.json",
           "repo_id": "policyengine/populace-uk-private",
-          "revision": "a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
-          "sha256": "3636e7bd42ee3278e46b77ba9c57ee277cb8b5c62a62720e5b726967a771d0e6"
+          "revision": "80834866d45da9965518c4dc5561a0dd523549d3",
+          "sha256": "3cc26fe28448b0f7a18009f85061ab38a83102f731bb4a6006e95a6f2a5a893c"
         }
       },
       "default_dataset": "microcosm_uk_2024_25",
-      "default_dataset_uri": "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/microcosm_uk_2024_25.h5@a80a4bf70ab4ffeac77357fe0633d3cee4ce7401",
+      "default_dataset_uri": "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25.h5@80834866d45da9965518c4dc5561a0dd523549d3",
       "model_package": {
         "name": "policyengine-uk",
         "sha256": "a1da93b521408fd4aee7e85f6550d33fb392f0291bcab0eaba631533e3cc0836",
@@ -120,17 +120,17 @@
           "path_template": "releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/microcosm_uk_2024_25_dense.h5"
         },
         "national": {
-          "path_template": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/microcosm_uk_2024_25.h5"
+          "path_template": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25.h5"
         }
       },
       "regional_release_kind": "local_area",
       "regional_release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/9da099465da06f020d9125f60e49c88180a9e607/releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/release_manifest.json",
       "regional_source_manifest_sha256": "b6e7784213c6de1c081f3cbece1c2cbe65879a47984f449ceaeb3aeb22c63153",
       "regional_source_manifest_uri": "hf://dataset/policyengine/populace-uk-private@9da099465da06f020d9125f60e49c88180a9e607/releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/release_manifest.json",
-      "release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/a80a4bf70ab4ffeac77357fe0633d3cee4ce7401/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/release_manifest.json",
+      "release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/80834866d45da9965518c4dc5561a0dd523549d3/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/release_manifest.json",
       "schema_version": 1,
-      "source_manifest_uri": "hf://dataset/policyengine/populace-uk-private@a80a4bf70ab4ffeac77357fe0633d3cee4ce7401/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261122T100732Z-b891aa69/release_manifest.json",
-      "version": "uk-frs-calibration-attempt-20261122T100732Z-b891aa69"
+      "source_manifest_uri": "hf://dataset/policyengine/populace-uk-private@80834866d45da9965518c4dc5561a0dd523549d3/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/release_manifest.json",
+      "version": "uk-frs-calibration-attempt-20261203T195135Z-6608c43f"
     },
     "us": {
       "build_id": "populace-us-2024-spm-20260915",
