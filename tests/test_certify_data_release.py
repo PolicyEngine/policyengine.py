@@ -306,8 +306,8 @@ class TestModelBasisAgreement:
 
         reason = str(regional.value).split(";")[0]
         assert str(primary.value).startswith(reason + ";")
-        assert "automated qualification" in str(primary.value)
-        assert "automated qualification" not in str(regional.value)
+        assert "compatibility check of the exact pair" in str(primary.value)
+        assert "compatibility check of the exact pair" not in str(regional.value)
 
 
 class TestValidateReleaseManifest:
@@ -1697,8 +1697,8 @@ class TestUKRegionalCertification:
     def test__given_pinned_core__then_the_regional_release_must_cover_it(
         self, tmp_path
     ):
-        # A qualified pair names the primary release only, so the regional
-        # release covers the pinned core by its own build or claims.
+        # Without its own compatibility record, the regional release covers
+        # the pinned core by its own build or claims.
         national = _microcosm_uk_national_payload()
         national["compatible_core_packages"] = [
             {"name": "policyengine-core", "specifier": "==3.33.0"}

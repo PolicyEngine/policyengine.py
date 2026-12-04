@@ -256,17 +256,6 @@ class TestValidateWithRecord:
 
         assert basis == BASIS_COMPATIBILITY_CHECKED
 
-    def test__given_record_and_qualified_pair__then_refuses(self):
-        with pytest.raises(CertificationError, match="qualified"):
-            validate_release_manifest(
-                _manifest(),
-                "policyengine-uk",
-                TARGET_MODEL,
-                core_version=CORE,
-                qualified_pair_id="pair-1",
-                compatibility_record=_record(),
-            )
-
     def test__given_other_core__then_refuses(self):
         with pytest.raises(CertificationError, match=OTHER_CORE):
             validate_release_manifest(
@@ -960,5 +949,4 @@ class TestScripts:
             generator._validate_reviewed_inputs(country, data, Path("unused.jsonld"))
 
         assert captured["core_version"] == CORE
-        assert captured["qualified_pair_id"] is None
         assert captured["compatibility_record"] == _record()

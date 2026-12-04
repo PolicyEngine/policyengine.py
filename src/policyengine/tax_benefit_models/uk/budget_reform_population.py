@@ -63,9 +63,8 @@ also follow the small-cell rule: no count from 1 to 9 (it reads ``"fewer
 than 10"``), and no total over fewer than 10 changed records. The rule
 covers counts and totals only, not an error's message or the difference
 between two rows' figures (two routes' rows share a subsample), so the raw
-report is not for publication. The qualification ledger publishes from it
-only the fixed row fields and the top-level findings; the rule here keeps
-raw copies (test fixtures, local runs) free of small counts too. A detail
+report is not for publication; the rule here keeps raw copies (test
+fixtures, local runs) free of small counts too. A detail
 that cannot be checked turns its row into an error, so the report does not
 hold.
 """

@@ -119,7 +119,7 @@ pinned model version. Certification refuses a build that has none of them:
   the certificate at load time only when that file holds a matching record
   for the running model and core. The certificate names the core it ran
   with. Certification refuses a record for other manifest bytes, another
-  build, model, wheel or core, and a record given with `--qualified-pair-id`.
+  build, model, wheel or core.
   Commit the records file with the bundle.
   `certify-build` uses this basis whenever the model is not the build's own.
   Such a certificate always binds its core (`core_binding: certified`), and
@@ -130,9 +130,10 @@ pinned model version. Certification refuses a build that has none of them:
   with a warning; the claim is made good only by this repository's test suite
   passing on the pinned pair. A compatibility record replaces it when both
   apply.
-- **`qualified_exact_pair`.** A receipt of the retired UK qualification
-  workflow (`--qualified-pair-id`). No .py release has pinned a certificate
-  on it, and no new certification uses it.
+- **`qualified_exact_pair` (removed).** The basis of the retired UK
+  qualification workflow. No .py release pinned a certificate on it.
+  Certification no longer offers it, and a model refuses to load a bundle
+  whose certificate names it.
 
 ### The compatibility check
 
@@ -527,9 +528,11 @@ certification uses this route.
 
 **The UK qualification workflow.** `certify-uk-release.yaml` qualified each
 new policyengine-uk wheel or uk-data release before promotion and recorded a
-receipt in the `uk-qualification-ledger` branch, the basis
+receipt for each pair it accepted, certified on the basis
 `qualified_exact_pair`. The compatibility check and the scheduled workflow
-replace it.
+replace it. The workflow was removed first, and its code, data files, tests
+and basis afterwards. Its receipts are kept at the tag
+`uk-qualification-ledger-final`.
 
 **The UK default switch (policyengine.py#685, October 2026).**
 
