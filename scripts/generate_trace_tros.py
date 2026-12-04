@@ -19,8 +19,8 @@ import sys
 from importlib.resources import files
 from pathlib import Path
 
+import release_lock
 from jsonschema import Draft202012Validator
-from release_lock import PYPI, load_toml, validate_registry_artifacts
 
 from policyengine.provenance.certification import (
     core_claim_warning,
@@ -50,6 +50,10 @@ BUNDLE_MANIFEST = (
 )
 BUNDLE_TRO_DIR = REPO_ROOT / "src" / "policyengine" / "data" / "bundle"
 BUNDLE_LOCK = REPO_ROOT / "uv.lock"
+
+PYPI = release_lock.PYPI
+load_toml = release_lock.load_toml
+validate_registry_artifacts = release_lock.validate_registry_artifacts
 
 
 def regenerate_all(

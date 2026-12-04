@@ -21,8 +21,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_DIR = REPO_ROOT / "src" / "policyengine" / "data" / "schemas"
-os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
-sys.path.insert(0, str(REPO_ROOT / "src"))
+
+if __name__ == "__main__":
+    # Write schemas from the checkout's models and default to skipping country
+    # imports.
+    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
+    sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from policyengine.provenance.ordered_scenario import OrderedScenarioPlan  # noqa: E402
 from policyengine.provenance.receipt import ExecutionReceipt  # noqa: E402

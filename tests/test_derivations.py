@@ -8,6 +8,13 @@ hermetic.
 from __future__ import annotations
 
 import asyncio
+import importlib.abc
+import importlib.util
+import os
+import subprocess
+import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -22,6 +29,7 @@ from policyengine.derivations import (
     narrate_async,
     top_level_contributions,
 )
+from policyengine.derivations.narrate import _import_litellm
 
 
 def _us_simulation() -> object:
@@ -294,7 +302,7 @@ def test_narration_rejects_global_anthropic_sampling(
 ):
     """Global provider defaults must be rejected before calling LiteLLM."""
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-    import litellm
+    litellm = _import_litellm()
 
     monkeypatch.setattr(litellm, "drop_params", False)
     monkeypatch.setattr(litellm.AnthropicConfig, sampling_parameter, value)
@@ -411,7 +419,8 @@ def test_narration_litellm_provider_translation_offline(
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
     import httpx
-    import litellm
+
+    litellm = _import_litellm()
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
 
     monkeypatch.setattr(litellm, "drop_params", False)
@@ -493,3 +502,117 @@ def test_narration_litellm_provider_translation_offline(
         )
     assert len(requests) == 1
     assert litellm.AnthropicConfig.get_config() == config_before
+
+
+def test_narrate_cold_litellm_import_leaves_sys_path_unchanged(tmp_path):
+    """Cold-importing LiteLLM via ``narrate`` must not append cwd to ``sys.path``."""
+    if importlib.util.find_spec("litellm") is None:
+        pytest.skip("litellm is not installed")
+    env = os.environ.copy()
+    env["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    if pythonpath := env.get("PYTHONPATH"):
+        env["PYTHONPATH"] = os.pathsep.join(
+            os.path.abspath(entry) for entry in pythonpath.split(os.pathsep) if entry
+        )
+    probe = (
+        "import os, sys\n"
+        "sys.path[:] = [p for p in sys.path if p not in ('', os.getcwd())]\n"
+        "before = list(sys.path)\n"
+        "from policyengine.derivations import Derivation, TraceNode, narrate\n"
+        "assert 'litellm' not in sys.modules\n"
+        "try:\n"
+        "    narrate(\n"
+        "        Derivation(\n"
+        "            variable='x',\n"
+        "            value=1.0,\n"
+        "            period=2026,\n"
+        "            trace=TraceNode(name='x', value=1.0),\n"
+        "        ),\n"
+        "        temperature=0.0,\n"
+        "    )\n"
+        "except ValueError as exc:\n"
+        "    assert 'does not support temperature' in str(exc), str(exc)\n"
+        "else:\n"
+        "    raise AssertionError('Expected ValueError for temperature=0.0')\n"
+        "assert 'litellm' in sys.modules\n"
+        "assert sys.path == before, (before, sys.path)\n"
+        "assert os.getcwd() not in sys.path\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_import_litellm_serializes_concurrent_cold_imports_and_preserves_edits(
+    monkeypatch, tmp_path
+):
+    """Overlapping cold imports must serialize cleanup and keep unrelated edits."""
+    monkeypatch.chdir(tmp_path)
+    cwd = os.getcwd()
+    unrelated = str(tmp_path / "unrelated-import-path-entry")
+    dirty_seen = threading.Event()
+    second_entering = threading.Event()
+
+    class FakeLoader(importlib.abc.Loader):
+        def create_module(self, spec):
+            return types.ModuleType(spec.name)
+
+        def exec_module(self, module):
+            sys.path.append(cwd)
+            dirty_seen.set()
+            assert second_entering.wait(timeout=5)
+            # Yield briefly so the second caller blocks on _LITELLM_IMPORT_LOCK
+            # while cwd is transiently on sys.path.
+            time.sleep(0.02)
+
+    class FakeFinder(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "litellm":
+                return importlib.util.spec_from_loader(fullname, FakeLoader())
+            return None
+
+    monkeypatch.delitem(sys.modules, "litellm", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [FakeFinder(), *sys.meta_path])
+    # Pre-seed one cwd entry to verify only LiteLLM's extra occurrence is removed.
+    monkeypatch.setattr(sys, "path", [cwd, *sys.path])
+    initial_cwd_count = sys.path.count(cwd)
+
+    results: list[object] = []
+    errors: list[BaseException] = []
+
+    def first_caller():
+        try:
+            results.append(_import_litellm())
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    def second_caller():
+        try:
+            assert dirty_seen.wait(timeout=5)
+            sys.path.append(unrelated)
+            second_entering.set()
+            results.append(_import_litellm())
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    t1 = threading.Thread(target=first_caller)
+    t2 = threading.Thread(target=second_caller)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert not t1.is_alive() and not t2.is_alive()
+    assert errors == []
+    assert len(results) == 2
+    assert results[0] is results[1]
+    assert sys.path.count(cwd) == initial_cwd_count
+    assert sys.path[0] == cwd
+    assert unrelated in sys.path

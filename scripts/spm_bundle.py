@@ -11,12 +11,14 @@ from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import urlparse
 
+import generate_bundle_artifacts
 import requests
-from generate_bundle_artifacts import normalized_manifest
 from packaging.version import Version
 
 from policyengine.provenance.bundle_validation import validate_bundle_measurements
 from policyengine.provenance.spm_configuration import SPMMeasurementConfiguration
+
+normalized_manifest = generate_bundle_artifacts.normalized_manifest
 
 
 def _calculator_component(version: str, sha256: str, wheel_url: str) -> dict:

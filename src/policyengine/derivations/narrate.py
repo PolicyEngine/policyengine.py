@@ -10,9 +10,45 @@ policyengine.derivations`` doesn't require any LLM credentials to succeed.
 
 from __future__ import annotations
 
+import os
+import sys
+from threading import RLock
 from typing import Any
 
 from .trace import Derivation
+
+# Share one reentrant lock across reloads/module aliases so overlapping cold
+# imports serialize their import-time ``os.getcwd()`` cleanup.
+_LITELLM_IMPORT_LOCK = vars(sys).setdefault(
+    "_policyengine_derivations_litellm_import_lock", RLock()
+)
+
+
+def _import_litellm() -> Any:
+    """Import LiteLLM without keeping any ``os.getcwd()`` entry it appends."""
+    with _LITELLM_IMPORT_LOCK:
+        try:
+            cwd: str | None = os.getcwd()
+        except OSError:
+            cwd = None
+        existing_cwd_count = sys.path.count(cwd) if cwd is not None else 0
+        try:
+            import litellm  # noqa: PLC0415 — lazy import keeps the base module light
+        finally:
+            if cwd is not None:
+                # LiteLLM's proxy CLI module appends ``os.getcwd()`` to
+                # ``sys.path`` at import time, leaking checkout paths into
+                # isolated environments. Remove only extra occurrences so
+                # unrelated ``sys.path`` edits survive.
+                extra = sys.path.count(cwd) - existing_cwd_count
+                while extra > 0:
+                    for idx in range(len(sys.path) - 1, -1, -1):
+                        if sys.path[idx] == cwd:
+                            del sys.path[idx]
+                            break
+                    extra -= 1
+        return litellm
+
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 # Low effort plus a short narrative still needs room for thinking tokens.
@@ -134,7 +170,7 @@ def narrate(
     Returns the model's response text. Raises ``ValueError`` on refusal, an
     empty response, or incompatible Sonnet options.
     """
-    import litellm  # noqa: PLC0415 — lazy import keeps the base module light
+    litellm = _import_litellm()
 
     prompt = _build_prompt(
         derivation,
@@ -169,7 +205,7 @@ async def narrate_async(
     to LiteLLM by default and passes explicit overrides when supplied. LiteLLM
     and the selected model must support the supplied values.
     """
-    import litellm  # noqa: PLC0415 — lazy import keeps the base module light
+    litellm = _import_litellm()
 
     prompt = _build_prompt(
         derivation,

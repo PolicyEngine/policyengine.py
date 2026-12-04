@@ -8,26 +8,54 @@ from __future__ import annotations
 
 import argparse
 import copy
+import importlib.util
 import json
 import os
 import sys
 from pathlib import Path
+from threading import RLock
 
 ROOT = Path(__file__).resolve().parents[1]
-os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT))
+if __name__ == "__main__":
+    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
+    sys.path.insert(0, str(ROOT / "src"))
 
 from policyengine.provenance.ordered_scenario import (  # noqa: E402
     build_ordered_scenario,
 )
-from tests import ordered_receipt_modifiers as modifiers  # noqa: E402
 
 PATH = ROOT / "src/policyengine/data/schemas/ordered_scenario_plan.v1.vectors.json"
 REVISION = {"repository": "PolicyEngine/test", "git_sha": "a" * 40}
+# Every import alias temporarily uses the same modifier name in sys.modules.
+_MODIFIER_IMPORT_LOCK = vars(sys).setdefault(
+    "_policyengine_ordered_scenario_modifier_import_lock", RLock()
+)
 
 
 def build_vectors():
+    path = ROOT / "tests" / "ordered_receipt_modifiers.py"
+    spec = importlib.util.spec_from_file_location(
+        "tests.ordered_receipt_modifiers", path
+    )
+    assert spec is not None and spec.loader is not None
+    modifiers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modifiers)
+
+    # The receipt binder looks up modifier functions by their module name.
+    with _MODIFIER_IMPORT_LOCK:
+        missing = object()
+        previous = sys.modules.get(spec.name, missing)
+        sys.modules[spec.name] = modifiers
+        try:
+            return _build_vectors(modifiers)
+        finally:
+            if previous is missing:
+                del sys.modules[spec.name]
+            else:
+                sys.modules[spec.name] = previous
+
+
+def _build_vectors(modifiers):
     def leaves(*functions):
         return [(function, dict(REVISION)) for function in functions]
 

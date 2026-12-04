@@ -23,11 +23,74 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from threading import RLock
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-sys.path.insert(0, str(REPO_ROOT / "src"))
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+# Bare, package and file-path imports can create separate dispatcher modules.
+# Keep the lock with the interpreter state that every dispatcher shares.
+_COMMAND_IMPORT_LOCK = vars(sys).setdefault(
+    "_policyengine_bundle_command_import_lock", RLock()
+)
+
+# These are the bare sibling imports used by the commands and their helpers.
+_SIBLING_HELPERS = (
+    "certify_data_release",
+    "generate_bundle_artifacts",
+    "generate_trace_tros",
+    "prepare_package_bundle_update",
+    "release_lock",
+    "spm_bundle",
+)
+# Eager sibling imports retain the module under its bare name.
+_SIBLING_DEPENDENCIES = {
+    "certify_data_release": "generate_bundle_artifacts",
+    "generate_trace_tros": "release_lock",
+    "prepare_package_bundle_update": "generate_bundle_artifacts",
+    "spm_bundle": "generate_bundle_artifacts",
+}
+
+
+def _is_foreign_helper(name: str, module: object) -> bool:
+    source = getattr(module, "__file__", None)
+    # Explicitly injected modules may have no source file.
+    if not source:
+        return False
+    if Path(source).resolve() != SCRIPTS_DIR / f"{name}.py":
+        return True
+    # A local helper may still hold a foreign dependency even after that
+    # dependency has been replaced in sys.modules.
+    dependency = _SIBLING_DEPENDENCIES.get(name)
+    return dependency is not None and _is_foreign_helper(
+        dependency, getattr(module, dependency, None)
+    )
+
+
+@contextmanager
+def _checkout_imports():
+    """Use this checkout's helpers for a command and restore the caller's imports."""
+    with _COMMAND_IMPORT_LOCK:
+        original_path = sys.path[:]
+        cached = {
+            name: sys.modules[name] for name in _SIBLING_HELPERS if name in sys.modules
+        }
+        try:
+            scripts_dir = str(SCRIPTS_DIR)
+            if original_path[:1] != [scripts_dir]:
+                sys.path.insert(0, scripts_dir)
+            for name, module in cached.items():
+                if _is_foreign_helper(name, module):
+                    del sys.modules[name]
+            yield
+        finally:
+            sys.path[:] = original_path
+            for name in _SIBLING_HELPERS:
+                if name in cached:
+                    sys.modules[name] = cached[name]
+                else:
+                    sys.modules.pop(name, None)
 
 
 def _certify_data(args: argparse.Namespace) -> int:
@@ -205,7 +268,6 @@ def _development_manifest(args: argparse.Namespace) -> int:
 
 
 def _generate_tros(*, strict: bool = False) -> int:
-    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     from generate_trace_tros import regenerate_all
 
     written, regressions = regenerate_all(strict=strict)
@@ -225,7 +287,6 @@ def _generate_tros(*, strict: bool = False) -> int:
 
 
 def _check_tros(*, strict: bool = False) -> int:
-    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     from generate_trace_tros import generated_tros
 
     changed = False
@@ -498,10 +559,15 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "strict_tros", False) and not args.include_tros:
         parser.error("--strict-tros requires --include-tros")
     try:
-        return args.func(args)
+        with _checkout_imports():
+            return args.func(args)
     except ValueError as exc:
         parser.error(str(exc))
 
 
 if __name__ == "__main__":
+    # Use the checkout's policyengine when a subcommand needs it, and default
+    # to skipping country imports.
+    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
+    sys.path[:0] = [str(REPO_ROOT / "src"), str(SCRIPTS_DIR)]
     raise SystemExit(main())
