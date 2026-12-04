@@ -45,7 +45,8 @@ class YearData(BaseModel):
             target_entity (str): The target entity name.
             columns (list[str], optional): List of column names to map. If None, maps all columns.
             values (list, optional): List of values to use instead of column data.
-            how (str): Aggregation method ('sum' or 'first') when mapping to higher-level entities (default 'sum').
+            how (str): Aggregation method (default 'sum'). See the module-level
+                map_to_entity for the methods each direction accepts.
 
         Returns:
             MicroDataFrame: The mapped data at the target entity level.
@@ -94,6 +95,19 @@ class Dataset(BaseModel):
     data: Optional[BaseModel] = None
 
 
+def _split_object_share(value, pair_count: int, source_count: int):
+    """Return pair_count / source_count of one value in an object column.
+
+    Decimal, Fraction and integer values multiply by the pair count before
+    dividing, so they round at most once. A float divides by
+    source_count / pair_count, which is at least 1, so its share cannot
+    overflow.
+    """
+    if isinstance(value, (float, np.floating)):
+        return value / (source_count / pair_count)
+    return value * pair_count / source_count
+
+
 def map_to_entity(
     entity_data: dict[str, MicroDataFrame],
     source_entity: str,
@@ -120,8 +134,25 @@ def map_to_entity(
         values: List of values to use instead of column data. If provided, creates a single unnamed column
         how: Aggregation method (default 'sum')
             - For person → group: 'sum' (aggregate), 'first' (take first value)
-            - For group → person: 'project' (broadcast), 'divide' (split equally)
-            - For group → group: 'sum', 'first', 'project', 'divide'
+            - For group → person: 'project' (broadcast; the default 'sum' maps to
+              it), 'divide' (split equally)
+            - For group → group: 'sum', 'first', 'project', 'divide' (split
+              equally among the source's members, each share going to the
+              target group that member is in)
+
+            Group → group 'divide' gives a target holding every member of a
+            source that source's value unchanged. A target holding some of
+            the members gets value / (source members / members it holds) in
+            numeric and float object columns; that divisor is at least 1, so
+            no share overflows. Timedelta columns divide by the source member
+            count and then multiply by the members the target holds. Other
+            object columns, such as Decimal, take value * members it holds /
+            source members, which rounds once. Integer and boolean columns
+            come out as float. A share smaller than its dtype can hold, such
+            as half of 1 ns, rounds, and a target's total can still overflow
+            when several sources add up past the dtype's range. Members with
+            no target link keep their shares out of every target, and a
+            source or member with a null id belongs to no group.
 
     Returns:
         MicroDataFrame: The mapped data at the target entity level
@@ -348,25 +379,92 @@ def map_to_entity(
                     target_link_key, as_index=False
                 )[agg_cols].first()
             elif how == "divide":
-                # Count persons in each source group
-                source_group_counts = (
-                    person_df.groupby(source_link_key, as_index=False)
+                # Split each source value equally among the source's members,
+                # then give each target group the shares of the members it
+                # holds, as in group -> person divide followed by
+                # person -> group sum. Each (source, target) row of
+                # source_with_target holds pair_count of the source's
+                # source_count members. A member with no target link keeps
+                # its share out of every target, and a source with no members
+                # adds nothing. Rows with a null source or target id belong
+                # to no group, so they drop out here, and every remaining row
+                # has integer counts of at least 1.
+                has_ids = (
+                    source_with_target[source_link_key].notna()
+                    & source_with_target[target_link_key].notna()
+                )
+                linked = source_with_target[has_ids]
+                pair_keys = [source_link_key, target_link_key]
+                pair_counts = (
+                    person_df.groupby(pair_keys, observed=True)
                     .size()
-                    .rename(columns={"size": "__source_count"})
+                    .rename("__pair_count")
+                    .reset_index()
                 )
-                source_with_target = source_with_target.merge(
-                    source_group_counts, on=source_link_key, how="left"
+                source_counts = (
+                    person_df.groupby(source_link_key, observed=True)
+                    .size()
+                    .rename("__source_count")
+                    .reset_index()
+                )
+                # Look the counts up on a frame of keys alone, so no source
+                # column can collide with the count names.
+                counts = (
+                    linked[pair_keys]
+                    .merge(pair_counts, on=pair_keys, how="left")
+                    .merge(source_counts, on=source_link_key, how="left")
+                )
+                source_n = pd.Series(
+                    counts["__source_count"].to_numpy(), index=linked.index
+                )
+                pair_n = pd.Series(
+                    counts["__pair_count"].to_numpy(), index=linked.index
                 )
 
-                # Divide values by source group count (per-person share)
+                # A target holding every member of a source gets its value
+                # unchanged, with no arithmetic to round or overflow. Other
+                # rows get pair_count / source_count of the value.
+                split = pair_n != source_n
+                shares = linked[[target_link_key]].copy()
                 for col in agg_cols:
-                    source_with_target[col] = (
-                        source_with_target[col] / source_with_target["__source_count"]
-                    )
+                    values = linked[col]
+                    if pd.api.types.is_object_dtype(values.dtype):
+                        share = values.copy()
+                        part = pd.Series(
+                            [
+                                _split_object_share(value, pair, source)
+                                for value, pair, source in zip(
+                                    values[split].tolist(),
+                                    pair_n[split].tolist(),
+                                    source_n[split].tolist(),
+                                )
+                            ],
+                            index=values.index[split],
+                            dtype=object,
+                        )
+                    elif pd.api.types.is_timedelta64_dtype(values.dtype):
+                        # Timedeltas count whole nanoseconds. Dividing by the
+                        # integer source count rounds each share to the
+                        # nanosecond once, and multiplying by the smaller
+                        # pair count keeps it within range.
+                        share = values.copy()
+                        part = values[split] / source_n[split] * pair_n[split]
+                    else:
+                        # The divisor is at least 1, so no share overflows,
+                        # and it is exact when the pair count divides the
+                        # source count or is a power of 2. The output dtype is
+                        # that of values over the divisor (float for integer
+                        # and boolean columns), whether or not any row splits.
+                        divisor = source_n[split] / pair_n[split]
+                        share = values.astype(
+                            (values.iloc[:0] / divisor.iloc[:0]).dtype
+                        )
+                        part = values[split] / divisor
+                    share.loc[part.index] = part
+                    shares[col] = share
 
-                # Now aggregate (sum of per-person shares) to target level
-                aggregated = source_with_target.groupby(
-                    target_link_key, as_index=False
+                aggregated = shares.groupby(
+                    target_link_key, as_index=False, observed=True
                 )[agg_cols].sum()
             else:
                 raise ValueError(f"Unsupported aggregation method: {how}")
