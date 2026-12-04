@@ -1,3 +1,10 @@
+## [6.22.2] - 2026-12-04
+
+### Changed
+
+- The certification docs describe certifying a US or UK Microcosm build from its own folder with `scripts/bundle.py certify-build`, the compatibility check and the Tuesday and Friday compatibility workflow. The US certification runbook becomes `docs/engineering/runbooks/microcosm-certification.md` for both countries, and tagged addresses and policyengine-uk-data steps remain only as history.
+
+
 ## [6.22.1] - 2026-12-04
 
 ### Changed

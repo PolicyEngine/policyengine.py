@@ -17,18 +17,18 @@
         "schema:name": "PolicyEngine",
         "schema:url": "https://policyengine.org"
       },
-      "schema:description": "TRACE TRO for certified runtime bundle us-6.22.1 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
+      "schema:description": "TRACE TRO for certified runtime bundle us-6.22.2 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
       "schema:name": "policyengine us certified bundle TRO",
       "trov:createdWith": {
         "@type": "schema:SoftwareApplication",
         "schema:name": "policyengine",
-        "schema:softwareVersion": "6.22.1"
+        "schema:softwareVersion": "6.22.2"
       },
       "trov:hasArrangement": [
         {
           "@id": "arrangement/1",
           "@type": "trov:ArtifactArrangement",
-          "rdfs:comment": "Certified arrangement for bundle us-6.22.1.",
+          "rdfs:comment": "Certified arrangement for bundle us-6.22.2.",
           "trov:hasArtifactLocation": [
             {
               "@id": "arrangement/1/location/bundle_manifest",
@@ -74,7 +74,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for us",
             "trov:mimeType": "application/json",
-            "trov:sha256": "c6e0a34d4a482bc2d6597b37991142b3857165d02cf8ecbec65f9cb8126010c5"
+            "trov:sha256": "2ebe0bfd6835011cac6d7e7e2b6c985f8985fdb1195a9946d79a146b6091e8b6"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -101,7 +101,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "f1848b20d16e39da26a3a5bf30904c1d29032420a1e2468bfa555d1e36925014"
+          "trov:sha256": "5902fd59da63aae4e3be3f521a81e144a3c6857eddaea218ca2428b7785efa2d"
         }
       },
       "trov:hasPerformance": {
