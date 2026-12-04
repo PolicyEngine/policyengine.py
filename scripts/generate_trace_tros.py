@@ -32,6 +32,7 @@ from policyengine.provenance.compatibility_record import (
     matching_compatibility_record,
 )
 from policyengine.provenance.manifest import (
+    RETIRED_QUALIFIED_PAIR_BASIS,
     CountryReleaseManifest,
     DataReleaseManifest,
     DataReleaseManifestUnavailableError,
@@ -162,6 +163,16 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
     prefix = f"{country.country_id}: strict TRACE release"
     certification = country.certification
     core = bundle.get("packages", {}).get("policyengine-core", {})
+    # Loading the model refuses this basis, so the release must too.
+    if (
+        certification is not None
+        and certification.compatibility_basis == RETIRED_QUALIFIED_PAIR_BASIS
+    ):
+        raise ValueError(
+            f"{prefix}: the certificate's basis {RETIRED_QUALIFIED_PAIR_BASIS!r} "
+            "was removed with the UK qualification pipeline; certify the data "
+            "release again"
+        )
     if (
         certification is not None
         and certification.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
