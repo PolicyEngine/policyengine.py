@@ -32,6 +32,7 @@ from policyengine.provenance.compatibility_record import (
     matching_compatibility_record,
 )
 from policyengine.provenance.manifest import (
+    RETIRED_QUALIFIED_PAIR_BASIS,
     CountryReleaseManifest,
     DataReleaseManifest,
     DataReleaseManifestUnavailableError,
@@ -106,14 +107,9 @@ def _validate_reviewed_inputs(
         data,
         country.model_package.name,
         country.model_package.version,
-        # Revalidate the certificate's exact qualification context, including
-        # qualification-only models/cores. Never substitute a publisher range.
+        # Revalidate the certificate's exact model, core and record. Never
+        # substitute a publisher range.
         core_version=country.certification.certified_for_core_version,
-        qualified_pair_id=(
-            country.certification.qualification_pair_id
-            if country.certification.compatibility_basis == "qualified_exact_pair"
-            else None
-        ),
         compatibility_record=compatibility_record,
     )
     certified = country.certified_data_artifact
@@ -167,15 +163,15 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
     prefix = f"{country.country_id}: strict TRACE release"
     certification = country.certification
     core = bundle.get("packages", {}).get("policyengine-core", {})
-    exact_pair = (
+    # Loading the model refuses this basis, so the release must too.
+    if (
         certification is not None
-        and certification.compatibility_basis == "qualified_exact_pair"
-    )
-    if exact_pair and not (
-        certification.qualification_pair_id and certification.certified_for_core_version
+        and certification.compatibility_basis == RETIRED_QUALIFIED_PAIR_BASIS
     ):
         raise ValueError(
-            f"{prefix}: a qualified exact pair must name its pair and core"
+            f"{prefix}: the certificate's basis {RETIRED_QUALIFIED_PAIR_BASIS!r} "
+            "was removed with the UK qualification pipeline; certify the data "
+            "release again"
         )
     if (
         certification is not None
@@ -203,9 +199,7 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
         # Receipts certify the core the certificate names, not the pin, so a
         # core-only pin change would leave every receipt uncertified.
         remedy = (
-            "requalify the pair for the new core"
-            if exact_pair
-            else "re-certify the data release for the new core, or without "
+            "re-certify the data release for the new core, or without "
             "--core-version so that the certificate follows the core pin"
         )
         raise ValueError(

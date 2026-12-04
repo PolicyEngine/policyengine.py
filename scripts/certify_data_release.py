@@ -118,14 +118,6 @@ def main(argv=None) -> int:
         ),
     )
     parser.add_argument(
-        "--qualified-pair-id",
-        default=None,
-        help=(
-            "Admit the exact model, core and data release on automated "
-            "qualification of this pair (requires --core-version)."
-        ),
-    )
-    parser.add_argument(
         "--accept-regional-model-mismatch",
         metavar="REASON",
         help=(
@@ -194,7 +186,6 @@ def main(argv=None) -> int:
         regional_release_kind=args.regional_release_kind,
         drop_regional_release=args.drop_regional_release,
         core_version=args.core_version,
-        qualified_pair_id=args.qualified_pair_id,
         regional_model_mismatch_reason=args.accept_regional_model_mismatch,
         regional_input_surface_evidence=(
             json.loads(args.regional_input_surface_evidence.read_text())

@@ -334,8 +334,6 @@ class DataCertification(BaseModel):
     #: outside them. Absent in certificates from before October 2026, which
     #: follow the pin the same way.
     core_binding: Optional[Literal["certified", "bundle_pin"]] = None
-    qualification_pair_id: Optional[str] = None
-    qualification_ledger_url: Optional[str] = None
 
 
 #: Bases whose runtime model legitimately differs from the data's build-time
@@ -343,22 +341,22 @@ class DataCertification(BaseModel):
 CLAIM_BASED_COMPATIBILITY = frozenset(
     {
         "legacy_compatible_model_package",
-        "qualified_exact_pair",
         BASIS_COMPATIBILITY_CHECKED,
         "legacy_compatible_model_package_local_manifest",
-        "qualified_exact_pair_local_manifest",
         f"{BASIS_COMPATIBILITY_CHECKED}_local_manifest",
     }
 )
 #: Bases that hold for one model, one core and one data build only.
 EXACT_PAIR_COMPATIBILITY = frozenset(
     {
-        "qualified_exact_pair",
-        "qualified_exact_pair_local_manifest",
         BASIS_COMPATIBILITY_CHECKED,
         f"{BASIS_COMPATIBILITY_CHECKED}_local_manifest",
     }
 )
+#: The basis the retired UK qualification pipeline certified a pair on. No
+#: .py release pinned a certificate on it, and a bundle that carries one is
+#: refused rather than read as some other basis.
+RETIRED_QUALIFIED_PAIR_BASIS = "qualified_exact_pair"
 
 
 class CertifiedDataArtifact(BaseModel):
@@ -1146,8 +1144,8 @@ def _runtime_core_is_certified(
     """Whether the running core is the one an exact-pair certificate tested.
 
     Other bases make no claim about the core at run time. An exact pair (a
-    qualified pair, or a compatibility check's record) was tested with one
-    core, so it holds only for that core.
+    compatibility check's record) was tested with one core, so it holds only
+    for that core.
     """
 
     if certification.compatibility_basis not in EXACT_PAIR_COMPATIBILITY:
@@ -1222,6 +1220,18 @@ def certify_data_release_compatibility(
     runtime_core_version: Optional[str] = None,
 ) -> DataCertification:
     country_manifest = get_release_manifest(country_id)
+    bundled_certification = country_manifest.certification
+    if (
+        bundled_certification is not None
+        and bundled_certification.compatibility_basis == RETIRED_QUALIFIED_PAIR_BASIS
+    ):
+        raise ValueError(
+            f"The installed bundle certifies country '{country_id}''s data on "
+            f"the basis '{RETIRED_QUALIFIED_PAIR_BASIS}' of the retired UK "
+            "qualification pipeline, which this version of policyengine no "
+            "longer accepts. Certify the data release again with "
+            "`bundle.py certify-data`."
+        )
     _require_regional_compatibility_record(
         country_id, country_manifest, runtime_model_version, runtime_core_version
     )
@@ -1305,41 +1315,12 @@ def _certify_available_data_release(
     runtime_data_build_fingerprint: Optional[str],
     runtime_core_version: Optional[str],
 ) -> DataCertification:
-    # A remote build-model, fingerprint or publisher claim cannot broaden an
-    # exact-pair certificate beyond the model, core and recorded data build
-    # that qualification tested. Check them before any acceptance path returns.
     bundled_certification = country_manifest.certification
     # Named as certification names it: the cut tag when the release has one.
     remote_build_id = release_build_id(data_release_manifest.build)
-    if (
-        bundled_certification is not None
-        and bundled_certification.compatibility_basis == "qualified_exact_pair"
-    ):
-        if bundled_certification.certified_for_model_version != runtime_model_version:
-            raise ValueError(
-                "Data release manifest is not certified for the runtime model "
-                f"version {runtime_model_version} in country '{country_id}'; "
-                "the exact pair requires "
-                f"{bundled_certification.certified_for_model_version}."
-            )
-        if not _runtime_core_is_certified(bundled_certification, runtime_core_version):
-            raise ValueError(
-                "Data release manifest is not certified for the runtime core "
-                f"version {runtime_core_version} in country '{country_id}'; "
-                "the exact pair requires "
-                f"{bundled_certification.certified_for_core_version}."
-            )
-        if (
-            bundled_certification.data_build_id is not None
-            and bundled_certification.data_build_id != remote_build_id
-        ):
-            raise ValueError(
-                "Data release manifest is not certified for the remote data "
-                f"build {remote_build_id} in country '{country_id}'; the exact "
-                f"pair requires {bundled_certification.data_build_id}."
-            )
     # A compatibility check ran one build, model wheel and core; nothing else
-    # the remote manifest says can stand in for its record.
+    # the remote manifest says (a build model, fingerprint or publisher claim)
+    # can stand in for its record. Check before any other basis is accepted.
     if (
         bundled_certification is not None
         and bundled_certification.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
@@ -1442,20 +1423,6 @@ def _certify_available_data_release(
                     else None
                 ),
             )
-
-    # An automated qualification of exactly this model and data build: the
-    # bundled certificate names the pair, and the ledger evidence for it is
-    # enforced when the bundle is built (tests/test_certification_evidence.py).
-    bundled_certification = country_manifest.certification
-    if (
-        bundled_certification is not None
-        and bundled_certification.compatibility_basis == "qualified_exact_pair"
-        and bundled_certification.certified_for_model_version == runtime_model_version
-        and bundled_certification.qualification_pair_id is not None
-        and bundled_certification.data_build_id == remote_build_id
-        and _runtime_core_is_certified(bundled_certification, runtime_core_version)
-    ):
-        return bundled_certification
 
     raise ValueError(
         "Data release manifest is not certified for the runtime model version "

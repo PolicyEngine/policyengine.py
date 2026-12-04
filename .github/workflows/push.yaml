@@ -8,9 +8,9 @@
 #   Skips Lint + Test since the code is identical to Phase 1.
 #   After Publish, NotifyConsumers waits for the release to be visible on
 #   PyPI and sends a policyengine-release repository dispatch (version plus
-#   the certified UK bundle identity and qualification digests) to consumer
-#   repos so they open version-bump PRs, then a released-bundle replay
-#   request to policyengine-scorecard. New consumers are dispatched in
+#   the certified UK bundle identity) to consumer repos so they open
+#   version-bump PRs, then a released-bundle replay request to
+#   policyengine-scorecard. New consumers are dispatched in
 #   separate, non-blocking steps.
 
 name: Push to main
@@ -275,9 +275,9 @@ jobs:
           version: "0.13.4"
       - name: Install policyengine without country models
         run: uv pip install -e . --system
-      # The payload carries the certified UK bundle identity and, for an
-      # automatically qualified pair, the qualification receipt digest.
-      # client_payload.version stays first, as existing updaters read only it.
+      # The payload carries the version and the certified UK bundle identity.
+      # Its qualification member is always null and is kept only so the
+      # consumers that read it need no change.
       - name: Build the release dispatch payload
         env:
           VERSION: ${{ needs.Publish.outputs.version }}

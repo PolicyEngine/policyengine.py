@@ -18,6 +18,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from policyengine.provenance import manifest as manifests
+from policyengine.provenance.compatibility_record import CompatibilityRecord
 
 ENVIRONMENT_VARIABLE = "POLICYENGINE_UK_DATA_MANIFEST_FILE"
 MODEL = "2.130.1"
@@ -25,6 +26,7 @@ OTHER_MODEL = "2.130.2"
 CORE = "3.33.0"
 BUILD = "test-data-build"
 FINGERPRINT = "sha256:test-build"
+WHEEL_SHA256 = "c" * 64
 _DEFAULT = object()
 
 
@@ -60,18 +62,69 @@ def _manifest_bytes(payload):
     return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
 
 
-def _qualified_certification():
+def _bundled_certification():
+    """The certificate a bundle carries when its model is the build's model."""
     return {
-        "compatibility_basis": "qualified_exact_pair",
+        "compatibility_basis": "built_with_model_package",
         "certified_for_model_version": MODEL,
         "certified_for_core_version": CORE,
         "data_build_id": BUILD,
         "built_with_model_version": MODEL,
         "built_with_model_git_sha": "abc123",
         "data_build_fingerprint": FINGERPRINT,
-        "qualification_pair_id": "a" * 64,
         "certified_by": "test-bundle",
     }
+
+
+def _checked_certification():
+    """A certificate of one build, model and core on a compatibility check."""
+    return {
+        **_bundled_certification(),
+        "compatibility_basis": "compatibility_checked_exact_pair",
+        "core_binding": "certified",
+    }
+
+
+def _install_compatibility_record(monkeypatch, raw_bytes):
+    """Install the record of a check of the build whose manifest is ``raw_bytes``."""
+    record = CompatibilityRecord.model_validate(
+        {
+            "country": "uk",
+            "manifest_uri": "hf://policyengine/test-data/release_manifest.json",
+            "manifest_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            "build": BUILD,
+            "built_with_model_version": MODEL,
+            "built_with_core_version": CORE,
+            "model_package": {
+                "name": "policyengine-uk",
+                "version": MODEL,
+                "wheel_sha256": WHEEL_SHA256,
+                "wheel_url": "https://example.invalid/policyengine_uk.whl",
+            },
+            "core_version": CORE,
+            "policyengine_version": "6.10.1",
+            "sample": {"method": "sha256_rank_v1", "salt": "test", "size": 10},
+            "headline_variables": ["household_net_income"],
+            "artifacts": {
+                "test_dataset": {
+                    "path": "test_dataset.h5",
+                    "revision": "f" * 40,
+                    "sha256": "d" * 64,
+                    "year": 2024,
+                    "households": 10,
+                    "sample_households": 10,
+                    "sample_household_ids_sha256": "9" * 64,
+                    "totals": {"household_net_income": 1.0},
+                }
+            },
+            "never_modelled_columns": [],
+            "defaulted_inputs": [],
+            "checked_at": "2026-12-04T00:00:00Z",
+        }
+    )
+    monkeypatch.setattr(
+        manifests, "bundled_compatibility_records", lambda country: [record]
+    )
 
 
 def _install_bundle(tmp_path, monkeypatch, payload=None, certification=_DEFAULT):
@@ -89,7 +142,11 @@ def _install_bundle(tmp_path, monkeypatch, payload=None, certification=_DEFAULT)
         "schema_version": 1,
         "country_id": "uk",
         "policyengine_version": "6.10.1",
-        "model_package": {"name": "policyengine-uk", "version": MODEL},
+        "model_package": {
+            "name": "policyengine-uk",
+            "version": MODEL,
+            "sha256": WHEEL_SHA256,
+        },
         "data_package": {
             "name": "policyengine-uk-data",
             "version": "test-release",
@@ -110,7 +167,7 @@ def _install_bundle(tmp_path, monkeypatch, payload=None, certification=_DEFAULT)
             }
         },
         "certification": (
-            _qualified_certification() if certification is _DEFAULT else certification
+            _bundled_certification() if certification is _DEFAULT else certification
         ),
     }
     (bundle_dir / "manifest.json").write_text(
@@ -356,11 +413,25 @@ def test_a_valid_digest_cannot_widen_exact_pair_certification(
         payload["build"]["build_id"] = "another-build"
     else:
         payload["build"]["built_with_model_package"]["name"] = "another-model"
+    local_path, _, _ = _install_bundle(
+        tmp_path, monkeypatch, payload, certification=_checked_certification()
+    )
+    # The check's record names the build it ran: the unchanged manifest.
+    _install_compatibility_record(monkeypatch, _manifest_bytes(_payload()))
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, str(local_path))
+
+    with pytest.raises(ValueError, match="not certified"):
+        _certify(**runtime)
+
+
+def test_a_manifest_built_with_another_model_package_is_refused(tmp_path, monkeypatch):
+    payload = _payload()
+    payload["build"]["built_with_model_package"]["name"] = "another-model"
     local_path, _, _ = _install_bundle(tmp_path, monkeypatch, payload)
     monkeypatch.setenv(ENVIRONMENT_VARIABLE, str(local_path))
 
-    with pytest.raises(ValueError, match="not certified|different model package"):
-        _certify(**runtime)
+    with pytest.raises(ValueError, match="different model package"):
+        _certify()
 
 
 @pytest.mark.parametrize(
@@ -368,7 +439,7 @@ def test_a_valid_digest_cannot_widen_exact_pair_certification(
     [
         ("fingerprint", "matching_data_build_fingerprint_local_manifest"),
         ("publisher-claim", "legacy_compatible_model_package_local_manifest"),
-        ("qualified", "qualified_exact_pair_local_manifest"),
+        ("compatibility-check", "compatibility_checked_exact_pair_local_manifest"),
     ],
 )
 def test_local_transport_retains_existing_certification_bases(
@@ -383,7 +454,16 @@ def test_local_transport_retains_existing_certification_bases(
         payload["compatible_model_packages"] = [
             {"name": "policyengine-uk", "specifier": f"=={MODEL}"}
         ]
-    local_path, _, _ = _install_bundle(tmp_path, monkeypatch, payload)
+    local_path, _, raw_bytes = _install_bundle(
+        tmp_path,
+        monkeypatch,
+        payload,
+        certification=(
+            _checked_certification() if mode == "compatibility-check" else _DEFAULT
+        ),
+    )
+    if mode == "compatibility-check":
+        _install_compatibility_record(monkeypatch, raw_bytes)
     monkeypatch.setenv(ENVIRONMENT_VARIABLE, str(local_path))
 
     assert _certify(**runtime).compatibility_basis == expected_basis
@@ -691,10 +771,7 @@ def main_certification():
         "fetched-exact",
         "fetched-fingerprint",
         "fetched-claim",
-        "fetched-qualified",
         "fetched-model-mismatch",
-        "fetched-core-mismatch",
-        "fetched-build-mismatch",
         "offline-bundled",
         "offline-model-mismatch",
         "offline-fingerprint-mismatch",
@@ -703,14 +780,16 @@ def main_certification():
 def test_unset_setting_matches_main_certification_cases(
     tmp_path, monkeypatch, main_certification, case
 ):
-    """Golden differential of existing release/qualified-pair test scenarios.
+    """Golden differential of existing release test scenarios.
 
     Compare complete results or exact exception types/messages with an unchanged
     main 485dc2330 implementation, then check the characterized expected result.
     Synthetic resources isolate the comparison from future country release pins.
+    The cases that relied on a ``qualified_exact_pair`` certificate left when
+    that basis was retired; main still accepts it, and this package refuses it.
     """
     payload = _payload()
-    bundled = _qualified_certification()
+    bundled = _bundled_certification()
     runtime = {}
     expected_error = None
     expected = manifests.DataCertification(
@@ -721,7 +800,7 @@ def test_unset_setting_matches_main_certification_cases(
         built_with_model_git_sha="abc123",
         data_build_fingerprint=FINGERPRINT,
     )
-    if case in {"fetched-fingerprint", "fetched-claim", "fetched-qualified"}:
+    if case in {"fetched-fingerprint", "fetched-claim"}:
         payload["build"]["built_with_model_package"]["version"] = OTHER_MODEL
         expected.built_with_model_version = OTHER_MODEL
     if case == "fetched-fingerprint":
@@ -732,19 +811,11 @@ def test_unset_setting_matches_main_certification_cases(
             {"name": "policyengine-uk", "specifier": f">={MODEL},<3.0.0"}
         ]
         expected.compatibility_basis = "legacy_compatible_model_package"
-    elif case in {"fetched-qualified", "offline-bundled"}:
+    elif case == "offline-bundled":
         expected = manifests.DataCertification.model_validate(bundled)
     elif case == "fetched-model-mismatch":
         runtime["runtime_model_version"] = OTHER_MODEL
         expected_error = "Data release manifest is not certified for the runtime model"
-    elif case == "fetched-core-mismatch":
-        runtime["runtime_core_version"] = "99.0.0"
-        expected_error = "Data release manifest is not certified for the runtime core"
-    elif case == "fetched-build-mismatch":
-        payload["build"]["build_id"] = "another-build"
-        expected_error = (
-            "Data release manifest is not certified for the remote data build"
-        )
     elif case == "offline-model-mismatch":
         runtime["runtime_model_version"] = OTHER_MODEL
         expected = manifests.DataCertification(
