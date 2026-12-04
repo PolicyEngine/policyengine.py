@@ -1,7 +1,7 @@
 """Qualify a UK model/data candidate before it can be promoted.
 
-Run by ``.github/workflows/certify-uk-release.yaml``; every step also runs
-locally. Network access: PyPI, Hugging Face (``HUGGING_FACE_TOKEN``) and, for
+``.github/workflows/certify-uk-release.yaml`` ran it until that workflow was
+removed; every step still runs locally. Network access: PyPI, Hugging Face (``HUGGING_FACE_TOKEN``) and, for
 the replay and promotion steps, GitHub (``GH_TOKEN``).
 
 Each attempt lives in one ledger directory, ``<ledger>/uk/<pair_id>/attempts/
@@ -21,7 +21,7 @@ Each attempt lives in one ledger directory, ``<ledger>/uk/<pair_id>/attempts/
     python scripts/check_uk_candidate.py accept --ledger ledger/ --pair-id ... \\
         --receipt-sha256 ... --explanation "..." [--reviewer login]
 
-Steps that the workflow branches on also write ``key=value`` lines to
+Steps that the workflow branched on also write ``key=value`` lines to
 ``$GITHUB_OUTPUT`` when it is set.
 """
 

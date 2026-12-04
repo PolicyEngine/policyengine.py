@@ -6,16 +6,16 @@ to them:
 1. Each covered job's ``runs-on`` is the one runner expression, built from
    its variable and ubuntu-latest, so an unset variable keeps ubuntu-latest.
 2. Every other job keeps a literal GitHub-hosted label. Versioning, Publish,
-   NotifyConsumers, the docs deploy and the certification jobs that resolve,
-   prepare, catch up, accept and promote never move.
+   NotifyConsumers, the docs deploy and the compatibility workflow's plan job
+   never move.
 3. The expression picks the variable's runner exactly when the variable is
    set and CI_RUNNER_EVENTS is empty or lists the run's event, matched as a
    whole name: "pull_request" never matches "pull_request_target".
 4. Every job that CI_RUNNER_X64 can move has a GITHUB_TOKEN that can only
    read: the organisation's default token can write, and a moved job takes
-   its token to the other runner. The certification jobs keep their write
-   token and the GitHub App key, so they have their own variable, for
-   GitHub-hosted larger runners only.
+   its token to the other runner. The compatibility workflow's check job
+   keeps the GitHub App key and a token that can write issues, so it has its
+   own variable, for GitHub-hosted larger runners only.
 """
 
 from itertools import product
@@ -39,8 +39,7 @@ COVERED = {
     ("pr_docs_changes.yaml", "Test"): "CI_RUNNER_X64",
     ("push.yaml", "Lint"): "CI_RUNNER_X64",
     ("push.yaml", "Test"): "CI_RUNNER_X64",
-    ("certify-uk-release.yaml", "qualify"): "CERTIFY_RUNNER_X64",
-    ("certify-uk-release.yaml", "replay"): "CERTIFY_RUNNER_X64",
+    ("check-model-compatibility.yaml", "check"): "CERTIFY_RUNNER_X64",
 }
 
 NEVER_MOVED = {
@@ -48,11 +47,7 @@ NEVER_MOVED = {
     ("push.yaml", "Versioning"),
     ("push.yaml", "Publish"),
     ("push.yaml", "NotifyConsumers"),
-    ("certify-uk-release.yaml", "resolve"),
-    ("certify-uk-release.yaml", "prepare"),
-    ("certify-uk-release.yaml", "catch-up"),
-    ("certify-uk-release.yaml", "accept"),
-    ("certify-uk-release.yaml", "promote"),
+    ("check-model-compatibility.yaml", "plan"),
 }
 
 
@@ -82,6 +77,7 @@ def jobs():
 def test_covered_jobs_use_the_runner_expression():
     found = dict(jobs())
     for key, variable in COVERED.items():
+        assert key in found, key
         assert found[key] == runner_expression(variable), key
 
 
