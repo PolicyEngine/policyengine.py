@@ -180,3 +180,10 @@ def test_us_integer_county_enum_matches_policyengine_us():
     assert res_pair is not None
     assert res_pair.attributes["county_fips"] == "21025"
     assert norm_pair["block_geoid"].startswith("21025")
+
+    # Public resolve_geography matches resolve_household_geography identically
+    pub_ky = resolve_geography("us", {"county": 1001})
+    assert pub_ky.attributes["county_fips"] == "21025"
+    assert pub_ky.attributes["state_code"] == "KY"
+    pub_pair = resolve_geography("us", {"state_code": "KY", "county": 1001})
+    assert pub_pair.attributes["county_fips"] == "21025"

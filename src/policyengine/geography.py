@@ -25,7 +25,7 @@ def resolve_geography(
     country: str, constraints: Mapping[str, Any]
 ) -> ResolvedGeography:
     """Resolve coarse or exact geographic constraints for ``country`` ('us'/'uk')."""
-    return resolve(country, constraints)
+    return _get_country_resolver(country).resolve(constraints)
 
 
 def geography_provenance_dict(
