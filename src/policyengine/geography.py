@@ -96,37 +96,28 @@ def _get_country_resolver(country: str):
         except ImportError:
             pass
         try:
-            from microcosm.geo.countries.us import USGeographyResolver
+            import numbers
+
+            from microcosm.geo.countries.us import (
+                USGeographyResolver,
+                _normalize_county_fips,
+            )
             from policyengine_us.variables.household.demographic.geographic.county.county import (
                 County,
             )
 
-            _base_us_resolver = USGeographyResolver()
-
             def _legacy_pe_county(var_name: str, raw: Any) -> str | None:
                 if raw is None:
                     return None
-                if isinstance(raw, int) and not isinstance(raw, bool):
-                    if raw == 0:
+                if isinstance(raw, numbers.Integral) and not isinstance(raw, bool):
+                    idx = int(raw)
+                    if idx == 0:
                         return None
-                    if 0 < raw < len(County._member_names_):
-                        member_name = County._member_names_[raw]
-                        if member_name == "UNKNOWN":
-                            return None
-                        return _base_us_resolver.resolve(
-                            {"county": member_name}
-                        ).attributes["county_fips"]
-                    raise GeographyConflictError(f"Unknown {var_name}={raw!r}.")
-                if hasattr(raw, "name"):
-                    raw = raw.name
-                text = (
-                    raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
-                ).strip()
-                if not text or text.upper() == "UNKNOWN":
-                    return None
-                return _base_us_resolver.resolve({var_name: text}).attributes[
-                    "county_fips"
-                ]
+                    if 0 < idx < len(County._member_names_):
+                        raw = County._member_names_[idx]
+                    else:
+                        raise GeographyConflictError(f"Unknown {var_name}={raw!r}.")
+                return _normalize_county_fips(var_name, raw, county_resolver=None)
 
             return USGeographyResolver(county_resolver=_legacy_pe_county)
         except ImportError:
