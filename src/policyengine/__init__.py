@@ -36,6 +36,18 @@ from typing import TYPE_CHECKING
 
 from policyengine import outputs as outputs
 from policyengine.core import Simulation as Simulation
+from policyengine.geography import (
+    GeographyConflictError as GeographyConflictError,
+)
+from policyengine.geography import (
+    ResolvedGeography as ResolvedGeography,
+)
+from policyengine.geography import (
+    resolve_geography as resolve_geography,
+)
+from policyengine.geography import (
+    resolve_household_geography as resolve_household_geography,
+)
 
 if TYPE_CHECKING:
     from policyengine.tax_benefit_models import uk as uk
@@ -48,7 +60,16 @@ try:
 except metadata.PackageNotFoundError:
     __version__ = "0+unknown"
 
-__all__ = ["Simulation", "outputs", "uk", "us"]
+__all__ = [
+    "GeographyConflictError",
+    "ResolvedGeography",
+    "Simulation",
+    "outputs",
+    "resolve_geography",
+    "resolve_household_geography",
+    "uk",
+    "us",
+]
 
 
 def __getattr__(name: str):

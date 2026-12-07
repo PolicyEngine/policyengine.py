@@ -435,6 +435,29 @@ def calculate_household(
             }
         )
     axes_active = normalized_axes is not None
+    axis_vars = (
+        frozenset(
+            axis["name"]
+            for group in normalized_axes
+            for axis in group
+            if isinstance(axis, Mapping) and "name" in axis
+        )
+        if normalized_axes
+        else frozenset()
+    )
+    from policyengine.geography import resolve_household_geography
+
+    resolved_geographies = []
+    for hh_group in groups["household"]:
+        members = hh_group["members"]
+        normalized_hh, resolved_geo = resolve_household_geography(
+            "us", _group_inputs(hh_group), axis_variables=axis_vars
+        )
+        hh_group.clear()
+        hh_group["members"] = members
+        hh_group.update(normalized_hh)
+        resolved_geographies.append(dict(resolved_geo.attributes))
+
     spm_config = resolve_spm_selection(spm)
 
     simulation = Simulation(
@@ -486,5 +509,8 @@ def calculate_household(
     result["provenance"] = {
         "spm_config": dict(simulation.spm_config),
         "spm": calculation_provenance(simulation),
+        "geography": (
+            resolved_geographies if listed["household"] else resolved_geographies[0]
+        ),
     }
     return result
