@@ -167,11 +167,20 @@ def resolve_household_geography(
         and household["county_fips"] is not None
         and not isinstance(household["county_fips"], (str, bytes))
     )
+    preserve_uk_split_brma = False
+    if country == "uk" and "brma" in geo_keys:
+        primary_brma = str(lookup("uk", [resolved.anchor]).brma[0])
+        chosen_brma = resolved.attributes.get("brma")
+        if chosen_brma and chosen_brma != primary_brma:
+            preserve_uk_split_brma = True
+            out["brma"] = str(chosen_brma)
     out[resolved.anchor_name] = resolved.anchor
     for key in geo_keys:
         if key == resolved.anchor_name:
             continue
         if key == "county_fips" and preserve_non_text_county_fips:
+            continue
+        if key == "brma" and preserve_uk_split_brma:
             continue
         if key in resolver.derived_variables:
             out.pop(key, None)

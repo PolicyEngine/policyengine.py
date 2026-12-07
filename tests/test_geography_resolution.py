@@ -149,6 +149,25 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
         "us", {"county_fips": "36061"}, model_supports_anchor=True
     )
     assert "county_fips" not in norm_str_county
+
+    # UK split-BRMA secondary BRMA override is preserved in normalized household inputs
+    norm_split_brma, res_split_brma = resolve_household_geography(
+        "uk",
+        {"oa_code": "N20000795", "brma": "BELFAST"},
+        model_supports_anchor=True,
+    )
+    assert res_split_brma is not None
+    assert res_split_brma.attributes["brma"] == "BELFAST"
+    assert norm_split_brma["oa_code"] == "N20000795"
+    assert norm_split_brma["brma"] == "BELFAST"
+
+    # Non-split UK primary BRMA is still stripped cleanly
+    norm_primary_brma, _ = resolve_household_geography(
+        "uk",
+        {"oa_code": "N20000795", "brma": "LOUGH_NEAGH_UPPER"},
+        model_supports_anchor=True,
+    )
+    assert "brma" not in norm_primary_brma
     assert norm_str_county["block_geoid"].startswith("36061")
 
 
