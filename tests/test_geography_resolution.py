@@ -257,3 +257,32 @@ def test_uk_integer_enum_indices_match_policyengine_uk():
 
     pub_scot = resolve_geography("uk", {"region": 11})
     assert pub_scot.attributes["region"] == "SCOTLAND"
+
+
+def test_enum_decoding_consistent_without_optional_country_models(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _block_country_models(name, *args, **kwargs):
+        if name.startswith(("policyengine_us", "policyengine_uk")):
+            raise ImportError(f"blocked {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_country_models)
+
+    res_tx = resolve_geography("us", {"state_code": 42})
+    assert res_tx.attributes["state_code"] == "TX"
+    assert res_tx.attributes["state_fips"] == 48
+
+    res_pa = resolve_geography("us", {"state_fips": 42})
+    assert res_pa.attributes["state_code"] == "PA"
+    assert res_pa.attributes["state_fips"] == 42
+
+    res_scot = resolve_geography("uk", {"region": 11})
+    assert res_scot.attributes["region"] == "SCOTLAND"
+
+    with pytest.raises(GeographyConflictError):
+        resolve_geography("us", {"county": 1001})
+    with pytest.raises(GeographyConflictError):
+        resolve_geography("uk", {"brma": 152})
