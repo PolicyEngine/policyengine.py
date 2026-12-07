@@ -190,11 +190,12 @@ def calculate_household(
         if normalized_axes
         else frozenset()
     )
+    uk_supports_anchor = bool(getattr(uk_system, "_uk_geography_spine", False))
     household_dict, resolved_geo = resolve_household_geography(
         "uk",
         household_dict,
         axis_variables=axis_vars,
-        model_supports_anchor=bool(getattr(uk_system, "_uk_geography_spine", False)),
+        model_supports_anchor=uk_supports_anchor,
     )
 
     validate_household_input(
@@ -270,6 +271,8 @@ def calculate_household(
             )
     result["provenance"] = {
         capital_gains_responses.RECORD_KEY: response_record,
-        "geography": geography_provenance_dict(resolved_geo),
+        "geography": geography_provenance_dict(
+            resolved_geo, applied_to_engine=uk_supports_anchor
+        ),
     }
     return result

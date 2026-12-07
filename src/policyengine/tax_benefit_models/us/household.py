@@ -451,7 +451,11 @@ def calculate_household(
         hh_group.clear()
         hh_group["members"] = members
         hh_group.update(normalized_hh)
-        resolved_geographies.append(geography_provenance_dict(resolved_geo))
+        resolved_geographies.append(
+            geography_provenance_dict(
+                resolved_geo, applied_to_engine=us_supports_anchor
+            )
+        )
     records["household"] = [_group_inputs(group) for group in groups["household"]]
 
     validate_policyengine_inputs({"person": people, **records})

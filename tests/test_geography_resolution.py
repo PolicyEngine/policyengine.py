@@ -98,6 +98,10 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
     assert res_us.attributes["county_fips"] == "06037"
     assert norm_us == {"state_code": "CA", "county_fips": "06037", "rent": 24_000}
     assert "block_geoid" not in norm_us
+    prov_val_us = geography_provenance_dict(res_us, applied_to_engine=False)
+    assert prov_val_us is not None
+    assert prov_val_us["applied_to_engine"] is False
+    assert prov_val_us["mode"] == "validation_only"
 
     norm_uk, res_uk = resolve_household_geography(
         "uk",
@@ -108,6 +112,14 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
     assert res_uk.attributes["region"] == "SCOTLAND"
     assert norm_uk == {"region": "SCOTLAND", "rent": 12_000}
     assert "oa_code" not in norm_uk
+    prov_val_uk = geography_provenance_dict(res_uk, applied_to_engine=False)
+    assert prov_val_uk is not None
+    assert prov_val_uk["applied_to_engine"] is False
+    assert prov_val_uk["mode"] == "validation_only"
+    prov_anchor_uk = geography_provenance_dict(res_uk, applied_to_engine=True)
+    assert prov_anchor_uk is not None
+    assert prov_anchor_uk["applied_to_engine"] is True
+    assert prov_anchor_uk["mode"] == "anchor"
 
 
 @pytest.mark.parametrize(

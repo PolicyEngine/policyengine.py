@@ -30,12 +30,28 @@ def resolve_geography(
 
 def geography_provenance_dict(
     resolved: ResolvedGeography | None,
+    *,
+    applied_to_engine: bool = True,
 ) -> dict[str, Any] | None:
-    """Format a :class:`ResolvedGeography` for ``HouseholdResult.provenance``."""
+    """Format a :class:`ResolvedGeography` for ``HouseholdResult.provenance``.
+
+    ``applied_to_engine`` records whether the downstream rules engine consumed
+    the canonical anchor (``mode="anchor"`` / ``"passthrough"``) or ran on
+    pre-spine legacy inputs with ``microcosm-geo`` acting only as validator
+    (``mode="validation_only"``).
+    """
     if resolved is None:
         return None
+    if not applied_to_engine:
+        mode = "validation_only"
+    elif resolved.is_passthrough:
+        mode = "passthrough"
+    else:
+        mode = "anchor"
     return {
         **resolved.attributes,
+        "applied_to_engine": applied_to_engine,
+        "mode": mode,
         "supplied_fields": list(resolved.supplied_fields),
         "inferred_fields": list(resolved.inferred_fields),
         "spine_sha256": resolved.spine_sha256,
