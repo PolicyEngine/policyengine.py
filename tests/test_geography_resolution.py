@@ -139,6 +139,18 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
     assert convert_household_output_value("060371011101000") == "060371011101000"
     assert convert_household_output_value(42) == 42.0
 
+    # Non-text integer county_fips is preserved so native US SPM rejects it as non-text
+    norm_int_county, _ = resolve_household_geography(
+        "us", {"county_fips": 36061}, model_supports_anchor=True
+    )
+    assert norm_int_county["county_fips"] == 36061
+    assert isinstance(norm_int_county["county_fips"], int)
+    norm_str_county, _ = resolve_household_geography(
+        "us", {"county_fips": "36061"}, model_supports_anchor=True
+    )
+    assert "county_fips" not in norm_str_county
+    assert norm_str_county["block_geoid"].startswith("36061")
+
 
 @pytest.mark.parametrize(
     ("country", "bad"),

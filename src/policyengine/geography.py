@@ -123,9 +123,17 @@ def resolve_household_geography(
         # Preserve passthrough territory fields or pre-spine model inputs.
         return out, resolved
 
+    preserve_non_text_county_fips = (
+        country == "us"
+        and "county_fips" in household
+        and household["county_fips"] is not None
+        and not isinstance(household["county_fips"], (str, bytes))
+    )
     out[resolved.anchor_name] = resolved.anchor
     for key in geo_keys:
         if key == resolved.anchor_name:
+            continue
+        if key == "county_fips" and preserve_non_text_county_fips:
             continue
         if key in resolver.derived_variables:
             out.pop(key, None)
