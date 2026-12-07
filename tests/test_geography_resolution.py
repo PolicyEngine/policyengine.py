@@ -34,6 +34,14 @@ def test_resolve_geography_us_and_uk():
     assert norm_ks["zip_code"] == "66036"
     assert "state_code" not in norm_ks
 
+    # Uppercase country codes preserve non-ZCTA ZIP identically to lowercase
+    norm_ks_upper, _ = resolve_household_geography(
+        "US",
+        {"state_code": "KS", "zip_code": "66036", "bedrooms": 2},
+        model_supports_anchor=True,
+    )
+    assert norm_ks_upper == norm_ks
+
     # Named US county & CT 2022 planning region resolve directly at wrapper boundary
     ala = resolve_geography("us", {"county": "ALAMEDA_COUNTY_CA"})
     assert ala.attributes["county_fips"] == "06001"

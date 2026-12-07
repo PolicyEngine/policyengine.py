@@ -164,14 +164,15 @@ def resolve_household_geography(
         # Preserve passthrough territory fields or pre-spine model inputs.
         return out, resolved
 
+    country_norm = country.lower()
     preserve_non_text_county_fips = (
-        country == "us"
+        country_norm == "us"
         and "county_fips" in household
         and household["county_fips"] is not None
         and not isinstance(household["county_fips"], (str, bytes))
     )
     preserve_us_non_zcta_zip = (
-        country == "us"
+        country_norm == "us"
         and "zip_code" in geo_keys
         and bool(resolved.attributes.get("zip_code"))
         and resolved.attributes.get("zip_code") != resolved.attributes.get("zcta")
@@ -179,7 +180,7 @@ def resolve_household_geography(
     if preserve_us_non_zcta_zip:
         out["zip_code"] = str(resolved.attributes["zip_code"])
     preserve_uk_split_brma = False
-    if country == "uk" and "brma" in geo_keys:
+    if country_norm == "uk" and "brma" in geo_keys:
         primary_brma = str(lookup("uk", [resolved.anchor]).brma[0])
         chosen_brma = resolved.attributes.get("brma")
         if chosen_brma and chosen_brma != primary_brma:
