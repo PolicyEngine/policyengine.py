@@ -172,6 +172,27 @@ def calculate_household(
 
     from policyengine_uk import Simulation
 
+    from policyengine.geography import (
+        geography_provenance_dict,
+        resolve_household_geography,
+    )
+
+    normalized_axes = normalize_axes(axes=axes, year=year, model_version=uk_latest)
+    axes_active = normalized_axes is not None
+    axis_vars = (
+        frozenset(
+            axis["name"]
+            for group in normalized_axes
+            for axis in group
+            if isinstance(axis, Mapping) and "name" in axis
+        )
+        if normalized_axes
+        else frozenset()
+    )
+    household_dict, resolved_geo = resolve_household_geography(
+        "uk", household_dict, axis_variables=axis_vars
+    )
+
     validate_household_input(
         model_version=uk_latest,
         entities={
@@ -190,23 +211,6 @@ def calculate_household(
         reform or {}, year=year, model_version=uk_latest
     )
     reform_dict = reform_dict_from_parameter_values(reform_values)
-    normalized_axes = normalize_axes(axes=axes, year=year, model_version=uk_latest)
-    axes_active = normalized_axes is not None
-    axis_vars = (
-        frozenset(
-            axis["name"]
-            for group in normalized_axes
-            for axis in group
-            if isinstance(axis, Mapping) and "name" in axis
-        )
-        if normalized_axes
-        else frozenset()
-    )
-    from policyengine.geography import resolve_household_geography
-
-    household_dict, resolved_geo = resolve_household_geography(
-        "uk", household_dict, axis_variables=axis_vars
-    )
 
     simulation = Simulation(
         situation=_build_situation(
@@ -262,6 +266,6 @@ def calculate_household(
             )
     result["provenance"] = {
         capital_gains_responses.RECORD_KEY: response_record,
-        "geography": dict(resolved_geo.attributes),
+        "geography": geography_provenance_dict(resolved_geo),
     }
     return result

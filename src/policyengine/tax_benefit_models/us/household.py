@@ -411,20 +411,11 @@ def calculate_household(
     from policyengine_us import Simulation
     from spm_calculator.policyengine_adapter import validate_policyengine_inputs
 
-    validate_policyengine_inputs({"person": people, **records})
-
-    validate_household_input(
-        model_version=us_latest,
-        entities={"person": people, **records},
-        listed_entities=listed_entities,
+    from policyengine.geography import (
+        geography_provenance_dict,
+        resolve_household_geography,
     )
 
-    extra_by_entity = dispatch_extra_variables(
-        model_version=us_latest,
-        names=extra_variables or [],
-    )
-    output_columns = _default_output_columns(extra_by_entity)
-    reform_dict = compile_reform(reform, year=year, model_version=us_latest)
     normalized_axes = normalize_axes(axes=axes, year=year, model_version=us_latest)
     if normalized_axes is not None:
         validate_policyengine_inputs(
@@ -445,9 +436,8 @@ def calculate_household(
         if normalized_axes
         else frozenset()
     )
-    from policyengine.geography import resolve_household_geography
 
-    resolved_geographies = []
+    resolved_geographies: list[dict[str, Any] | None] = []
     for hh_group in groups["household"]:
         members = hh_group["members"]
         normalized_hh, resolved_geo = resolve_household_geography(
@@ -456,7 +446,23 @@ def calculate_household(
         hh_group.clear()
         hh_group["members"] = members
         hh_group.update(normalized_hh)
-        resolved_geographies.append(dict(resolved_geo.attributes))
+        resolved_geographies.append(geography_provenance_dict(resolved_geo))
+    records["household"] = [_group_inputs(group) for group in groups["household"]]
+
+    validate_policyengine_inputs({"person": people, **records})
+
+    validate_household_input(
+        model_version=us_latest,
+        entities={"person": people, **records},
+        listed_entities=listed_entities,
+    )
+
+    extra_by_entity = dispatch_extra_variables(
+        model_version=us_latest,
+        names=extra_variables or [],
+    )
+    output_columns = _default_output_columns(extra_by_entity)
+    reform_dict = compile_reform(reform, year=year, model_version=us_latest)
 
     spm_config = resolve_spm_selection(spm)
 

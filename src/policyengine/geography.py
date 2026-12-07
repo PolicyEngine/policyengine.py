@@ -2,7 +2,7 @@
 
 Delegates to ``microcosm-geo`` (pure NumPy, zero dependency on
 ``policyengine-core`` or Axiom) so coarse user inputs (e.g. ``zip_code``,
-``state_code``, ``postcode``, ``in_nyc``, ``local_authority``) are validated
+``state_code``, ``county``, ``in_nyc``, ``local_authority``) are validated
 and resolved once at the orchestration boundary before calling any rules
 engine (``policyengine-us``, ``policyengine-uk``, or Axiom).
 """
@@ -28,21 +28,44 @@ def resolve_geography(
     return resolve(country, constraints)
 
 
+def geography_provenance_dict(
+    resolved: ResolvedGeography | None,
+) -> dict[str, Any] | None:
+    """Format a :class:`ResolvedGeography` for ``HouseholdResult.provenance``."""
+    if resolved is None:
+        return None
+    return {
+        **resolved.attributes,
+        "supplied_fields": list(resolved.supplied_fields),
+        "inferred_fields": list(resolved.inferred_fields),
+        "spine_sha256": resolved.spine_sha256,
+        "vintages": dict(resolved.vintages),
+        "aliases_applied": dict(resolved.aliases_applied),
+    }
+
+
 def resolve_household_geography(
     country: str,
     household: Mapping[str, Any],
     *,
     axis_variables: frozenset[str] = frozenset(),
-) -> tuple[dict[str, Any], ResolvedGeography]:
+) -> tuple[dict[str, Any], ResolvedGeography | None]:
     """Resolve geographic keys in a single household input dict via ``microcosm-geo``.
 
     Returns ``(normalized_household, resolved)`` where ``normalized_household``
     replaces redundant coarse geographic aliases with the canonical anchor
     (``block_geoid`` for US, ``oa_code`` for UK) while keeping all non-geography
-    household fields intact. Raises :class:`GeographyConflictError` on empty
-    intersections or unknown geographic codes.
+    household fields intact. When ``axis_variables`` varies a geographic
+    variable, skips fixed anchor injection and returns ``(dict(household), None)``
+    so each axis point retains its own geography.
+
+    Raises :class:`GeographyConflictError` on empty intersections or unknown
+    geographic codes.
     """
     resolver = get_resolver(country)
+    if axis_variables & resolver.constraint_variables:
+        return dict(household), None
+
     geo_keys = [
         k
         for k in household
@@ -68,6 +91,7 @@ def resolve_household_geography(
 __all__ = [
     "GeographyConflictError",
     "ResolvedGeography",
+    "geography_provenance_dict",
     "lookup",
     "resolve_geography",
     "resolve_household_geography",

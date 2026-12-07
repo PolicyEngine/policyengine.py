@@ -6,6 +6,7 @@ import pytest
 
 from policyengine.geography import (
     GeographyConflictError,
+    geography_provenance_dict,
     resolve_geography,
     resolve_household_geography,
 )
@@ -18,13 +19,28 @@ def test_resolve_geography_us_and_uk():
     assert us.attributes["county_fips"] == "48113"
     assert us.attributes["zcta"] == "75201"
     assert len(us.attributes["school_district"]) == 7
+    assert "zcta" in us.supplied_fields
+    assert "county_fips" in us.inferred_fields
+    assert len(us.spine_sha256) == 64
 
-    uk = resolve_geography("uk", {"postcode": "SW1A 1AA"})
+    # Named US county & CT 2022 planning region resolve directly at wrapper boundary
+    ala = resolve_geography("us", {"county": "ALAMEDA_COUNTY_CA"})
+    assert ala.attributes["county_fips"] == "06001"
+    ct = resolve_geography("us", {"county_fips": "09110"})
+    assert ct.attributes["county_fips"] == "09003"
+    assert ct.aliases_applied == {"county_fips": "09110->09003"}
+
+    uk = resolve_geography("uk", {"local_authority": "WESTMINSTER"})
     assert uk.anchor_name == "oa_code"
     assert uk.attributes["country"] == "ENGLAND"
     assert uk.attributes["region"] == "LONDON"
     assert uk.attributes["local_authority"] == "WESTMINSTER"
     assert uk.attributes["brma"] == "CENTRAL_LONDON"
+
+    # Abolished pre-2023 UK local authorities map to 2023 unitary successors
+    carlisle = resolve_geography("uk", {"local_authority": "CARLISLE"})
+    assert carlisle.attributes["local_authority"] == "CUMBERLAND"
+    assert carlisle.aliases_applied == {"local_authority": "CARLISLE->CUMBERLAND"}
 
 
 def test_resolve_household_geography_normalizes_and_preserves_other_fields():
@@ -32,18 +48,44 @@ def test_resolve_household_geography_normalizes_and_preserves_other_fields():
         "us",
         {"state_code": "NY", "in_nyc": True, "rent": 24_000},
     )
+    assert res_us is not None
     assert norm_us["block_geoid"] == res_us.anchor
     assert norm_us["rent"] == 24_000
     assert "state_code" not in norm_us
     assert "in_nyc" not in norm_us
+    prov = geography_provenance_dict(res_us)
+    assert prov is not None
+    assert prov["state_code"] == "NY"
+    assert len(prov["spine_sha256"]) == 64
 
     norm_uk, res_uk = resolve_household_geography(
         "uk",
-        {"postcode": "SW1A 1AA", "rent": 18_000},
+        {"local_authority": "WESTMINSTER", "rent": 18_000},
     )
+    assert res_uk is not None
     assert norm_uk["oa_code"] == res_uk.anchor
     assert norm_uk["rent"] == 18_000
-    assert "postcode" not in norm_uk
+    assert "local_authority" not in norm_uk
+
+
+def test_geography_axis_skips_fixed_anchor_injection():
+    norm_uk, res_uk = resolve_household_geography(
+        "uk",
+        {"rent": 12_000},
+        axis_variables=frozenset({"region"}),
+    )
+    assert res_uk is None
+    assert "oa_code" not in norm_uk
+    assert norm_uk == {"rent": 12_000}
+    assert geography_provenance_dict(res_uk) is None
+
+    norm_us, res_us = resolve_household_geography(
+        "us",
+        {"rent": 12_000},
+        axis_variables=frozenset({"state_code"}),
+    )
+    assert res_us is None
+    assert "block_geoid" not in norm_us
 
 
 @pytest.mark.parametrize(
