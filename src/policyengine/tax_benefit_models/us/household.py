@@ -104,10 +104,9 @@ def _default_output_columns(
 
 
 def _safe_convert(value: Any) -> Any:
-    try:
-        return float(value)
-    except (ValueError, TypeError):
-        return str(value) if value is not None else None
+    from policyengine.geography import convert_household_output_value
+
+    return convert_household_output_value(value)
 
 
 def _person_index(value: Any, *, location: str, people_count: int) -> int:

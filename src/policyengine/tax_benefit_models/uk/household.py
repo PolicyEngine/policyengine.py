@@ -56,10 +56,9 @@ def _default_output_columns(
 
 
 def _safe_convert(value: Any) -> Any:
-    try:
-        return float(value)
-    except (ValueError, TypeError):
-        return str(value) if value is not None else None
+    from policyengine.geography import convert_household_output_value
+
+    return convert_household_output_value(value)
 
 
 def _build_situation(
@@ -272,7 +271,7 @@ def calculate_household(
     result["provenance"] = {
         capital_gains_responses.RECORD_KEY: response_record,
         "geography": geography_provenance_dict(
-            resolved_geo, applied_to_engine=uk_supports_anchor
+            resolved_geo, applied_to_engine=uk_supports_anchor, year=year
         ),
     }
     return result

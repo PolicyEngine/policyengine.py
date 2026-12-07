@@ -32,13 +32,17 @@ def geography_provenance_dict(
     resolved: ResolvedGeography | None,
     *,
     applied_to_engine: bool = True,
+    year: int | None = None,
 ) -> dict[str, Any] | None:
     """Format a :class:`ResolvedGeography` for ``HouseholdResult.provenance``.
 
     ``applied_to_engine`` records whether the downstream rules engine consumed
     the canonical anchor (``mode="anchor"`` / ``"passthrough"``) or ran on
     pre-spine legacy inputs with ``microcosm-geo`` acting only as validator
-    (``mode="validation_only"``).
+    (``mode="validation_only"``). When ``year`` is supplied for UK geography,
+    pre-reorganization authorities (e.g. Corby before 2021, Carlisle before
+    2023) are reflected in ``local_authority`` and ``local_authority_code`` so
+    historical receipts agree with the engine.
     """
     if resolved is None:
         return None
@@ -48,8 +52,28 @@ def geography_provenance_dict(
         mode = "passthrough"
     else:
         mode = "anchor"
+    attrs = dict(resolved.attributes)
+    if resolved.country == "uk" and year is not None and resolved.anchor:
+        from microcosm.geo.countries.uk import (
+            UK_LEGACY_LOCAL_AUTHORITY_ABOLITION_YEAR,
+        )
+
+        uk_attrs = lookup("uk", [resolved.anchor])
+        if uk_attrs.matched.any() and uk_attrs.legacy_local_authority is not None:
+            leg_nm = str(uk_attrs.legacy_local_authority[0])
+            leg_cd = (
+                str(uk_attrs.legacy_local_authority_code[0])
+                if uk_attrs.legacy_local_authority_code is not None
+                else ""
+            )
+            if leg_nm and year < UK_LEGACY_LOCAL_AUTHORITY_ABOLITION_YEAR.get(
+                leg_nm, 2023
+            ):
+                attrs["local_authority"] = leg_nm
+                if leg_cd:
+                    attrs["local_authority_code"] = leg_cd
     return {
-        **resolved.attributes,
+        **attrs,
         "applied_to_engine": applied_to_engine,
         "mode": mode,
         "supplied_fields": list(resolved.supplied_fields),
@@ -108,9 +132,22 @@ def resolve_household_geography(
     return out, resolved
 
 
+def convert_household_output_value(value: Any) -> Any:
+    """Convert a household simulation output value without coercing string IDs to floats."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    if isinstance(value, str):
+        return value
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return str(value) if value is not None else None
+
+
 __all__ = [
     "GeographyConflictError",
     "ResolvedGeography",
+    "convert_household_output_value",
     "geography_provenance_dict",
     "lookup",
     "resolve_geography",

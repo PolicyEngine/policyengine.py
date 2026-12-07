@@ -121,6 +121,24 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
     assert prov_anchor_uk["applied_to_engine"] is True
     assert prov_anchor_uk["mode"] == "anchor"
 
+    # Historical UK receipt reflects pre-reorganization authority & code for year < abolition_year
+    carlisle = resolve_geography("uk", {"local_authority": "CARLISLE"})
+    prov_2022 = geography_provenance_dict(carlisle, applied_to_engine=True, year=2022)
+    assert prov_2022 is not None
+    assert prov_2022["local_authority"] == "CARLISLE"
+    assert prov_2022["local_authority_code"] == "E07000028"
+    prov_2023 = geography_provenance_dict(carlisle, applied_to_engine=True, year=2023)
+    assert prov_2023 is not None
+    assert prov_2023["local_authority"] == "CUMBERLAND"
+    assert prov_2023["local_authority_code"] == "E06000063"
+
+    # Numeric-looking geographic string identifiers stay strings in output conversion
+    from policyengine.geography import convert_household_output_value
+
+    assert convert_household_output_value("06037") == "06037"
+    assert convert_household_output_value("060371011101000") == "060371011101000"
+    assert convert_household_output_value(42) == 42.0
+
 
 @pytest.mark.parametrize(
     ("country", "bad"),
