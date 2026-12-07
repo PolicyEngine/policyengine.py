@@ -701,37 +701,59 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         stored_tables = {}
         stored_inputs: list[str] = []
-        for entity_name, entity_df in [
-            ("person", dataset.data.person),
-            ("household", dataset.data.household),
-            ("spm_unit", dataset.data.spm_unit),
-            ("family", dataset.data.family),
-            ("tax_unit", dataset.data.tax_unit),
-            ("marital_unit", dataset.data.marital_unit),
-        ]:
-            df = pd.DataFrame(entity_df).set_index(f"{entity_name}_id", drop=False)
-            df = df.loc[microsim.populations[entity_name].ids]
-            stored_tables[entity_name] = df
-            # Declaring population IDs does not populate the live ID variables:
-            # person_id would otherwise calculate a new regional row number.
-            # Keep the native inputs for ID-keyed formulas as well as structure.
-            live_ids = {f"{entity_name}_id": f"{entity_name}_id"}
-            if entity_name == "person":
-                live_ids.update(
-                    person_household_id=household_id_col,
-                    person_marital_unit_id=marital_unit_id_col,
-                    person_family_id=family_id_col,
-                    person_spm_unit_id=spm_unit_id_col,
-                    person_tax_unit_id=tax_unit_id_col,
-                )
-            for live_name, column in live_ids.items():
-                if live_name in system.variables:
-                    microsim.set_input(live_name, dataset.year, df[column].values)
-                    stored_inputs.append(live_name)
-            for column in df.columns:
-                if column not in _POPULATION_ID_COLUMNS and column in system.variables:
-                    microsim.set_input(column, dataset.year, df[column].values)
-                    stored_inputs.append(column)
+        microsim._loading_dataset = True
+        try:
+            for entity_name, entity_df in [
+                ("person", dataset.data.person),
+                ("household", dataset.data.household),
+                ("spm_unit", dataset.data.spm_unit),
+                ("family", dataset.data.family),
+                ("tax_unit", dataset.data.tax_unit),
+                ("marital_unit", dataset.data.marital_unit),
+            ]:
+                df = pd.DataFrame(entity_df).set_index(f"{entity_name}_id", drop=False)
+                df = df.loc[microsim.populations[entity_name].ids]
+                stored_tables[entity_name] = df
+                # Declaring population IDs does not populate the live ID variables:
+                # person_id would otherwise calculate a new regional row number.
+                # Keep the native inputs for ID-keyed formulas as well as structure.
+                live_ids = {f"{entity_name}_id": f"{entity_name}_id"}
+                if entity_name == "person":
+                    live_ids.update(
+                        person_household_id=household_id_col,
+                        person_marital_unit_id=marital_unit_id_col,
+                        person_family_id=family_id_col,
+                        person_spm_unit_id=spm_unit_id_col,
+                        person_tax_unit_id=tax_unit_id_col,
+                    )
+                for live_name, column in live_ids.items():
+                    if live_name in system.variables:
+                        microsim.set_input(live_name, dataset.year, df[column].values)
+                        stored_inputs.append(live_name)
+                for column in df.columns:
+                    if (
+                        column not in _POPULATION_ID_COLUMNS
+                        and column in system.variables
+                    ):
+                        microsim.set_input(column, dataset.year, df[column].values)
+                        stored_inputs.append(column)
+        finally:
+            microsim._loading_dataset = False
+
+        try:
+            from policyengine_us.tools.geography.block_resolver import (
+                reconcile_dataset_geography,
+            )
+
+            reconcile_dataset_geography(microsim)
+            if (
+                "block_geoid" in system.variables
+                and "block_geoid" not in stored_inputs
+                and microsim.get_holder("block_geoid").get_known_periods()
+            ):
+                stored_inputs.append("block_geoid")
+        except ImportError:
+            pass
 
         # policyengine-core lists ``input_variables`` only at construction, and
         # this simulation was constructed empty. ``marginal_tax_rate`` (and

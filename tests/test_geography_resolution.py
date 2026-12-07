@@ -290,3 +290,47 @@ def test_enum_decoding_consistent_without_optional_country_models(monkeypatch):
         resolve_geography("us", {"county": 1001})
     with pytest.raises(GeographyConflictError):
         resolve_geography("uk", {"brma": 152})
+
+
+def test_us_dataset_loader_is_column_order_independent():
+    pytest.importorskip("policyengine_us")
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from policyengine_core.simulations import Simulation as CoreSim
+    from policyengine_us.system import system
+
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    for order in (["block_geoid", "state_code"], ["state_code", "block_geoid"]):
+        hh_cols = {"household_id": [1], "household_weight": [1.0]}
+        for col in order:
+            hh_cols[col] = ["481130005021008"] if col == "block_geoid" else ["NY"]
+        person = pd.DataFrame(
+            {
+                "person_id": [1],
+                "age": [35.0],
+                "employment_income": [60_000.0],
+                "person_household_id": [1],
+                "person_spm_unit_id": [1],
+                "person_family_id": [1],
+                "person_tax_unit_id": [1],
+                "person_marital_unit_id": [1],
+            }
+        )
+        tables = {
+            "person": person,
+            "household": pd.DataFrame(hh_cols),
+            "spm_unit": pd.DataFrame({"spm_unit_id": [1]}),
+            "family": pd.DataFrame({"family_id": [1]}),
+            "tax_unit": pd.DataFrame({"tax_unit_id": [1]}),
+            "marital_unit": pd.DataFrame({"marital_unit_id": [1]}),
+        }
+        ds = SimpleNamespace(
+            year=2026,
+            data=SimpleNamespace(entity_data=tables, **tables),
+        )
+        sim = CoreSim(tax_benefit_system=system)
+        us_latest._build_simulation_from_dataset(sim, ds, system)
+        assert sim.calculate("state_code_str", 2026).tolist() == ["TX"]
+        assert float(sim.calculate("state_income_tax", 2026)[0]) == pytest.approx(0.0)
