@@ -169,24 +169,24 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
     )
     assert "county_fips" not in norm_str_county
 
-    # UK split-BRMA secondary BRMA override is preserved in normalized household inputs
-    norm_split_brma, res_split_brma = resolve_household_geography(
+    # Under the OGL-only NI spine (split_oa_brmas == {}), N20000795 is natively BELFAST:
+    # redundant brma='BELFAST' is stripped, while conflicting LOUGH_NEAGH_UPPER is rejected.
+    norm_belfast_oa, res_belfast_oa = resolve_household_geography(
         "uk",
         {"oa_code": "N20000795", "brma": "BELFAST"},
         model_supports_anchor=True,
     )
-    assert res_split_brma is not None
-    assert res_split_brma.attributes["brma"] == "BELFAST"
-    assert norm_split_brma["oa_code"] == "N20000795"
-    assert norm_split_brma["brma"] == "BELFAST"
+    assert res_belfast_oa is not None
+    assert res_belfast_oa.attributes["brma"] == "BELFAST"
+    assert norm_belfast_oa["oa_code"] == "N20000795"
+    assert "brma" not in norm_belfast_oa
 
-    # Non-split UK primary BRMA is still stripped cleanly
-    norm_primary_brma, _ = resolve_household_geography(
-        "uk",
-        {"oa_code": "N20000795", "brma": "LOUGH_NEAGH_UPPER"},
-        model_supports_anchor=True,
-    )
-    assert "brma" not in norm_primary_brma
+    with pytest.raises(GeographyConflictError):
+        resolve_household_geography(
+            "uk",
+            {"oa_code": "N20000795", "brma": "LOUGH_NEAGH_UPPER"},
+            model_supports_anchor=True,
+        )
     assert norm_str_county["block_geoid"].startswith("36061")
 
 
@@ -253,7 +253,11 @@ def test_uk_integer_enum_indices_match_policyengine_uk():
     assert res_belfast is not None
     assert res_belfast.attributes["brma"] == "BELFAST"
     assert norm_belfast["oa_code"] == "N20000795"
-    assert norm_belfast["brma"] == "BELFAST"
+    assert "brma" not in norm_belfast
+
+    _, res_belfast_ord = resolve_household_geography("uk", {"brma": 152})
+    assert res_belfast_ord is not None
+    assert res_belfast_ord.attributes["brma"] == "BELFAST"
 
     pub_scot = resolve_geography("uk", {"region": 11})
     assert pub_scot.attributes["region"] == "SCOTLAND"
