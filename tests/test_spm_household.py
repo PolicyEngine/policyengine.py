@@ -295,7 +295,9 @@ def test_state_only_graphs_require_geography_only_where_measurement_is_used(
 
     # Persist assisted positive controls through the same public wrapper path.
     assisted_county = deepcopy(assisted)
-    assisted_county["household"]["county_fips"] = "06037"
+    assisted_county["household"]["county_fips"] = (
+        "06001" if _us_supports_geography_spine() else "06037"
+    )
     actual_awards = []
     for settings, located_inputs in (
         ({"geography_kind": "national"}, assisted),
