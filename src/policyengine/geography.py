@@ -84,6 +84,44 @@ def geography_provenance_dict(
     }
 
 
+def _get_country_resolver(country: str):
+    """Return the microcosm-geo resolver, delegating US ``county`` enum decoding
+    to ``policyengine_us`` when installed so integer enum indices (e.g.
+    ``county=1001`` -> Breathitt County, KY) match native ``policyengine-us``.
+    """
+    if country.lower() == "us":
+        try:
+            from policyengine_us.tools.geography.block_resolver import _us_resolver
+
+            return _us_resolver()
+        except ImportError:
+            pass
+        try:
+            from microcosm.geo.countries.us import USGeographyResolver
+            from policyengine_us.variables.household.demographic.geographic.county.county import (
+                County,
+            )
+
+            def _legacy_pe_county(var_name: str, raw: Any) -> str | None:
+                if isinstance(raw, int) and not isinstance(raw, bool):
+                    if raw == 0:
+                        return None
+                    if 0 < raw < len(County._member_names_):
+                        member_name = County._member_names_[raw]
+                        return (
+                            USGeographyResolver()
+                            .resolve({"county": member_name})
+                            .county_fips
+                        )
+                    raise GeographyConflictError(f"Unknown {var_name}={raw!r}.")
+                return None
+
+            return USGeographyResolver(county_resolver=_legacy_pe_county)
+        except ImportError:
+            pass
+    return get_resolver(country)
+
+
 def resolve_household_geography(
     country: str,
     household: Mapping[str, Any],
@@ -106,7 +144,7 @@ def resolve_household_geography(
     Raises :class:`GeographyConflictError` on empty intersections or unknown
     geographic codes.
     """
-    resolver = get_resolver(country)
+    resolver = _get_country_resolver(country)
     if axis_variables & resolver.constraint_variables:
         return dict(household), None
 

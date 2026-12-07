@@ -162,3 +162,21 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
 def test_resolve_household_geography_raises_on_conflict(country, bad):
     with pytest.raises(GeographyConflictError):
         resolve_household_geography(country, bad)
+
+
+def test_us_integer_county_enum_matches_policyengine_us():
+    pytest.importorskip("policyengine_us")
+    # Native policyengine-us county=1001 is enum index 1001 (Breathitt County, KY 21025),
+    # NOT FIPS 01001 (Autauga County, AL).
+    norm_ky, res_ky = resolve_household_geography("us", {"county": 1001})
+    assert res_ky is not None
+    assert res_ky.attributes["county_fips"] == "21025"
+    assert res_ky.attributes["state_code"] == "KY"
+    assert norm_ky["block_geoid"].startswith("21025")
+
+    norm_pair, res_pair = resolve_household_geography(
+        "us", {"state_code": "KY", "county": 1001}
+    )
+    assert res_pair is not None
+    assert res_pair.attributes["county_fips"] == "21025"
+    assert norm_pair["block_geoid"].startswith("21025")
