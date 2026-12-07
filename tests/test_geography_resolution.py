@@ -225,3 +225,35 @@ def test_us_integer_county_enum_matches_policyengine_us():
     assert pub_ky.attributes["state_code"] == "KY"
     pub_pair = resolve_geography("us", {"state_code": "KY", "county": 1001})
     assert pub_pair.attributes["county_fips"] == "21025"
+
+    # StateCode.TX.index == 42 decodes as TX (FIPS 48), while state_fips=42 remains PA.
+    norm_tx, res_tx = resolve_household_geography("us", {"state_code": 42})
+    assert res_tx is not None
+    assert res_tx.attributes["state_code"] == "TX"
+    assert res_tx.attributes["state_fips"] == 48
+    assert norm_tx["block_geoid"].startswith("48")
+
+    _, res_pa = resolve_household_geography("us", {"state_fips": 42})
+    assert res_pa is not None
+    assert res_pa.attributes["state_code"] == "PA"
+    assert res_pa.attributes["state_fips"] == 42
+
+
+def test_uk_integer_enum_indices_match_policyengine_uk():
+    pytest.importorskip("policyengine_uk")
+    # Region.SCOTLAND.index == 11; BRMAName.BELFAST.index == 152.
+    norm_scot, res_scot = resolve_household_geography("uk", {"region": 11})
+    assert res_scot is not None
+    assert res_scot.attributes["region"] == "SCOTLAND"
+    assert norm_scot["oa_code"].startswith("S")
+
+    norm_belfast, res_belfast = resolve_household_geography(
+        "uk", {"oa_code": "N20000795", "brma": 152}
+    )
+    assert res_belfast is not None
+    assert res_belfast.attributes["brma"] == "BELFAST"
+    assert norm_belfast["oa_code"] == "N20000795"
+    assert norm_belfast["brma"] == "BELFAST"
+
+    pub_scot = resolve_geography("uk", {"region": 11})
+    assert pub_scot.attributes["region"] == "SCOTLAND"

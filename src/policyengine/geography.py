@@ -20,11 +20,119 @@ from microcosm.geo import (
 )
 
 
+def _decode_country_enum_constraints(
+    country: str, constraints: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Decode native numeric Enum indices for US/UK country models before resolution.
+
+    Preserves numeric FIPS semantics for ``state_fips`` and ``county_fips``.
+    """
+    import numbers
+
+    country_norm = country.lower()
+    if country_norm == "us":
+        try:
+            from policyengine_us.tools.geography.block_resolver import (
+                decode_us_enum_value,
+            )
+
+            return {k: decode_us_enum_value(k, v) for k, v in constraints.items()}
+        except ImportError:
+            pass
+        decoded = dict(constraints)
+        for key in ("state_code", "state_name", "county"):
+            if key not in decoded:
+                continue
+            raw = decoded[key]
+            if not (isinstance(raw, numbers.Integral) and not isinstance(raw, bool)):
+                continue
+            idx = int(raw)
+            try:
+                if key == "state_code":
+                    from policyengine_us.variables.household.demographic.geographic.state_code import (
+                        StateCode as enum_cls,
+                    )
+                elif key == "state_name":
+                    from policyengine_us.variables.household.demographic.geographic.state_name import (
+                        StateName as enum_cls,
+                    )
+                else:
+                    try:
+                        from policyengine_us.variables.household.demographic.geographic.county.county_enum import (
+                            County as enum_cls,
+                        )
+                    except ImportError:
+                        from policyengine_us.variables.household.demographic.geographic.county.county import (
+                            County as enum_cls,
+                        )
+            except ImportError:
+                continue
+            names = enum_cls._member_names_
+            if 0 <= idx < len(names):
+                decoded[key] = (
+                    None if key == "county" and names[idx] == "UNKNOWN" else names[idx]
+                )
+            else:
+                raise GeographyConflictError(f"Unknown {key}={raw!r}.")
+        return decoded
+
+    if country_norm == "uk":
+        try:
+            from policyengine_uk.utils.oa_resolver import decode_uk_enum_value
+
+            return {k: decode_uk_enum_value(k, v) for k, v in constraints.items()}
+        except ImportError:
+            pass
+        decoded = dict(constraints)
+        uk_enum_keys = ("region", "country", "local_authority", "brma")
+        if any(
+            k in decoded
+            and isinstance(decoded[k], numbers.Integral)
+            and not isinstance(decoded[k], bool)
+            for k in uk_enum_keys
+        ):
+            try:
+                from policyengine_uk.variables.household.demographic.country import (
+                    Country,
+                )
+                from policyengine_uk.variables.household.demographic.geography import (
+                    Region,
+                )
+                from policyengine_uk.variables.household.demographic.locations import (
+                    BRMAName,
+                    LocalAuthority,
+                )
+
+                uk_enums = {
+                    "region": Region,
+                    "country": Country,
+                    "local_authority": LocalAuthority,
+                    "brma": BRMAName,
+                }
+                for key, enum_cls in uk_enums.items():
+                    if key not in decoded:
+                        continue
+                    raw = decoded[key]
+                    if isinstance(raw, numbers.Integral) and not isinstance(raw, bool):
+                        idx = int(raw)
+                        names = enum_cls._member_names_
+                        if 0 <= idx < len(names):
+                            decoded[key] = names[idx]
+                        else:
+                            raise GeographyConflictError(f"Unknown {key}={raw!r}.")
+            except ImportError:
+                pass
+        return decoded
+
+    return dict(constraints)
+
+
 def resolve_geography(
     country: str, constraints: Mapping[str, Any]
 ) -> ResolvedGeography:
     """Resolve coarse or exact geographic constraints for ``country`` ('us'/'uk')."""
-    return _get_country_resolver(country).resolve(constraints)
+    decoded = _decode_country_enum_constraints(country, constraints)
+    return _get_country_resolver(country).resolve(decoded)
 
 
 def geography_provenance_dict(
@@ -156,7 +264,9 @@ def resolve_household_geography(
         for k in household
         if k in resolver.constraint_variables and k not in axis_variables
     ]
-    constraints = {k: household[k] for k in geo_keys}
+    constraints = _decode_country_enum_constraints(
+        country, {k: household[k] for k in geo_keys}
+    )
     resolved = resolver.resolve(constraints)
 
     out = dict(household)
