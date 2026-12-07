@@ -19,9 +19,20 @@ def test_resolve_geography_us_and_uk():
     assert us.attributes["county_fips"] == "48113"
     assert us.attributes["zcta"] == "75201"
     assert len(us.attributes["school_district"]) == 7
-    assert "zcta" in us.supplied_fields
+    assert "zip_code" in us.supplied_fields
     assert "county_fips" in us.inferred_fields
     assert len(us.spine_sha256) == 64
+
+    # Non-ZCTA HUD SAFMR ZIP preserves supplied zip_code alongside canonical block_geoid
+    norm_ks, res_ks = resolve_household_geography(
+        "us",
+        {"state_code": "KS", "zip_code": "66036", "bedrooms": 2},
+        model_supports_anchor=True,
+    )
+    assert res_ks is not None
+    assert norm_ks["block_geoid"].startswith("20")
+    assert norm_ks["zip_code"] == "66036"
+    assert "state_code" not in norm_ks
 
     # Named US county & CT 2022 planning region resolve directly at wrapper boundary
     ala = resolve_geography("us", {"county": "ALAMEDA_COUNTY_CA"})

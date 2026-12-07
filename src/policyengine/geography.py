@@ -170,6 +170,14 @@ def resolve_household_geography(
         and household["county_fips"] is not None
         and not isinstance(household["county_fips"], (str, bytes))
     )
+    preserve_us_non_zcta_zip = (
+        country == "us"
+        and "zip_code" in geo_keys
+        and bool(resolved.attributes.get("zip_code"))
+        and resolved.attributes.get("zip_code") != resolved.attributes.get("zcta")
+    )
+    if preserve_us_non_zcta_zip:
+        out["zip_code"] = str(resolved.attributes["zip_code"])
     preserve_uk_split_brma = False
     if country == "uk" and "brma" in geo_keys:
         primary_brma = str(lookup("uk", [resolved.anchor]).brma[0])
@@ -182,6 +190,8 @@ def resolve_household_geography(
         if key == resolved.anchor_name:
             continue
         if key == "county_fips" and preserve_non_text_county_fips:
+            continue
+        if key == "zip_code" and preserve_us_non_zcta_zip:
             continue
         if key == "brma" and preserve_uk_split_brma:
             continue
