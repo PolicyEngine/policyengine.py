@@ -127,10 +127,16 @@ national inputs from forecast components and research geography; an unsupported
 year fails instead of being extrapolated by the wrapper. Scenario forecasts
 are conditional research estimates, not agency forecasts or uncertainty bounds.
 
-State alone is insufficient for SPM and raises `SPM_GEOGRAPHY_REQUIRED`.
-Unknown counties or selected areas raise `SPM_GEOGRAPHY_UNAVAILABLE`; a measured
-unit with no classified adult raises `SPM_COMPOSITION_REQUIRED`. These are
-calculator `SPMInputError` exceptions with `code` and `to_dict()` attributes.
+With the unified `microcosm-geo` Census block geography spine, state-only or
+unspecified US households deterministically resolve to a concrete Census block
+and county anchor (e.g. Alameda County `06001` for California) recorded in
+`provenance["geography"]`; pre-spine models without block resolution raise
+`SPM_GEOGRAPHY_REQUIRED` on state-only inputs. Non-text (e.g. integer)
+`county_fips` inputs still raise `SPM_GEOGRAPHY_REQUIRED`, incompatible or
+unknown geographic inputs raise `GeographyConflictError`, unknown SPM areas
+raise `SPM_GEOGRAPHY_UNAVAILABLE`, and a measured unit with no classified adult
+raises `SPM_COMPOSITION_REQUIRED`. These are calculator `SPMInputError`
+exceptions with `code` and `to_dict()` attributes.
 Geography is checked when an SPM-dependent formula runs, and only for the units
 whose result depends on the measurement. SPM measurement itself — thresholds,
 the geographic factor and SPM poverty — always requires this choice. The
