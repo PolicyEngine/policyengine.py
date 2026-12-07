@@ -49,13 +49,17 @@ def resolve_household_geography(
     household: Mapping[str, Any],
     *,
     axis_variables: frozenset[str] = frozenset(),
+    model_supports_anchor: bool = True,
 ) -> tuple[dict[str, Any], ResolvedGeography | None]:
     """Resolve geographic keys in a single household input dict via ``microcosm-geo``.
 
     Returns ``(normalized_household, resolved)`` where ``normalized_household``
     replaces redundant coarse geographic aliases with the canonical anchor
-    (``block_geoid`` for US, ``oa_code`` for UK) while keeping all non-geography
-    household fields intact. When ``axis_variables`` varies a geographic
+    (``block_geoid`` for US, ``oa_code`` for UK) when ``model_supports_anchor``
+    is True, while keeping all non-geography household fields intact. When
+    ``model_supports_anchor`` is False (pre-spine country models), validates
+    constraints and returns full provenance while preserving the caller's
+    legacy inputs unchanged. When ``axis_variables`` varies a geographic
     variable, skips fixed anchor injection and returns ``(dict(household), None)``
     so each axis point retains its own geography.
 
@@ -75,8 +79,8 @@ def resolve_household_geography(
     resolved = resolver.resolve(constraints)
 
     out = dict(household)
-    if resolved.is_passthrough:
-        # Preserve passthrough territory fields (e.g. US outlying territories).
+    if resolved.is_passthrough or not model_supports_anchor:
+        # Preserve passthrough territory fields or pre-spine model inputs.
         return out, resolved
 
     out[resolved.anchor_name] = resolved.anchor

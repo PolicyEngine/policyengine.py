@@ -409,6 +409,7 @@ def calculate_household(
     )
 
     from policyengine_us import Simulation
+    from policyengine_us.system import system as us_system
     from spm_calculator.policyengine_adapter import validate_policyengine_inputs
 
     from policyengine.geography import (
@@ -437,11 +438,15 @@ def calculate_household(
         else frozenset()
     )
 
+    us_supports_anchor = bool(getattr(us_system, "_us_geography_spine", False))
     resolved_geographies: list[dict[str, Any] | None] = []
     for hh_group in groups["household"]:
         members = hh_group["members"]
         normalized_hh, resolved_geo = resolve_household_geography(
-            "us", _group_inputs(hh_group), axis_variables=axis_vars
+            "us",
+            _group_inputs(hh_group),
+            axis_variables=axis_vars,
+            model_supports_anchor=us_supports_anchor,
         )
         hh_group.clear()
         hh_group["members"] = members

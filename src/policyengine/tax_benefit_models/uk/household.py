@@ -171,6 +171,7 @@ def calculate_household(
     )
 
     from policyengine_uk import Simulation
+    from policyengine_uk.system import system as uk_system
 
     from policyengine.geography import (
         geography_provenance_dict,
@@ -190,7 +191,10 @@ def calculate_household(
         else frozenset()
     )
     household_dict, resolved_geo = resolve_household_geography(
-        "uk", household_dict, axis_variables=axis_vars
+        "uk",
+        household_dict,
+        axis_variables=axis_vars,
+        model_supports_anchor=bool(getattr(uk_system, "_uk_geography_spine", False)),
     )
 
     validate_household_input(

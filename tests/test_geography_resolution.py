@@ -88,6 +88,28 @@ def test_geography_axis_skips_fixed_anchor_injection():
     assert "block_geoid" not in norm_us
 
 
+def test_pre_spine_model_compatibility_preserves_legacy_inputs():
+    norm_us, res_us = resolve_household_geography(
+        "us",
+        {"state_code": "CA", "county_fips": "06037", "rent": 24_000},
+        model_supports_anchor=False,
+    )
+    assert res_us is not None
+    assert res_us.attributes["county_fips"] == "06037"
+    assert norm_us == {"state_code": "CA", "county_fips": "06037", "rent": 24_000}
+    assert "block_geoid" not in norm_us
+
+    norm_uk, res_uk = resolve_household_geography(
+        "uk",
+        {"region": "SCOTLAND", "rent": 12_000},
+        model_supports_anchor=False,
+    )
+    assert res_uk is not None
+    assert res_uk.attributes["region"] == "SCOTLAND"
+    assert norm_uk == {"region": "SCOTLAND", "rent": 12_000}
+    assert "oa_code" not in norm_uk
+
+
 @pytest.mark.parametrize(
     ("country", "bad"),
     [
