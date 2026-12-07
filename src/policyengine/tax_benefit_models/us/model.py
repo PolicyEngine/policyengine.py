@@ -737,23 +737,23 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                     ):
                         microsim.set_input(column, dataset.year, df[column].values)
                         stored_inputs.append(column)
+
+            try:
+                from policyengine_us.tools.geography.block_resolver import (
+                    reconcile_dataset_geography,
+                )
+
+                reconcile_dataset_geography(microsim)
+                if (
+                    "block_geoid" in system.variables
+                    and "block_geoid" not in stored_inputs
+                    and microsim.get_holder("block_geoid").get_known_periods()
+                ):
+                    stored_inputs.append("block_geoid")
+            except ImportError:
+                pass
         finally:
             microsim._loading_dataset = False
-
-        try:
-            from policyengine_us.tools.geography.block_resolver import (
-                reconcile_dataset_geography,
-            )
-
-            reconcile_dataset_geography(microsim)
-            if (
-                "block_geoid" in system.variables
-                and "block_geoid" not in stored_inputs
-                and microsim.get_holder("block_geoid").get_known_periods()
-            ):
-                stored_inputs.append("block_geoid")
-        except ImportError:
-            pass
 
         # policyengine-core lists ``input_variables`` only at construction, and
         # this simulation was constructed empty. ``marginal_tax_rate`` (and

@@ -334,3 +334,72 @@ def test_us_dataset_loader_is_column_order_independent():
         us_latest._build_simulation_from_dataset(sim, ds, system)
         assert sim.calculate("state_code_str", 2026).tolist() == ["TX"]
         assert float(sim.calculate("state_income_tax", 2026)[0]) == pytest.approx(0.0)
+
+
+def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
+    """Round 38 #9: reconcile_dataset_geography runs while _loading_dataset=True."""
+    pytest.importorskip("policyengine_us")
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from policyengine_core.simulations import Simulation as CoreSim
+    from policyengine_us.system import system
+
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    def _run_mixed(hh_cols: dict) -> CoreSim:
+        n = len(next(iter(hh_cols.values())))
+        ids = list(range(1, n + 1))
+        person = pd.DataFrame(
+            {
+                "person_id": ids,
+                "age": [35.0] * n,
+                "employment_income": [60_000.0] * n,
+                "person_household_id": ids,
+                "person_spm_unit_id": ids,
+                "person_family_id": ids,
+                "person_tax_unit_id": ids,
+                "person_marital_unit_id": ids,
+            }
+        )
+        tables = {
+            "person": person,
+            "household": pd.DataFrame(
+                {"household_id": ids, "household_weight": [1.0] * n, **hh_cols}
+            ),
+            "spm_unit": pd.DataFrame({"spm_unit_id": ids}),
+            "family": pd.DataFrame({"family_id": ids}),
+            "tax_unit": pd.DataFrame({"tax_unit_id": ids}),
+            "marital_unit": pd.DataFrame({"marital_unit_id": ids}),
+        }
+        ds = SimpleNamespace(
+            year=2026,
+            data=SimpleNamespace(entity_data=tables, **tables),
+        )
+        sim = CoreSim(tax_benefit_system=system)
+        us_latest._build_simulation_from_dataset(sim, ds, system)
+        return sim
+
+    # Mixed Dallas anchored block + unanchored NYC row preserves NYC ($1,715.49)
+    sim_nyc = _run_mixed(
+        {
+            "block_geoid": ["481130005021008", ""],
+            "state_fips": [48, 36],
+            "county_fips": ["48113", "36061"],
+        }
+    )
+    assert sim_nyc.calculate("state_code_str", 2026).tolist() == ["TX", "NY"]
+    assert float(sim_nyc.calculate("nyc_income_tax", 2026)[1]) == pytest.approx(
+        1_715.49, abs=5.0
+    )
+
+    # Mixed Dallas anchored block + unanchored Armed Forces (AE, state_fips=0) succeeds
+    sim_ae = _run_mixed(
+        {
+            "block_geoid": ["481130005021008", ""],
+            "state_code_str": ["TX", "AE"],
+            "state_fips": [48, 0],
+        }
+    )
+    assert sim_ae.calculate("state_code_str", 2026).tolist() == ["TX", "AE"]
+    assert float(sim_ae.calculate("state_income_tax", 2026)[1]) == pytest.approx(0.0)
