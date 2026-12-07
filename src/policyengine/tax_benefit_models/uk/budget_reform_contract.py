@@ -8,9 +8,8 @@ values derived independently of the model (statute arithmetic, or a
 day-weighted fiscal-year annualisation written here), and that applying a
 reform never changes the baseline.
 
-Qualification imports :func:`run_budget_reform_contract` and gates a
-candidate model and data pair on its report. The contract lives here rather
-than in policyengine-uk so a candidate model release never grades itself.
+The contract lives here rather than in policyengine-uk so a model release
+never grades itself.
 
 Routes
 ------
@@ -1443,8 +1442,8 @@ class _WrapperHouseholdRoute:
 
     def _call(self, case: Case, year: int, reform, variables: Sequence[str]):
         # The module ``policyengine.uk`` names, imported directly: a process
-        # that sets POLICYENGINE_SKIP_COUNTRY_IMPORTS, as the qualification
-        # scripts do, leaves ``policyengine.uk`` as None.
+        # that sets POLICYENGINE_SKIP_COUNTRY_IMPORTS leaves
+        # ``policyengine.uk`` as None.
         from policyengine.tax_benefit_models import uk
 
         household = case.household

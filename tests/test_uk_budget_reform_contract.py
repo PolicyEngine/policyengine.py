@@ -1,10 +1,9 @@
 """The UK Budget reform contract runner.
 
 The runner's oracles, representations and status logic are tested here
-without depending on which policyengine-uk is installed. Whether an
-installed model satisfies the contract is what qualification checks; the
-integration test at the end runs one case when the installed
-policyengine-uk has the statutory-timeline reform routes.
+without depending on which policyengine-uk is installed. The integration
+test at the end runs one case when the installed policyengine-uk has the
+statutory-timeline reform routes.
 """
 
 import datetime
@@ -2113,10 +2112,9 @@ def test_outputs_that_depend_on_query_order_fail_the_order_check(monkeypatch):
 
 
 def test_the_household_route_runs_where_country_imports_are_skipped(monkeypatch):
-    """scripts/check_uk_candidate.py sets POLICYENGINE_SKIP_COUNTRY_IMPORTS, so
-    ``policyengine.uk`` is None in the qualification gate; every household-route
-    row there errored with "'NoneType' object has no attribute
-    'calculate_household'"."""
+    """With POLICYENGINE_SKIP_COUNTRY_IMPORTS set, ``policyengine.uk`` is None;
+    every household-route row in such a process once errored with
+    "'NoneType' object has no attribute 'calculate_household'"."""
     import policyengine
 
     monkeypatch.setattr(policyengine, "uk", None)

@@ -256,17 +256,6 @@ class TestValidateWithRecord:
 
         assert basis == BASIS_COMPATIBILITY_CHECKED
 
-    def test__given_record_and_qualified_pair__then_refuses(self):
-        with pytest.raises(CertificationError, match="qualified"):
-            validate_release_manifest(
-                _manifest(),
-                "policyengine-uk",
-                TARGET_MODEL,
-                core_version=CORE,
-                qualified_pair_id="pair-1",
-                compatibility_record=_record(),
-            )
-
     def test__given_other_core__then_refuses(self):
         with pytest.raises(CertificationError, match=OTHER_CORE):
             validate_release_manifest(
@@ -603,6 +592,51 @@ class TestRuntimeAcceptance:
         )
 
         assert certificate.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+
+    @pytest.mark.parametrize(
+        ("installed", "accepted"), [(CORE, True), (OTHER_CORE, False)]
+    )
+    def test__given_no_runtime_core__then_checks_the_installed_core(
+        self, installed, accepted
+    ):
+        """A model load passes no core, so the certificate must name the
+        installed policyengine-core."""
+        with patch("importlib.metadata.version", return_value=installed) as version:
+            if accepted:
+                certificate = self._load(
+                    _certificate(),
+                    remote=self._remote(),
+                    records=[_record()],
+                    core=None,
+                )
+                assert certificate.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+            else:
+                with pytest.raises(ValueError, match="not certified"):
+                    self._load(
+                        _certificate(),
+                        remote=self._remote(),
+                        records=[_record()],
+                        core=None,
+                    )
+        version.assert_called_with("policyengine-core")
+
+    @pytest.mark.parametrize("online", [True, False])
+    def test__given_publisher_claim_certificate_and_another_core__then_loads(
+        self, online
+    ):
+        """Only an exact pair holds for one core: a certificate on a publisher
+        claim that names a core still loads while another core runs."""
+        certificate = DataCertification(
+            compatibility_basis="legacy_compatible_model_package",
+            certified_for_model_version=TARGET_MODEL,
+            certified_for_core_version=CORE,
+            data_build_id=UK_TAG,
+        )
+        remote = self._remote(model_claims=(f"=={TARGET_MODEL}",)) if online else None
+
+        loaded = self._load(certificate, remote=remote, core=OTHER_CORE)
+
+        assert loaded.compatibility_basis == "legacy_compatible_model_package"
 
     def test__given_no_record__then_refuses(self):
         with pytest.raises(ValueError, match="not certified"):
@@ -960,5 +994,4 @@ class TestScripts:
             generator._validate_reviewed_inputs(country, data, Path("unused.jsonld"))
 
         assert captured["core_version"] == CORE
-        assert captured["qualified_pair_id"] is None
         assert captured["compatibility_record"] == _record()

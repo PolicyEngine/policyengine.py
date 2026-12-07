@@ -165,6 +165,22 @@ def test_a_core_binding_must_agree_with_the_named_core(release):
         generator.generated_tros(strict=True)
 
 
+def test_a_certificate_on_the_retired_qualified_pair_basis_is_refused(release):
+    """The release check refuses the basis of the removed UK qualification
+    pipeline, as loading the model would, even where the build alone would
+    certify the model."""
+
+    path = release[0] / "manifest.json"
+    payload = json.loads(path.read_bytes())
+    certification = payload["data_releases"]["us"]["certification"]
+    certification["compatibility_basis"] = "qualified_exact_pair"
+    certification["qualification_pair_id"] = "a" * 64
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+    with pytest.raises(ValueError, match="qualified_exact_pair"):
+        generator.generated_tros(strict=True)
+
+
 @pytest.mark.parametrize("field", ["name", "version", "sha256", "wheel_url"])
 def test_runtime_model_identity_must_match_certification(release, field):
     path = release[0] / "manifest.json"

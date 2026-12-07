@@ -69,8 +69,6 @@ def _certify_data(args: argparse.Namespace) -> int:
         argv.append("--skip-artifact-check")
     if args.core_version:
         argv.extend(["--core-version", args.core_version])
-    if args.qualified_pair_id:
-        argv.extend(["--qualified-pair-id", args.qualified_pair_id])
     if args.compatibility_record:
         argv.extend(["--compatibility-record", args.compatibility_record])
     if args.regional_compatibility_record:
@@ -331,10 +329,6 @@ def _parser() -> argparse.ArgumentParser:
     certify.add_argument(
         "--core-version",
         help="policyengine-core version to check against core claims and pin.",
-    )
-    certify.add_argument(
-        "--qualified-pair-id",
-        help="Admit the exact pair on automated qualification (needs --core-version).",
     )
     certify.add_argument(
         "--compatibility-record",

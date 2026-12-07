@@ -108,14 +108,6 @@ BASIS_BUILT_WITH = "built_with_model_package"
 # fallback there exempts exactly this string from the fingerprint identity
 # check, so a claims-certified bundle stays importable without network access.
 BASIS_PUBLISHER_CLAIM = "legacy_compatible_model_package"
-# The pair passed policyengine.py's automated candidate qualification. The
-# claim is exact (``==`` model and core versions, one data release) and is
-# valid only with a promotable qualification receipt for ``qualification_pair_id``
-# in the ledger; ``tests/test_certification_evidence.py`` refuses it otherwise.
-BASIS_QUALIFIED_PAIR = "qualified_exact_pair"
-QUALIFICATION_LEDGER_URL = (
-    "https://github.com/PolicyEngine/policyengine.py/tree/uk-qualification-ledger"
-)
 MICROCOSM_US_SOURCE_COVERAGE_FILE = "us_source_coverage.json"
 # The Microcosm US producer publishes under `microcosm-data` since the
 # source-enrichment releases; both published package names below denote
@@ -412,32 +404,27 @@ def validate_release_manifest(
     model_version: str,
     *,
     core_version: Optional[str] = None,
-    qualified_pair_id: Optional[str] = None,
     compatibility_record: Optional[CompatibilityRecord] = None,
 ) -> tuple[str, list[str]]:
     """Hard checks raise; returns ``(compatibility_basis, warnings)``.
 
-    The certification gate (docs/release-bundles.md): a data release may
-    be certified for a model version only when the model exactly matches
+    The certification requirements (docs/release-bundles.md): a data release
+    may be certified for a model version only when the model exactly matches
     the build-time model, the publisher's ``compatible_model_packages``
-    covers it, or (``qualified_pair_id``) policyengine.py's automated
-    qualification tested exactly this model, core and data release. The
-    publisher-claim basis is recorded and warned about — it is the data
-    publisher's assertion, made good only by this repo's test suite passing
-    on the pinned pair. A qualified pair is never widened into a range.
+    covers it, or a compatibility check ran exactly this model, core and
+    build. The publisher-claim basis is recorded and warned about — it is the
+    data publisher's assertion, made good only by this repo's test suite
+    passing on the pinned pair.
 
     When ``core_version`` is given, the core must also be the build-time
-    core, be covered by ``compatible_core_packages``, or be part of the
-    qualified pair. A core admitted only by the qualification makes the
-    basis ``qualified_exact_pair`` whatever the model's own claim, so the
-    certificate names the pair and its ledger evidence is enforced.
+    core or be covered by ``compatible_core_packages``, unless the
+    compatibility check ran it.
 
     ``compatibility_record`` (``bundle.py check-compatibility``) admits
     exactly the model, core and build the check ran, on the basis
     ``compatibility_checked_exact_pair``. It replaces a publisher claim and
     covers a core outside the release's core claims, but never applies to
-    the build's own model, which is certified on its build. It cannot be
-    combined with a qualified pair.
+    the build's own model, which is certified on its build.
     """
     warnings: list[str] = []
     if "national" not in manifest.default_datasets:
@@ -456,11 +443,6 @@ def validate_release_manifest(
             warnings.append(f"artifact {name!r} has no sha256")
 
     if compatibility_record is not None:
-        if qualified_pair_id is not None:
-            raise CertificationError(
-                "A compatibility record and a qualified pair are two different "
-                "bases; pass one of them."
-            )
         return _compatibility_record_basis(
             manifest,
             model_package,
@@ -474,40 +456,17 @@ def validate_release_manifest(
         manifest, model_package, model_version
     )
 
-    core_rests_on_qualification = core_version is not None and (
-        _check_core_compatibility(manifest, core_version, qualified_pair_id, warnings)
-    )
-    if core_rests_on_qualification:
-        # The publisher never claimed this core, so the model's own claim
-        # cannot carry the certificate: it is the exact pair that was tested,
-        # and the certificate must name it so its evidence is checked.
-        warnings.append(
-            f"certifying exactly {model_package}=={model_version} with "
-            f"policyengine-core=={core_version} on automated qualification of "
-            f"pair {qualified_pair_id}; the certificate stands only with a "
-            "promotable qualification receipt for that pair in the ledger"
-        )
-        return BASIS_QUALIFIED_PAIR, warnings
+    if core_version is not None:
+        _check_core_compatibility(manifest, core_version)
 
     if basis is not None:
         if basis_warning is not None:
             warnings.append(basis_warning)
         return basis, warnings
-    if qualified_pair_id is not None:
-        if core_version is None:
-            raise CertificationError(
-                "A qualified exact pair names its core version; pass core_version."
-            )
-        warnings.append(
-            f"certifying exactly {model_package}=={model_version} with "
-            f"policyengine-core=={core_version} on automated qualification of "
-            f"pair {qualified_pair_id}; the certificate stands only with a "
-            "promotable qualification receipt for that pair in the ledger"
-        )
-        return BASIS_QUALIFIED_PAIR, warnings
     raise CertificationError(
-        f"{refusal}; a new data build, a published compatibility claim or an "
-        "automated qualification of the exact pair is required."
+        f"{refusal}; a new data build, a published compatibility claim or a "
+        "compatibility check of the exact pair (`bundle.py "
+        "check-compatibility`) is required."
     )
 
 
@@ -607,8 +566,7 @@ def model_compatibility_basis(
     """Return the basis on which a release serves a model version by itself.
 
     The release must be built with ``model_version`` or claim compatibility
-    with it; automated qualification of a pair does not apply. Certification
-    uses this for a regional release, which no qualification names. A
+    with it. Certification uses this for a regional release. A
     ``compatibility_record`` of the release admits exactly the checked model
     and core (``core_version``, by default the record's). Returns
     ``(compatibility_basis, warnings)``.
@@ -892,25 +850,12 @@ def accepted_regional_mismatch(
 def _check_core_compatibility(
     manifest: DataReleaseManifest,
     core_version: str,
-    qualified_pair_id: Optional[str],
-    warnings: list[str],
-) -> bool:
-    """The core must be the build core, publisher-claimed, or qualified.
-
-    Returns whether the core is admitted only by the qualification, in which
-    case the certificate's basis must be the qualified exact pair.
-    """
+) -> None:
+    """The core must be the build core or publisher-claimed."""
 
     built_with_core, core_claims = _core_claims(manifest)
     if _core_is_claimed(manifest, core_version):
-        return False
-    if qualified_pair_id is not None:
-        warnings.append(
-            f"policyengine-core {core_version} is outside the publisher's core "
-            f"claims {core_claims or '(none declared)'}; covered by qualification "
-            f"of pair {qualified_pair_id}"
-        )
-        return True
+        return
     raise CertificationError(
         f"policyengine-core {core_version} matches neither the build-time core "
         f"({built_with_core or 'unrecorded'}) nor any publisher core claim "
@@ -1440,7 +1385,6 @@ def build_country_manifest_payload(
     model_wheel: dict,
     compatibility_basis: str = BASIS_BUILT_WITH,
     core_version: Optional[str] = None,
-    qualified_pair_id: Optional[str] = None,
 ) -> dict:
     """Map the data release manifest to the vendored country manifest."""
     default_dataset = manifest.default_datasets["national"]
@@ -1506,11 +1450,6 @@ def build_country_manifest_payload(
         certification["core_binding"] = "certified"
     else:
         certification["core_binding"] = "bundle_pin"
-    if qualified_pair_id is not None:
-        certification["qualification_pair_id"] = qualified_pair_id
-        certification["qualification_ledger_url"] = (
-            f"{QUALIFICATION_LEDGER_URL}/{country}/{qualified_pair_id}"
-        )
     certified_artifact: dict = {
         "data_package": {
             "name": manifest.data_package.name,
@@ -1650,7 +1589,6 @@ class DataProducerCertificationStrategy:
         regional_path_template: str = "states/{state_code}.h5",
         regional_release_kind: RegionalReleaseKind = "local_area",
         core_version: Optional[str] = None,
-        qualified_pair_id: Optional[str] = None,
         bundle_core_version: Optional[str] = None,
         regional_model_mismatch_reason: Optional[str] = None,
         regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
@@ -1677,7 +1615,6 @@ class LegacyDataProducerCertificationStrategy(DataProducerCertificationStrategy)
         regional_path_template: str = "states/{state_code}.h5",
         regional_release_kind: RegionalReleaseKind = "local_area",
         core_version: Optional[str] = None,
-        qualified_pair_id: Optional[str] = None,
         bundle_core_version: Optional[str] = None,
         regional_model_mismatch_reason: Optional[str] = None,
         regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
@@ -1707,7 +1644,6 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
         regional_path_template: str = "states/{state_code}.h5",
         regional_release_kind: RegionalReleaseKind = "local_area",
         core_version: Optional[str] = None,
-        qualified_pair_id: Optional[str] = None,
         bundle_core_version: Optional[str] = None,
         regional_model_mismatch_reason: Optional[str] = None,
         regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
@@ -1760,8 +1696,7 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
             _regional_build_model_version(regional_manifest, model_package)
             # The regional release runs on the same model and core, so it must
             # cover the pinned versions by its own build or claims, or by a
-            # compatibility check of exactly this model and core. A qualified
-            # pair names the primary release only, so it does not extend here.
+            # compatibility check of exactly this model and core.
             try:
                 if regional_compatibility_record is not None:
                     _require_record_binds(
@@ -1810,9 +1745,7 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
             try:
                 # A compatibility record ran exactly this core.
                 if core_version is not None and regional_compatibility_record is None:
-                    _check_core_compatibility(
-                        regional_manifest, core_version, None, regional_warnings
-                    )
+                    _check_core_compatibility(regional_manifest, core_version)
             except CertificationError as exc:
                 raise CertificationError(
                     f"Regional release {regional_manifest_uri}: {exc}"
@@ -1842,7 +1775,6 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
             model_package,
             model_version,
             core_version=core_version,
-            qualified_pair_id=qualified_pair_id,
             compatibility_record=compatibility_record,
         )
         warnings = warnings + regional_warnings
@@ -1904,11 +1836,6 @@ class MicrocosmDataProducerCertificationStrategy(DataProducerCertificationStrate
             model_wheel=model_wheel or {},
             compatibility_basis=compatibility_basis,
             core_version=core_version,
-            qualified_pair_id=(
-                qualified_pair_id
-                if compatibility_basis == BASIS_QUALIFIED_PAIR
-                else None
-            ),
         )
         if check_artifacts and should_validate_vendored_artifacts(
             country, manifest, uri_parts
@@ -1985,7 +1912,6 @@ def certify_data_release(
     regional_release_kind: RegionalReleaseKind = "local_area",
     drop_regional_release: bool = False,
     core_version: Optional[str] = None,
-    qualified_pair_id: Optional[str] = None,
     regional_model_mismatch_reason: Optional[str] = None,
     regional_input_surface_evidence: Optional[RegionalInputSurfaceEvidence] = None,
     compatibility_record: Optional[CompatibilityRecord | dict] = None,
@@ -1995,16 +1921,14 @@ def certify_data_release(
     """Certify a data release into the bundle manifest.
 
     ``core_version`` adds the core compatibility check and pins the core in
-    the bundle's ``packages``. ``qualified_pair_id`` admits the exact model,
-    core and data release when neither the build-time model nor a publisher
-    claim covers them; the certificate then names the pair, whose promotable
-    qualification receipt must be in the ledger.
+    the bundle's ``packages``.
 
     ``regional_manifest_uri`` routes the country's local region types to a
     regional release, read as ``regional_release_kind``. That release must
     serve the pinned model, and the pinned core when ``core_version`` is
-    given, by its own build or claims: a qualified pair names the primary
-    release only. While the bundle routes regions, a run without
+    given, by its own build or claims, or by its own compatibility record
+    (``regional_compatibility_record``). While the bundle routes regions, a
+    run without
     ``regional_manifest_uri`` is refused unless ``drop_regional_release``.
 
     ``regional_model_mismatch_reason`` (UK or US) requires
@@ -2092,7 +2016,6 @@ def certify_data_release(
         regional_path_template=regional_path_template,
         regional_release_kind=regional_release_kind,
         core_version=core_version,
-        qualified_pair_id=qualified_pair_id,
         bundle_core_version=(
             (bundle.get("packages") or {}).get("policyengine-core") or {}
         ).get("version"),
