@@ -1,3 +1,10 @@
+## [6.23.0] - 2026-12-07
+
+### Removed
+
+- The UK qualification pipeline that the removed `certify-uk-release.yaml` ran is gone: `scripts/check_uk_candidate.py`, the replay probe, the UK candidate, qualification and ledger modules, `.github/qualification-ledger.sh`, the data files and scorecard receipt and status schemas only it read, and their tests. The `qualified_exact_pair` basis and `certify-data --qualified-pair-id` go with it, and a model refuses to load a bundle whose certificate names that basis. `scripts/release_consumers.py` now builds the release dispatch and the scorecard's replay request itself; both are unchanged.
+
+
 ## [6.22.2] - 2026-12-04
 
 ### Changed
