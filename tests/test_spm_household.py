@@ -125,6 +125,12 @@ def test_default_county_and_explicit_metro_resolve_the_same_area():
     assert inputs == household_inputs()
 
 
+def _us_supports_geography_spine() -> bool:
+    from policyengine_us.system import system as us_system
+
+    return bool(getattr(us_system, "_us_geography_spine", False))
+
+
 @pytest.mark.parametrize(
     "location,settings,code",
     [
@@ -137,6 +143,27 @@ def test_default_county_and_explicit_metro_resolve_the_same_area():
     ],
 )
 def test_default_resource_outputs_require_a_real_geography(location, settings, code):
+    if code == "SPM_GEOGRAPHY_REQUIRED" and _us_supports_geography_spine():
+        # Under the US block geography spine, state-only CA anchors
+        # deterministically to its canonical county (06001, Alameda County),
+        # while unanchored passthrough territories (e.g. GU) still require
+        # an explicit SPM geography.
+        resolved = pe.us.calculate_household(
+            **household_inputs(household=location), spm=settings
+        )
+        receipt = resolved.to_dict()["provenance"]["spm"]
+        assert receipt["geography_kind"] == "county"
+        expected_assignment = load_forecast().resolve_county(
+            2026, "06001", county_vintage="2020", scenario=receipt["scenario"]
+        )
+        assert receipt["geographies"][0]["county_assignment"] == expected_assignment
+        with pytest.raises(SPMInputError) as caught:
+            pe.us.calculate_household(
+                **household_inputs(household={"state_code": "GU"}), spm=settings
+            )
+        assert caught.value.code == code
+        assert caught.value.to_dict()["code"] == code
+        return
     with pytest.raises(SPMInputError) as caught:
         pe.us.calculate_household(**household_inputs(household=location), spm=settings)
     assert caught.value.code == code
@@ -144,28 +171,13 @@ def test_default_resource_outputs_require_a_real_geography(location, settings, c
 
 
 def test_nonexistent_county_fips_rejected():
-    try:
-        from policyengine_us.tools.geography.block_resolver import (
-            GeographyConflictError,
+    from policyengine.geography import GeographyConflictError
+
+    with pytest.raises(GeographyConflictError):
+        pe.us.calculate_household(
+            **household_inputs(household={"state_code": "CA", "county_fips": "99999"}),
+            spm={},
         )
-    except ImportError:
-        with pytest.raises(SPMInputError) as caught:
-            pe.us.calculate_household(
-                **household_inputs(
-                    household={"state_code": "CA", "county_fips": "99999"}
-                ),
-                spm={},
-            )
-        assert caught.value.code == "SPM_GEOGRAPHY_UNAVAILABLE"
-        assert caught.value.to_dict()["code"] == "SPM_GEOGRAPHY_UNAVAILABLE"
-    else:
-        with pytest.raises(GeographyConflictError):
-            pe.us.calculate_household(
-                **household_inputs(
-                    household={"state_code": "CA", "county_fips": "99999"}
-                ),
-                spm={},
-            )
 
 
 RESOURCE_VARIABLES = (
@@ -237,6 +249,19 @@ def test_state_only_graphs_require_geography_only_where_measurement_is_used(
 
     # Only the assisted SPM resource graph needs geography for its housing cap:
     # the five variables the shipped contract names, and nothing household-level.
+    unanchored_inputs = (
+        household_inputs(household={"state_code": "GU"})
+        if _us_supports_geography_spine()
+        else inputs
+    )
+    unanchored_assisted = (
+        {
+            **assisted,
+            "household": {**assisted["household"], "state_code": "GU"},
+        }
+        if _us_supports_geography_spine()
+        else assisted
+    )
     for variable in (
         "spm_unit_capped_housing_subsidy",
         "spm_unit_benefits",
@@ -245,11 +270,11 @@ def test_state_only_graphs_require_geography_only_where_measurement_is_used(
         "spm_unit_income_decile",
     ):
         with pytest.raises(SPMInputError) as caught:
-            pe.us.calculate_household(**assisted, extra_variables=[variable])
+            pe.us.calculate_household(**unanchored_assisted, extra_variables=[variable])
         assert caught.value.code == "SPM_GEOGRAPHY_REQUIRED"
 
     # SPM measurement always requires geography, assisted or not.
-    for situation in (inputs, assisted):
+    for situation in (unanchored_inputs, unanchored_assisted):
         for variable in ("spm_unit_spm_threshold", "spm_unit_is_in_spm_poverty"):
             with pytest.raises(SPMInputError) as caught:
                 pe.us.calculate_household(**situation, extra_variables=[variable])
