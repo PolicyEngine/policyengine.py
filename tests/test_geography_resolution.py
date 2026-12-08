@@ -415,6 +415,17 @@ def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
     assert sim_ae.calculate("state_code_str", 2026).tolist() == ["TX", "AE"]
     assert float(sim_ae.calculate("state_income_tax", 2026)[1]) == pytest.approx(0.0)
 
+    # Round 53 #3: Unanchored Manhattan dataset with missing in_nyc=[None, True] loads cleanly and derives [True, True].
+    sim_null_nyc = _run_mixed(
+        {
+            "state_code": ["NY", "NY"],
+            "county_fips": ["36061", "36061"],
+            "in_nyc": [None, True],
+        }
+    )
+    assert sim_null_nyc.calculate("in_nyc", 2026).tolist() == [True, True]
+    assert float(sim_null_nyc.calculate("nyc_income_tax", 2026)[0]) > 1_000.0
+
 
 def test_us_dataset_loader_calls_reconcile_while_loading_dataset(monkeypatch):
     """Round 45 #12: Verify _loading_dataset=True during reconcile even on pre-spine US pins."""

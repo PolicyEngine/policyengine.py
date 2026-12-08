@@ -735,6 +735,19 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                         column not in _POPULATION_ID_COLUMNS
                         and column in system.variables
                     ):
+                        if entity_name == "household" and column.startswith("in_"):
+                            col_series = df[column]
+                            na_mask = pd.isna(col_series).to_numpy()
+                            if na_mask.any():
+                                null_map = getattr(
+                                    microsim, "_dataset_null_flag_rows", None
+                                )
+                                if null_map is None:
+                                    null_map = {}
+                                    microsim._dataset_null_flag_rows = null_map
+                                null_map[(str(dataset.year), str(column))] = set(
+                                    np.flatnonzero(na_mask).tolist()
+                                )
                         microsim.set_input(column, dataset.year, df[column].values)
                         stored_inputs.append(column)
 
