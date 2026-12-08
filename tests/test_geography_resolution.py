@@ -1531,3 +1531,215 @@ def test_us_round58_wrapper_and_managed_scoping_regressions(monkeypatch):
     scoped_apo = us_latest._scoped_input_tables(sim_apo)
     assert len(scoped_apo["household"]) == 1
     assert str(scoped_apo["household"]["zip_code"].iloc[0]) == "09012"
+
+
+def test_round59_us_and_uk_scoping_regressions(monkeypatch):
+    """Round 59 P0 #3/#4 and P1 #1/#2 wrapper scoping regression tests."""
+    pytest.importorskip("policyengine_us")
+    pytest.importorskip("policyengine_uk")
+    import pandas as pd
+    from microdf import MicroDataFrame
+    from policyengine_us.data.dataset_schema import (
+        USMultiYearDataset,
+        USSingleYearDataset,
+    )
+
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+    from policyengine.tax_benefit_models.uk import PolicyEngineUKDataset, UKYearData
+    from policyengine.tax_benefit_models.uk.model import uk_latest
+    from policyengine.tax_benefit_models.us import PolicyEngineUSDataset, USYearData
+    from policyengine.tax_benefit_models.us.managed_scope import scope_native_history
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    monkeypatch.setattr(
+        type(us_latest), "require_data_certification", lambda self, *a, **kw: None
+    )
+    monkeypatch.setattr(
+        type(uk_latest), "require_data_certification", lambda self, *a, **kw: None
+    )
+
+    # P0 #4: Reordered household_ids across years do not cross-contaminate managed scoping.
+    def _native_yr(yr, ids, state_fips):
+        return USSingleYearDataset(
+            time_period=yr,
+            person=pd.DataFrame(
+                {
+                    "person_id": ids,
+                    "person_household_id": ids,
+                    "person_tax_unit_id": ids,
+                    "person_family_id": ids,
+                    "person_spm_unit_id": ids,
+                    "person_marital_unit_id": ids,
+                    "age": [35, 35],
+                }
+            ),
+            household=pd.DataFrame(
+                {
+                    "household_id": ids,
+                    "household_weight": [1.0, 1.0],
+                    "state_fips": state_fips,
+                }
+            ),
+            spm_unit=pd.DataFrame({"spm_unit_id": ids}),
+            family=pd.DataFrame({"family_id": ids}),
+            tax_unit=pd.DataFrame({"tax_unit_id": ids}),
+            marital_unit=pd.DataFrame({"marital_unit_id": ids}),
+        )
+
+    history = USMultiYearDataset(
+        datasets=[
+            _native_yr(2025, [1, 2], [36, 6]),
+            _native_yr(2026, [2, 1], [36, 6]),
+        ]
+    )
+    with pytest.raises(
+        ValueError, match="Managed scoping requires the same ordered cohort every year"
+    ):
+        scope_native_history(
+            history, RowFilterStrategy(variable_name="state_fips", variable_value=36)
+        )
+
+    # P0 #3: state_name=7 is DC (FIPS 11) and county_str="New York County, NY" resolves cleanly.
+    def _mk_us_1(name, hh_extra):
+        ids = [1]
+        weights = [1.0]
+        return PolicyEngineUSDataset(
+            name=name,
+            description=name,
+            year=2026,
+            data=USYearData(
+                person=MicroDataFrame(
+                    {
+                        "person_id": ids,
+                        "person_weight": weights,
+                        "age": [35.0],
+                        "employment_income": [60_000.0],
+                        "person_household_id": ids,
+                        "person_spm_unit_id": ids,
+                        "person_family_id": ids,
+                        "person_tax_unit_id": ids,
+                        "person_marital_unit_id": ids,
+                    }
+                ),
+                household=MicroDataFrame(
+                    {"household_id": ids, "household_weight": weights, **hh_extra}
+                ),
+                spm_unit=MicroDataFrame(
+                    {"spm_unit_id": ids, "spm_unit_weight": weights}
+                ),
+                family=MicroDataFrame({"family_id": ids, "family_weight": weights}),
+                tax_unit=MicroDataFrame(
+                    {"tax_unit_id": ids, "tax_unit_weight": weights}
+                ),
+                marital_unit=MicroDataFrame(
+                    {"marital_unit_id": ids, "marital_unit_weight": weights}
+                ),
+            ),
+        )
+
+    sim_dc = Simulation(
+        dataset=_mk_us_1("r59_dc", {"state_name": [7]}),
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="state_fips", variable_value=11
+        ),
+    )
+    assert len(us_latest._scoped_input_tables(sim_dc)["household"]) == 1
+
+    sim_nyc_str = Simulation(
+        dataset=_mk_us_1("r59_cstr", {"county_str": ["New York County, NY"]}),
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="county_fips", variable_value="36061"
+        ),
+    )
+    assert len(us_latest._scoped_input_tables(sim_nyc_str)["household"]) == 1
+
+    # P1 #1 & #2: UK scoping preserves row-wise canonical+alias LA codes and partial observed IDs.
+    person2 = MicroDataFrame(
+        {
+            "person_id": [1, 2],
+            "person_weight": [1.0, 1.0],
+            "age": [35.0, 35.0],
+            "employment_income": [50_000.0, 50_000.0],
+            "person_benunit_id": [1, 2],
+            "person_household_id": [1, 2],
+        }
+    )
+    benunit2 = MicroDataFrame({"benunit_id": [1, 2], "benunit_weight": [1.0, 1.0]})
+    hh_alias = MicroDataFrame(
+        {
+            "household_id": [1, 2],
+            "household_weight": [1.0, 1.0],
+            "council_tax": [2_000.0, 2_000.0],
+            "rent": [0.0, 0.0],
+            "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+            "local_authority_code": ["", "E09000001"],
+            "la_code_oa": ["S12000036", ""],
+        }
+    )
+    ds_alias = PolicyEngineUKDataset(
+        name="r59_uk_alias_coalesce",
+        description="Round 59 UK canonical + alias LA scoping",
+        year=2026,
+        data=UKYearData(person=person2, benunit=benunit2, household=hh_alias),
+    )
+    sim_uk_alias = Simulation(
+        dataset=ds_alias,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    sim_uk_alias.ensure()
+    assert sim_uk_alias.output_dataset.data.household["household_id"].tolist() == [1]
+
+    person1 = MicroDataFrame(
+        {
+            "person_id": [1],
+            "person_weight": [1.0],
+            "age": [35.0],
+            "employment_income": [50_000.0],
+            "person_benunit_id": [1],
+            "person_household_id": [1],
+        }
+    )
+    benunit1 = MicroDataFrame({"benunit_id": [1], "benunit_weight": [1.0]})
+    obs_hh1 = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": ["S00135307"],
+        }
+    )
+    tgt_hh2 = MicroDataFrame(
+        {
+            "household_id": [1, 2],
+            "household_weight": [1.0, 1.0],
+            "council_tax": [2_000.0, 2_000.0],
+            "rent": [0.0, 0.0],
+            "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+            "oa_code": ["", "E00000001"],
+        }
+    )
+    ds_partial = PolicyEngineUKDataset(
+        name="r59_uk_partial_obs",
+        description="Round 59 UK partial observed ID carry-forward",
+        year=2026,
+        data_year=2024,
+        data=UKYearData(person=person2, benunit=benunit2, household=tgt_hh2),
+        data_year_data=UKYearData(person=person1, benunit=benunit1, household=obs_hh1),
+    )
+    sim_uk_partial = Simulation(
+        dataset=ds_partial,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    sim_uk_partial.ensure()
+    assert sim_uk_partial.output_dataset.data.household["household_id"].tolist() == [1]
