@@ -60,7 +60,7 @@ def _calculate_decile_impact_values(
     *,
     decile: int,
 ) -> _DecileImpactValues:
-    """Calculate household-weighted statistics for one decile."""
+    """Calculate survey-weighted statistics for one decile."""
     in_decile = analysis.included & analysis.groups.eq(decile).fillna(False).to_numpy(
         dtype=bool
     )

@@ -63,6 +63,14 @@ def _get_household_sizes(baseline_data: Any) -> np.ndarray:
     return people_count
 
 
+def _household_effective_weights(
+    household_weight: np.ndarray, household_sizes: np.ndarray
+) -> np.ndarray:
+    """Return the rounded household products used for reporting and validation."""
+    with np.errstate(over="ignore", under="ignore"):
+        return household_weight * household_sizes
+
+
 def _get_decile_weights(
     baseline_data: Any,
     *,
@@ -77,8 +85,7 @@ def _get_decile_weights(
         return analysis_weight, analysis_weight.copy()
 
     people_count = _get_household_sizes(baseline_data)
-    with np.errstate(over="ignore"):
-        return analysis_weight, analysis_weight * people_count
+    return analysis_weight, _household_effective_weights(analysis_weight, people_count)
 
 
 def _integer_weight_units(weights: np.ndarray) -> Iterator[int]:
@@ -279,8 +286,10 @@ def calculate_decile_groups(
     intentionally exclude rows from reported groups. Shared analysis code can
     pass ``validated_effective_weight`` to supply the effective weights directly.
     When computed from household columns, grouping uses exact products of
-    survey weights and household sizes. When finite rankings exist, their
-    total effective weight must be positive.
+    survey weights and household sizes. Computed grouping requires a positive
+    total effective weight across all rows. When finite rankings exist, their
+    total effective weight must be positive. For households, both checks use
+    the floating-point products used by intra-decile aggregation.
     """
 
     if quantiles < 1:
@@ -304,9 +313,12 @@ def calculate_decile_groups(
             )
         _validate_nonnegative_finite(ranking_weight, name="Effective grouping weights")
 
-    positive_weight = ranking_weight > 0
-    if household_sizes is not None:
-        positive_weight &= household_sizes > 0
+    if household_sizes is None:
+        positive_weight = ranking_weight > 0
+    else:
+        positive_weight = (
+            _household_effective_weights(ranking_weight, household_sizes) > 0
+        )
     if not np.any(positive_weight):
         raise ValueError("Effective grouping weights must have a positive total")
 

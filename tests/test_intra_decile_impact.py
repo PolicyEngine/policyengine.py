@@ -1517,16 +1517,48 @@ def make_household_simulation(monkeypatch):
 @pytest.mark.parametrize(
     "compute_impacts", [calculate_decile_impacts, compute_intra_decile_impacts]
 )
+@pytest.mark.parametrize(
+    ("baseline_incomes", "reform_incomes", "weights", "sizes", "error"),
+    [
+        pytest.param(
+            [100, np.nan],
+            [110, np.nan],
+            [2, 3],
+            [0, 1],
+            "Finite ranking values must have a positive effective weight total",
+            id="zero-household-size",
+        ),
+        pytest.param(
+            [100, 200],
+            [110, 220],
+            [np.nextafter(0.0, 1.0)] * 2,
+            [0.5, 0.5],
+            "Effective grouping weights must have a positive total",
+            id="all-household-products-underflow",
+        ),
+        pytest.param(
+            [100, np.nan],
+            [110, np.nan],
+            [np.nextafter(0.0, 1.0), 3],
+            [0.5, 1],
+            "Finite ranking values must have a positive effective weight total",
+            id="finite-ranking-household-product-underflows",
+        ),
+    ],
+)
 def test_public_decile_outputs_reject_zero_weight_on_finite_rankings(
-    compute_impacts, make_household_simulation
+    compute_impacts,
+    make_household_simulation,
+    baseline_incomes,
+    reform_incomes,
+    weights,
+    sizes,
+    error,
 ):
-    baseline = make_household_simulation([100, np.nan], [2, 3], [0, 1])
-    reform = make_household_simulation([110, np.nan], [2, 3], [0, 1])
+    baseline = make_household_simulation(baseline_incomes, weights, sizes)
+    reform = make_household_simulation(reform_incomes, weights, sizes)
 
-    with pytest.raises(
-        ValueError,
-        match="^Finite ranking values must have a positive effective weight total$",
-    ):
+    with pytest.raises(ValueError, match=f"^{error}$"):
         compute_impacts(baseline_simulation=baseline, reform_simulation=reform)
 
 

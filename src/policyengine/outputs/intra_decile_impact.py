@@ -4,15 +4,16 @@ Computes the distribution of income change categories within each decile.
 Each row represents one decile (1-10) or the overall result (decile=0),
 with five proportion columns summing to ~1.0.
 
-The five categories classify households by their percentage income change:
+Percentage income changes determine the category.
+
   - lose_more_than_5pct:  change <= -5%
   - lose_less_than_5pct:  -5% < change <= -0.1%
   - no_change:            -0.1% < change <= 0.1%
   - gain_less_than_5pct:  0.1% < change <= 5%
   - gain_more_than_5pct:  change > 5%
 
-Proportions are people-weighted (using household_count_people *
-household_weight) so they reflect the share of people, not households.
+Proportions use effective weights. For households, multiply the survey weight
+by the number of people in the household. Other entities use their survey weight.
 """
 
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ _INTRA_DECILE_RESULT_COLUMNS = [
 
 @dataclass(frozen=True)
 class _IntraDecileImpactValues:
-    """People-weighted category proportions for one selected population."""
+    """Category proportions based on effective weights for one population."""
 
     lose_more_than_5pct: Optional[float]
     lose_less_than_5pct: Optional[float]
@@ -139,8 +140,11 @@ def _calculate_intra_decile_values(
 
 
 class IntraDecileImpact(Output):
-    """Single decile's intra-decile impact — proportion of people in each
-    income change category."""
+    """Proportions in each income change category for a decile.
+
+    For households, the effective weight is the survey weight multiplied by the
+    number of people in the household. Other entities use their survey weight.
+    """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
