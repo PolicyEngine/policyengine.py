@@ -2190,9 +2190,10 @@ def test_an_output_saved_before_the_series_check_is_run_again(monkeypatch, tmp_p
 def test_ordinary_run_reuses_history_cached_in_the_selected_data_folder(
     monkeypatch, tmp_path, release_folder
 ):
-    """With both years cached in the caller's data folder, a run needs no download."""
+    """With both years cached in the caller's data folder, a run downloads no file."""
     from policyengine.core import Simulation
 
+    online = materialization.requests.get
     us_model, us_datasets, shas = _serve_two_year_annual_family(
         monkeypatch, tmp_path, {}
     )
@@ -2238,7 +2239,13 @@ def test_ordinary_run_reuses_history_cached_in_the_selected_data_folder(
         )
 
     def offline(url, **kwargs):
-        raise AssertionError(f"downloaded {url}")
+        # Dataset files must come from the cache. Other requests, such as the
+        # data release manifest that run()'s certification reads (once per
+        # process), go through as in every other run test, so this test does
+        # not depend on an earlier one having cached it.
+        if ".h5" in url:
+            raise AssertionError(f"downloaded {url}")
+        return online(url, **kwargs)
 
     monkeypatch.setattr(materialization.requests, "get", offline)
     monkeypatch.setattr(materialization, "get_release_manifest", lambda c: manifest)
