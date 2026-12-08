@@ -114,6 +114,36 @@ def test_annual_manifest_accepts_base_only_family():
     assert manifest.dataset_years == {"populace_us_2024": {2024: "populace_us_2024"}}
 
 
+def _stamp_materialization(
+    path, year, base_year=2024, totals=None, indices=None, version=None, **changes
+):
+    """Write the record a projected year file carries of its engine and series."""
+    import importlib.metadata
+    import json
+
+    import h5py
+
+    record = {
+        "engine": {
+            "package": "policyengine-us",
+            "version": version or importlib.metadata.version("policyengine-us"),
+        },
+        "year": year,
+        "base_year": base_year,
+        "totals": totals or {},
+        "indices": indices or {},
+        **changes,
+    }
+    with h5py.File(path, "a") as stream:
+        if "policyengine_annual_materialization" in stream:
+            del stream["policyengine_annual_materialization"]
+        stream.create_dataset(
+            "policyengine_annual_materialization",
+            data=json.dumps(record),
+            dtype=h5py.string_dtype("utf-8"),
+        )
+
+
 def _annual_source(tmp_path, year):
     import pandas as pd
 
@@ -126,6 +156,8 @@ def _annual_source(tmp_path, year):
     original.save()
     with pd.HDFStore(original.filepath, "a") as store:
         store["_time_period"] = pd.Series([year])
+    if year > 2024:
+        _stamp_materialization(original.filepath, year)
     return original, DatasetSource(
         source_uri=f"hf://example/repo/annual-{year}.h5@release", path=original.filepath
     )
@@ -261,6 +293,7 @@ def test_managed_annual_uses_exact_multiyear_inputs_and_preserves_explicit_defau
     monkeypatch, tmp_path
 ):
     import importlib
+    import importlib.metadata
     import sys
     from types import SimpleNamespace
 
@@ -302,6 +335,9 @@ def test_managed_annual_uses_exact_multiyear_inputs_and_preserves_explicit_defau
             single.person, pd.DataFrame(originals[year].data.person), check_exact=True
         )
     assert set(sim.policyengine_bundle["annual_datasets"]) == {"2024", "2025"}
+    assert sim.policyengine_bundle["annual_materialized_for"] == {
+        "2025": importlib.metadata.version("policyengine-us")
+    }
     assert sim.policyengine_bundle["annual_input_bytes"] > 0
     assert sim.calc(variable_name="age", period=2025) == 2025
     with pytest.raises(ValueError, match="coverage"):
@@ -372,6 +408,8 @@ def test_real_managed_microsimulation_uses_each_annual_input_without_extension(
             for entity, frame in frames.items():
                 store[entity] = frame
             store["_time_period"] = pd.Series([year])
+        if year > 2024:
+            _stamp_materialization(path, year)
         sources[year] = DatasetSource(
             source_uri=f"hf://policyengine/populace-us/annual/populace_us_{year}.h5@annual-release",
             path=str(path),
@@ -522,7 +560,7 @@ def test_annual_region_filter_keeps_weights_and_rejects_positional_replacement(
 
     us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
     _, source = _annual_source(tmp_path, 2025)
-    dataset = _annual_dataset(source, "populace_us_2024", 2025)
+    dataset = _annual_dataset(source, "populace_us_2024", 2025, base_year=2024)
     scoped = RowFilterStrategy(variable_name="state_fips", variable_value=6).apply(
         entity_data=dataset.data.entity_data,
         group_entities=us_model.US_GROUP_ENTITIES,
@@ -805,6 +843,8 @@ def _serve_two_year_annual_family(monkeypatch, tmp_path, person_columns):
             for entity, frame in frames.items():
                 store[entity] = frame
             store["_time_period"] = pd.Series([year])
+        if year > 2024:
+            _stamp_materialization(path, year)
         shas[year] = hashlib.sha256(path.read_bytes()).hexdigest()
         uri = (
             f"hf://policyengine/populace-us/annual/populace_us_{year}.h5@annual-release"
@@ -922,3 +962,244 @@ def test_both_annual_routes_refuse_a_legacy_spm_history_source(monkeypatch, tmp_
         us_model.managed_microsimulation(dataset="populace_us_2024", years=[2025])
     with pytest.raises(ValueError, match="do not support legacy SPM declarations"):
         Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest).run()
+
+
+def test_annual_years_at_one_repository_path_never_share_a_cache_entry(
+    monkeypatch, tmp_path
+):
+    """A run loads several years at once, so each year keeps its own cached file."""
+    import hashlib
+    from pathlib import Path
+
+    contents = {2024: b"base year bytes", 2025: b"projected year bytes"}
+    payload = annual_manifest().model_dump(mode="json")
+    for year, content in contents.items():
+        payload["datasets"][f"populace_us_{year}"].update(
+            path="annual/populace_us.h5",
+            revision=f"release-{year}",
+            sha256=hashlib.sha256(content).hexdigest(),
+        )
+    payload["datasets"]["plain"] = {
+        "path": "plain.h5",
+        "revision": "plain-release",
+        "sha256": "c" * 64,
+    }
+    manifest = CountryReleaseManifest.model_validate(payload)
+    specs = {
+        year: materialization._resolve_bundle_dataset(
+            "us", f"populace_us_{year}", data_dir=tmp_path, manifest=manifest
+        )
+        for year in contents
+    }
+    assert specs[2024].destination != specs[2025].destination
+    for spec in specs.values():
+        assert spec.destination.name == "populace_us.h5"
+        assert spec.destination.is_relative_to(
+            tmp_path / materialization.ANNUAL_SOURCE_CACHE_DIR
+        )
+    # An artifact outside every annual family keeps its release-path cache.
+    plain = materialization._resolve_bundle_dataset(
+        "us", "plain", data_dir=tmp_path, manifest=manifest
+    )
+    assert plain.destination == tmp_path / "plain.h5"
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, content):
+            self.content = content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield self.content
+
+    def get(url, **kwargs):
+        return Response(contents[2024 if "release-2024" in url else 2025])
+
+    monkeypatch.setattr(materialization.requests, "get", get)
+    loaded = {
+        year: materialization._reuse_or_download_bundle_files(spec)
+        for year, spec in specs.items()
+    }
+    # Fetching 2025 leaves the 2024 file in place.
+    for year, result in loaded.items():
+        assert Path(result.path).read_bytes() == contents[year]
+
+
+def test_annual_caches_refuse_outputs_a_fresh_run_would_refuse(monkeypatch, tmp_path):
+    """Neither cache serves an output whose inputs a fresh run now refuses."""
+    import policyengine.tax_benefit_models.us.legacy_spm.registry as registry
+    from policyengine.core import Simulation, StaleOutputError
+
+    us_model, us_datasets, shas = _serve_two_year_annual_family(
+        monkeypatch, tmp_path, {}
+    )
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2025]
+            ).values()
+        )
+    )
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "resolve_entity_variables",
+        lambda self, simulation: {"person": ["age"]},
+    )
+    ran = Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest)
+    ran.run()
+    ran.save()
+
+    def fresh():
+        return Simulation(
+            id=ran.id, dataset=annual, tax_benefit_model_version=us_model.us_latest
+        )
+
+    assert us_model.us_latest._matches_cached_output(fresh(), ran)
+    fresh().load()
+
+    # The 2024 history file is registered as a legacy SPM source after the run.
+    fixture = registry.LegacySPMSource(
+        name="fixture-2024",
+        source_sha256=shas[2024],
+        spm_universe_rule="acs_household_population",
+    )
+    monkeypatch.setattr(
+        registry, "LEGACY_SPM_SOURCES", (*registry.LEGACY_SPM_SOURCES, fixture)
+    )
+    assert not us_model.us_latest._matches_cached_output(fresh(), ran)
+    with pytest.raises(StaleOutputError, match="cannot be reused"):
+        fresh().load()
+    with pytest.raises(ValueError, match="do not support legacy SPM declarations"):
+        fresh().run()
+
+
+def test_projected_year_files_must_match_the_installed_engines_series(tmp_path):
+    """A year file is read only under the series it was materialized with."""
+    import h5py
+    from policyengine_core.parameters.operations.get_parameter import get_parameter
+    from policyengine_us.system import system
+
+    from policyengine.tax_benefit_models.us.datasets import (
+        _validate_annual_materialization,
+    )
+
+    def series(name):
+        parameter = get_parameter(system.parameters, name)
+        return {str(year): float(parameter(f"{year}-01-01")) for year in (2024, 2025)}
+
+    totals = {
+        "calibration.gov.cbo.social_security": series(
+            "calibration.gov.cbo.social_security"
+        )
+    }
+    indices = {"gov.bls.cpi.cpi_u": series("gov.bls.cpi.cpi_u")}
+    _, source = _annual_source(tmp_path, 2025)
+    path = source.path
+
+    # The base year is the certified base and carries no record.
+    assert _validate_annual_materialization(path, 2024, 2024) is None
+    # Another engine version with the same series loads, and is reported.
+    _stamp_materialization(
+        path, 2025, totals=totals, indices=indices, version="0.0.0-other"
+    )
+    record = _validate_annual_materialization(path, 2025, 2024)
+    assert record["engine"]["version"] == "0.0.0-other"
+
+    changed = {name: dict(values) for name, values in totals.items()}
+    changed["calibration.gov.cbo.social_security"]["2025"] *= 1.001
+    _stamp_materialization(path, 2025, totals=changed, indices=indices)
+    with pytest.raises(
+        ValueError, match="series 'calibration.gov.cbo.social_security' is"
+    ):
+        _validate_annual_materialization(path, 2025, 2024)
+
+    for stamp, error in (
+        (
+            {
+                "totals": {
+                    "calibration.gov.cbo.no_such_series": series("gov.bls.cpi.cpi_u")
+                }
+            },
+            "does not have",
+        ),
+        (
+            {
+                "indices": {
+                    "gov.bls.cpi.cpi_u": {"2025": indices["gov.bls.cpi.cpi_u"]["2025"]}
+                }
+            },
+            "without its 2024 and 2025 values",
+        ),
+        ({"base_year": 2023}, "no readable materialization record"),
+        ({"engine": {"package": "policyengine-uk", "version": "1"}}, "no readable"),
+    ):
+        _stamp_materialization(path, 2025, **stamp)
+        with pytest.raises(ValueError, match=error):
+            _validate_annual_materialization(path, 2025, 2024)
+    _stamp_materialization(path, 2026)
+    with pytest.raises(ValueError, match="no readable materialization record"):
+        _validate_annual_materialization(path, 2025, 2024)
+    with h5py.File(path, "a") as stream:
+        del stream["policyengine_annual_materialization"]
+    with pytest.raises(ValueError, match="no readable materialization record"):
+        _validate_annual_materialization(path, 2025, 2024)
+
+
+def test_both_annual_routes_refuse_a_year_file_with_other_series(monkeypatch, tmp_path):
+    """Neither route loads a projected year whose series the engine does not share."""
+    import importlib
+
+    import policyengine_us
+
+    import policyengine.tax_benefit_models.us.datasets as us_datasets
+
+    us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
+    _, first = _annual_source(tmp_path, 2024)
+    _, second = _annual_source(tmp_path, 2025)
+    _stamp_materialization(
+        second.path,
+        2025,
+        indices={"gov.bls.cpi.cpi_u": {"2024": 1.0, "2025": 1.0}},
+    )
+    sources = {2024: first, 2025: second}
+    for module in (us_model, us_datasets):
+        monkeypatch.setattr(
+            module, "get_release_manifest", lambda country: annual_manifest()
+        )
+        monkeypatch.setattr(
+            module,
+            "materialize_dataset",
+            lambda *args, **kwargs: sources[kwargs["year"]],
+        )
+    with pytest.raises(ValueError, match="series 'gov.bls.cpi.cpi_u' is"):
+        us_datasets.ensure_datasets(years=[2025], data_folder=str(tmp_path))
+
+    class Unbuilt:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("The engine was built from a refused year file.")
+
+    monkeypatch.setattr(policyengine_us, "Microsimulation", Unbuilt)
+    with pytest.raises(ValueError, match="series 'gov.bls.cpi.cpi_u' is"):
+        us_model.managed_microsimulation(years=[2025])
+
+
+def test_manifest_without_annual_families_serializes_without_dataset_years():
+    """Non-annual releases keep the payload, and so the digests, they had before."""
+    payload = annual_manifest().model_dump(mode="json")
+    assert "dataset_years" in payload
+    del payload["dataset_years"]
+    plain = CountryReleaseManifest.model_validate(payload)
+    assert plain.dataset_years == {}
+    assert "dataset_years" not in plain.model_dump(mode="json")
+    assert "dataset_years" not in plain.model_dump()
+    assert "dataset_years" not in plain.model_dump_json()
+    assert CountryReleaseManifest.model_validate(plain.model_dump(mode="json")) == plain

@@ -599,6 +599,16 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 raise StaleOutputError(
                     "Saved US simulation uses different annual input pins"
                 )
+            from policyengine.tax_benefit_models.us.datasets import (
+                _annual_history_problem,
+            )
+
+            # A fresh run would refuse these inputs, so no saved output serves them.
+            annual_problem = _annual_history_problem(simulation.dataset)
+            if annual_problem is not None:
+                raise StaleOutputError(
+                    f"Saved US simulation cannot be reused: {annual_problem}"
+                )
             receipt = SPMProvenance.model_validate(recorded["provenance"])
             # Outputs saved before stored inputs were mapped onto renamed
             # live inputs were calculated without them (for example with

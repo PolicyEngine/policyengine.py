@@ -492,6 +492,15 @@ class CountryReleaseManifest(BaseModel):
         """Resolve a public selector to the key recorded in this bundle."""
         return resolve_bundled_dataset_key(self.country_id, dataset, self.datasets)
 
+    @model_serializer(mode="wrap")
+    def _omit_empty_dataset_years(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # A release without annual families serializes as it did before they
+        # existed, so its digests, TRACE records and mirrors do not change.
+        data = handler(self)
+        if isinstance(data, dict) and not self.dataset_years:
+            data.pop("dataset_years", None)
+        return data
+
     @model_validator(mode="after")
     def validate_dataset_years(self):
         if self.dataset_years and self.country_id != "us":

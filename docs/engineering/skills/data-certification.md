@@ -617,7 +617,9 @@ gaps and omitted bases so formula lookbacks retain the complete input history.
 Do not use path templates or implicit extension for missing years. Keep the source base
 release and content identity in producer provenance separately. Certification
 validates this mapping and copies it into `data_releases.us.dataset_years`.
-It does not invent artifact pins or certify an unpublished candidate.
+It does not invent artifact pins or certify an unpublished candidate. A release
+manifest without annual families serializes with no `dataset_years` key, so its
+payload and digests stay as they were.
 
 Annual files use the existing single-year entity tables plus `_time_period`.
 The runtime requires that stored year to match the selected manifest year.
@@ -672,11 +674,40 @@ check. The wrapper performs one full entity load per annual file; its preliminar
 `_time_period` check reads only that small entry. `ensure_datasets` materializes
 only the requested files and does not load this history prefix.
 
-Annual files share the bundle source cache: each is cached under its release
-path and reused only while its SHA-256, and its metadata sidecar's SHA-256 when
-the manifest records one, match the manifest. Loading never rewrites annual
-native files, and annual families write no year files, so year-file stamps do
-not apply to them. Annual output cache keys also include the selected dataset,
+Each projected year file (every year after the family's base) carries a
+`policyengine_annual_materialization` record, a UTF-8 JSON string dataset in the
+H5 with these fields:
+
+- `engine`: `{"package": "policyengine-us", "version": ...}`, the engine the file
+  was materialized for.
+- `year` and `base_year`: the file's year and its family's base year.
+- `totals` and `indices`: the uprating series the file was solved against, each
+  `{parameter path: {year: value}}`, with each value read as
+  `parameter("<year>-01-01")` from the engine's baseline parameters. Each series
+  gives at least the base year and the file's year.
+
+Both annual routes refuse a projected file that has no readable record, whose
+record names another year or base, or whose series name a path the installed
+policyengine-us lacks or differ from its baseline values (relative tolerance
+1e-12). A file built under another engine version loads while its series still
+match, and `policyengine_bundle["annual_materialized_for"]` records the version
+each projected year names. The base file is the certified base and carries no
+record.
+
+A family whose history includes a registered legacy-SPM source is refused by
+`managed_microsimulation` and `Simulation.run()`, and neither output cache (in
+memory or on disk) serves an output for it, so no cache returns what a fresh run
+would refuse.
+
+Annual files have their own source cache entries. Each is cached under
+`.annual-sources/<key>/<release path>` in the data folder, where the key hashes
+the artifact's repository, repository type, path, revision, SHA-256 and metadata
+SHA-256. Two years at one release path and different revisions therefore never
+replace each other's file while a run loads both. The release-path guards apply
+inside the key folder, and a cached file is reused only while its SHA-256, and
+its metadata sidecar's SHA-256 when the manifest records one, match the
+manifest. Loading never rewrites annual native files, and annual families write
+no year files, so year-file stamps do not apply to them. Annual output cache keys also include the selected dataset,
 frozen history pins, and runtime identity, even when a caller reuses an explicit
 simulation ID.
 

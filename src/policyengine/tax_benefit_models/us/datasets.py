@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import tempfile
 import warnings
@@ -39,6 +40,7 @@ from policyengine.tax_benefit_models.us.legacy_inputs import (
 )
 from policyengine.tax_benefit_models.us.legacy_inputs import (
     RENAMES_RECORD_KEY,
+    _read_json_dataset,
     apply_legacy_input_renames_to_microsimulation,
     check_yearly_periods,
     pending_legacy_input_renames,
@@ -448,13 +450,125 @@ def _validate_annual_file_year(path: str, year: int) -> None:
             )
 
 
+#: H5 dataset holding, as UTF-8 JSON, the record a projected annual year file
+#: carries of the engine it was materialized for and the series it used.
+ANNUAL_MATERIALIZATION_H5_DATASET = "policyengine_annual_materialization"
+
+#: Relative tolerance for a recorded series value against the installed
+#: engine's. Values are float64 round-tripped through JSON, so equal series
+#: match exactly; the tolerance only absorbs representation noise.
+_SERIES_REL_TOL = 1e-12
+
+
+def _validate_annual_materialization(
+    path: str, year: int, base_year: int
+) -> Optional[dict]:
+    """Refuse a projected year file whose series differ from the installed engine's.
+
+    A family's base-year file is the certified base and carries no record.
+    Every later year file was materialized from that base for a named
+    policyengine-us version, with the uprating series it was solved against:
+    ``totals`` and ``indices``, each ``{parameter path: {year: value}}``, with
+    values read as ``parameter("<year>-01-01")``. The file is refused when it
+    carries no readable record, when the record does not describe this year
+    and base, or when any recorded value differs from the installed engine's
+    baseline value for that path and year, so its values are never read under
+    series they were not built for.
+
+    Returns:
+        The record for a projected year, or ``None`` for the base year.
+    """
+    if year == base_year:
+        return None
+    with h5py.File(path, "r") as file:
+        record = _read_json_dataset(file, ANNUAL_MATERIALIZATION_H5_DATASET)
+    engine = record.get("engine") if isinstance(record, dict) else None
+    if (
+        not isinstance(record, dict)
+        or not isinstance(engine, dict)
+        or engine.get("package") != "policyengine-us"
+        or not isinstance(engine.get("version"), str)
+        or record.get("year") != year
+        or record.get("base_year") != base_year
+        or not isinstance(record.get("totals"), dict)
+        or not isinstance(record.get("indices"), dict)
+    ):
+        raise ValueError(
+            f"Annual {year} file {path} has no readable materialization record "
+            f"for {year} from base {base_year} "
+            f"({ANNUAL_MATERIALIZATION_H5_DATASET}), so its series cannot be "
+            "checked against the installed engine"
+        )
+    built_for = engine["version"]
+    installed = importlib_metadata.version("policyengine-us")
+    for kind in ("totals", "indices"):
+        for name, values in record[kind].items():
+            from policyengine_core.parameters.operations.get_parameter import (
+                get_parameter,
+            )
+            from policyengine_us.system import system
+
+            if not isinstance(values, dict) or not {
+                str(base_year),
+                str(year),
+            } <= set(values):
+                raise ValueError(
+                    f"Annual {year} file {path} records {kind} series {name!r} "
+                    f"without its {base_year} and {year} values"
+                )
+            try:
+                parameter = get_parameter(system.parameters, name)
+            except ValueError as error:
+                raise ValueError(
+                    f"Annual {year} file {path} was materialized for "
+                    f"policyengine-us {built_for} with series {name!r}, which "
+                    f"the installed policyengine-us {installed} does not have"
+                ) from error
+            for value_year, recorded in values.items():
+                try:
+                    current = float(parameter(f"{int(value_year)}-01-01"))
+                    matches = math.isclose(
+                        current, float(recorded), rel_tol=_SERIES_REL_TOL, abs_tol=0
+                    )
+                except (TypeError, ValueError):
+                    current, matches = None, False
+                if not matches:
+                    raise ValueError(
+                        f"Annual {year} file {path} was materialized for "
+                        f"policyengine-us {built_for}: its {kind} series "
+                        f"{name!r} is {recorded!r} in {value_year}, but the "
+                        f"installed policyengine-us {installed} gives {current!r}. "
+                        "Use the engine it was materialized for, or a release "
+                        "materialized for this engine."
+                    )
+    return record
+
+
+def _annual_history_problem(dataset: Any) -> Optional[str]:
+    """Why an annual dataset can neither run nor reuse a saved output, if so.
+
+    ``run()`` and both output caches (in memory and on disk) ask this, so no
+    cache serves an output that a fresh run would refuse.
+    """
+    metadata = getattr(dataset, "metadata", None) or {}
+    if not metadata.get("annual_dataset_family"):
+        return None
+    for reference in (metadata.get("annual_input_sources") or {}).values():
+        if legacy_spm_source(reference.get("sha256")) is not None:
+            return "Annual dataset families do not support legacy SPM declarations."
+    return None
+
+
 def _annual_dataset(
     source: DatasetSource,
     family: str,
     year: int,
     input_sources: Optional[dict] = None,
+    *,
+    base_year: int,
 ) -> PolicyEngineUSDataset:
     _validate_annual_file_year(source.path, year)
+    _validate_annual_materialization(source.path, year, base_year)
     identity = hashlib.sha256(
         json.dumps(
             {
@@ -579,6 +693,9 @@ def create_datasets(
                     family,
                     year,
                     input_sources=_annual_input_sources(manifest, dataset, year),
+                    base_year=min(
+                        _dataset_years(manifest, dataset, include_history=True)
+                    ),
                 )
             continue
         # A bundle URI supplied by a region registry selects the same source

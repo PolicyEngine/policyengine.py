@@ -32,9 +32,11 @@ from .datasets import (
     PolicyEngineUSDataset,
     USYearData,
     _annual_dataset,
+    _annual_history_problem,
     _annual_input_sources,
     _require_self_contained_hdf5,
     _validate_annual_file_year,
+    _validate_annual_materialization,
     _validate_annual_tables,
     _validate_entity_ids,
 )
@@ -359,6 +361,9 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
     ) -> bool:
         if cached.output_dataset is None:
             return False
+        # A fresh run would refuse these inputs, so no cached output serves them.
+        if _annual_history_problem(simulation.dataset) is not None:
+            return False
         identity = cached.output_dataset.metadata.get("output_identity")
         return identity == self._output_cache_identity(simulation, identity)
 
@@ -389,15 +394,9 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             raise ValueError(
                 "Annual national datasets require row filters; positional weight replacement lacks certified year and ID alignment"
             )
-        if annual_family and any(
-            legacy_spm_source(reference.get("sha256")) is not None
-            for reference in (
-                dataset.metadata.get("annual_input_sources") or {}
-            ).values()
-        ):
-            raise ValueError(
-                "Annual dataset families do not support legacy SPM declarations."
-            )
+        annual_problem = _annual_history_problem(dataset)
+        if annual_problem is not None:
+            raise ValueError(annual_problem)
         scoped_data = self._scoped_input_tables(simulation)
         source_dataset = dataset
 
@@ -906,7 +905,12 @@ def _ordinary_annual_inputs(source_dataset, scoped_dataset):
                 raise ValueError(
                     f"Annual {year} input no longer matches recorded history pins"
                 )
-            earlier = _annual_dataset(source, reference["dataset"], year)
+            earlier = _annual_dataset(
+                source,
+                reference["dataset"],
+                year,
+                base_year=min(int(input_year) for input_year in references),
+            )
             _validate_annual_tables(
                 source_dataset.data.entity_data, earlier.data.entity_data, year
             )
@@ -1031,6 +1035,7 @@ def _annual_managed_microsimulation(
     }
     singles = []
     sources = {}
+    materialized_for = {}
     for year in sorted(input_years):
         source = materialize_dataset(
             "us", input_years[year], year=year, allow_unmanaged=allow_unmanaged
@@ -1042,6 +1047,9 @@ def _annual_managed_microsimulation(
                 "Annual dataset families do not support legacy SPM declarations."
             )
         _validate_annual_file_year(source.path, year)
+        record = _validate_annual_materialization(source.path, year, min(input_years))
+        if record is not None:
+            materialized_for[str(year)] = record["engine"]["version"]
         single = USSingleYearDataset(file_path=source.path, time_period=year)
         if singles:
             _validate_annual_tables(
@@ -1080,6 +1088,9 @@ def _annual_managed_microsimulation(
         )
         for year, source in sources.items()
     }
+    # The policyengine-us version each projected year was materialized for;
+    # its series were checked against the installed engine's before loading.
+    microsim.policyengine_bundle["annual_materialized_for"] = materialized_for
     microsim.policyengine_bundle["annual_selected_years"] = selected_years
     microsim.policyengine_bundle["annual_loaded_years"] = sorted(sources)
     bytes_by_year = {

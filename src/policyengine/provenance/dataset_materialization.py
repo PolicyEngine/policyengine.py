@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import tempfile
 from dataclasses import dataclass
@@ -27,6 +29,12 @@ from .manifest import (
 
 DEFAULT_DATA_DIR = Path("./data")
 DOWNLOAD_TIMEOUT_SECONDS = 60
+
+#: Cache folder, under the data directory, for annual family artifacts. Each
+#: one is cached under a key of its immutable source identity, so two years
+#: of a family at one repository path but different revisions never share a
+#: cache entry (a run loads several years at once).
+ANNUAL_SOURCE_CACHE_DIR = ".annual-sources"
 
 
 class DatasetMaterializationError(ValueError):
@@ -116,6 +124,28 @@ def _bundle_destination(data_dir: Path, path: str) -> Path:
     return destination
 
 
+def _annual_source_key(
+    *,
+    repo_id: str,
+    repo_type: str,
+    path: str,
+    revision: str,
+    sha256: str,
+    metadata_sha256: Optional[str],
+) -> str:
+    """SHA-256 of an annual artifact's immutable source identity."""
+    identity = {
+        "repo_id": repo_id,
+        "repo_type": repo_type,
+        "path": path,
+        "revision": revision,
+        "sha256": sha256,
+        "metadata_sha256": metadata_sha256,
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
 def _resolve_bundle_dataset(
     country_id: str,
     dataset: Optional[str] = None,
@@ -138,19 +168,39 @@ def _resolve_bundle_dataset(
             f"Managed dataset {dataset_name!r} is missing a certified sha256."
         )
 
+    repo_id = reference.repo_id or country_manifest.data_package.repo_id
+    repo_type = reference.repo_type or country_manifest.data_package.repo_type
+    revision = reference.revision or _artifact_revision(country_manifest.data_package)
+    cache_root = data_dir
+    if any(
+        dataset_name in years.values()
+        for years in country_manifest.dataset_years.values()
+    ):
+        cache_root = (
+            data_dir
+            / ANNUAL_SOURCE_CACHE_DIR
+            / _annual_source_key(
+                repo_id=repo_id,
+                repo_type=repo_type,
+                path=reference.path,
+                revision=revision,
+                sha256=reference.sha256,
+                metadata_sha256=reference.metadata_sha256,
+            )
+        )
     return _BundleDatasetSpec(
         country_id=country_id,
         dataset=dataset_name,
         data_package_name=(
             reference.data_package_name or country_manifest.data_package.name
         ),
-        repo_id=reference.repo_id or country_manifest.data_package.repo_id,
-        repo_type=reference.repo_type or country_manifest.data_package.repo_type,
+        repo_id=repo_id,
+        repo_type=repo_type,
         path=reference.path,
-        revision=reference.revision
-        or _artifact_revision(country_manifest.data_package),
+        revision=revision,
         sha256=reference.sha256,
-        destination=_bundle_destination(data_dir, reference.path),
+        # The release-path guards apply within the annual key folder too.
+        destination=_bundle_destination(cache_root, reference.path),
         metadata_sha256=reference.metadata_sha256,
     )
 
