@@ -711,6 +711,14 @@ def test_state_assignment_drops_snap_amounts_and_keeps_stored_receipt_flags(capl
     assert "unaudited formula inputs: snap" in caplog.text
 
 
+def test_state_assignment_drops_and_logs_supplied_eitc(caplog):
+    people = in_state(one_person_households([40])).assign(eitc=100)
+    prepared = prepare_flat_file(people, year=YEAR, state="MD")
+
+    assert f"eitc__{YEAR}" not in prepared
+    assert "unaudited formula inputs: eitc." in caplog.text
+
+
 def test_boolean_text_preserves_household_head_and_spm_threshold():
     people = in_state(
         pd.DataFrame({**{column: [1, 1] for column in GROUP_COLUMNS}, "age": [17, 20]})
@@ -840,14 +848,36 @@ def test_other_entity_id_references_also_have_to_fit_the_model(name, reference):
         prepare_flat_file(people, year=YEAR)
 
 
+def _registry_id_names(variables):
+    names = set()
+    for name, variable in variables.items():
+        identifier = name
+        # Only the Idaho program prefix shares its spelling with the ID token.
+        if (variable.module_name or "").startswith("gov.states.id."):
+            identifier = name.removeprefix("id_")
+        if "id" in identifier.split("_") or name == "taxsim_taxsimid":
+            names.add(name)
+    return names
+
+
 def test_the_us_registry_classifies_every_id_named_variable():
-    id_names = {
-        name
-        for name in us_system.variables
-        if "id" in name.split("_") or name == "taxsim_taxsimid"
-    }
     assert ID_VARIABLES.isdisjoint(ENTITY_ID_REFERENCES)
-    assert id_names == ID_VARIABLES | ENTITY_ID_REFERENCES
+    assert (
+        _registry_id_names(us_system.variables) == ID_VARIABLES | ENTITY_ID_REFERENCES
+    )
+
+
+@pytest.mark.parametrize(
+    "name, example",
+    [
+        ("id_record", "person_id"),
+        ("id_tafi_claimant_id", "id_tafi_resources_eligible"),
+    ],
+)
+def test_the_us_registry_detects_unclassified_ids_and_references(name, example):
+    variables = {**us_system.variables, name: us_system.variables[example]}
+    unclassified = _registry_id_names(variables) - (ID_VARIABLES | ENTITY_ID_REFERENCES)
+    assert unclassified == {name}
 
 
 @pytest.mark.parametrize("zip_codes", [[77002, 77002.0], [77002.0, 77002]])
@@ -998,16 +1028,18 @@ def test_a_state_move_recalculates_snap_utility_allowance_and_logs_kept_inputs(c
 
 
 def test_a_state_move_uses_the_recalculated_maryland_local_eitc_rate():
-    people = one_person_households([40]).assign(
-        eitc=100, md_local_income_tax_before_credits=1000
-    )
+    people = one_person_households([40]).assign(employment_income_before_lsr=15_330)
     clean = pe.us.flat_file_microsimulation(people, year=YEAR, state="MD")
     stale = in_state(people, US_STATE_FIPS["MD"]).assign(
         county_fips="24510", md_applicable_local_tax_rate=0.032
     )
     moved = pe.us.flat_file_microsimulation(stale, year=YEAR, state="MD")
+    # 2024 federal EITC is $632 - ($15,330 - $10,330) * 7.65% = $249.50.
+    # The move replaces Baltimore City's 3.2% rate with Allegany County's 3.03%.
+    # $249.50 * 10 * 3.03% = $75.5985, below the local tax cap of $297.86415
+    # from ($15,330 - $2,299.50 standard deduction - $3,200 exemption) * 3.03%.
     expected = clean.calculate("md_local_eitc", YEAR).tolist()
-    assert expected == pytest.approx([30.30])
+    assert expected == pytest.approx([75.5985])
     assert moved.calculate("md_local_eitc", YEAR).tolist() == expected
 
 
@@ -1220,18 +1252,26 @@ def test_stored_location_inputs_match_a_clean_run(name, location_input_move):
 
 
 def test_state_assignment_preserves_oregon_provider_area_for_reimbursement():
-    people = one_person_households([0]).assign(
+    people = one_person_households([30, 0]).assign(
+        household_id=0,
+        tax_unit_id=0,
+        spm_unit_id=0,
+        family_id=0,
         state_fips=US_STATE_FIPS["OR"],
+        weekly_hours_worked_before_lsr=[30, 0],
         **{
             "or_erdc_provider_area__2024-06": "AREA_A",
             "or_erdc_provider_type__2024-06": "STANDARD_FAMILY",
-            "or_erdc_monthly_care_hours__2024-06": 158,
         },
     )
     sim = pe.us.flat_file_microsimulation(
         people, year=YEAR, state="OR", spm=NATIONAL_SPM
     )
-    assert sim.calculate("or_erdc_maximum_monthly_rate", "2024-06").tolist() == [1041]
+    rates = sim.calculate("or_erdc_maximum_monthly_rate", "2024-06")
+    # The caretaker's 30 work hours authorize 40 weekly hours. With travel,
+    # 40 * 1.25 * 4.3 = 215 monthly hours meets the 158-hour full-time threshold.
+    # The June 2024 Area A standard family infant rate is $1,041.
+    assert rates.tolist() == [0, 1_041]
 
 
 @pytest.mark.parametrize(
