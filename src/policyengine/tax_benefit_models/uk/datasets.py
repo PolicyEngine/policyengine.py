@@ -406,26 +406,79 @@ def create_datasets(
                 eff_oa = np.asarray(sim.calculate("oa_code", int(year)), dtype=str)
                 hh_df = year_data.household
                 if len(eff_oa) == len(hh_df) and len(eff_oa) > 0:
-                    if (
-                        "household_id" in hh_df.columns
-                        and "household_id" in sim.tax_benefit_system.variables
-                    ):
-                        sim_hh_ids = np.asarray(
-                            sim.calculate("household_id", int(year))
-                        )
-                        if len(sim_hh_ids) == len(eff_oa) and len(
-                            set(sim_hh_ids.tolist())
-                        ) == len(sim_hh_ids):
-                            oa_by_id = dict(zip(sim_hh_ids.tolist(), eff_oa.tolist()))
-                            oa_by_norm = {
-                                _normalize_id_key(k): v for k, v in oa_by_id.items()
-                            }
-                            eff_oa_aligned = [
-                                oa_by_id.get(
-                                    hid, oa_by_norm.get(_normalize_id_key(hid), "")
-                                )
-                                for hid in hh_df["household_id"].to_numpy().tolist()
-                            ]
+                    if "household_id" in hh_df.columns:
+                        pops = getattr(sim, "populations", None) or {}
+                        if "household" in pops and len(pops["household"].ids) == len(
+                            eff_oa
+                        ):
+                            sim_hh_ids = np.asarray(pops["household"].ids)
+                        elif "household_id" in sim.tax_benefit_system.variables:
+                            sim_hh_ids = np.asarray(
+                                sim.calculate("household_id", int(year))
+                            )
+                        else:
+                            sim_hh_ids = None
+                        if sim_hh_ids is not None and len(sim_hh_ids) == len(eff_oa):
+                            src_list = sim_hh_ids.tolist()
+                            tgt_list = hh_df["household_id"].to_numpy().tolist()
+                            src_idx = pd.Index(src_list)
+                            pos = (
+                                src_idx.get_indexer(tgt_list).copy()
+                                if src_idx.is_unique
+                                else np.full(len(tgt_list), -1, dtype=int)
+                            )
+                            if (pos < 0).any():
+                                used_s = set(pos[pos >= 0].tolist())
+                                rem_s = [
+                                    i for i in range(len(src_list)) if i not in used_s
+                                ]
+                                rem_t = [j for j, p in enumerate(pos.tolist()) if p < 0]
+                                s_by_str: dict[str, list[int]] = {}
+                                for i in rem_s:
+                                    s_by_str.setdefault(str(src_list[i]), []).append(i)
+                                t_raw_str: dict[str, set] = {}
+                                for j in rem_t:
+                                    t_raw_str.setdefault(str(tgt_list[j]), set()).add(
+                                        tgt_list[j]
+                                    )
+                                for j in rem_t:
+                                    sv = str(tgt_list[j])
+                                    cands = s_by_str.get(sv)
+                                    if (
+                                        cands
+                                        and len(cands) == 1
+                                        and len(t_raw_str.get(sv, ())) == 1
+                                    ):
+                                        pos[j] = cands[0]
+                            if (pos < 0).any():
+                                used_s = set(pos[pos >= 0].tolist())
+                                rem_s = [
+                                    i for i in range(len(src_list)) if i not in used_s
+                                ]
+                                rem_t = [j for j, p in enumerate(pos.tolist()) if p < 0]
+                                s_by_norm: dict = {}
+                                for i in rem_s:
+                                    s_by_norm.setdefault(
+                                        _normalize_id_key(src_list[i]), []
+                                    ).append(i)
+                                t_raw_norm: dict = {}
+                                for j in rem_t:
+                                    t_raw_norm.setdefault(
+                                        _normalize_id_key(tgt_list[j]), set()
+                                    ).add(tgt_list[j])
+                                for j in rem_t:
+                                    nv = _normalize_id_key(tgt_list[j])
+                                    cands = s_by_norm.get(nv)
+                                    if (
+                                        cands
+                                        and len(cands) == 1
+                                        and len(t_raw_norm.get(nv, ())) == 1
+                                    ):
+                                        pos[j] = cands[0]
+                            if (pos >= 0).all():
+                                eff_oa_aligned = eff_oa[pos].tolist()
+                            else:
+                                eff_oa_aligned = eff_oa.tolist()
                         else:
                             eff_oa_aligned = eff_oa.tolist()
                     else:

@@ -1166,3 +1166,63 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
         year=2026,
     )
     assert matched_r86_scoped["household"]["household_id"].tolist() == ["2"]
+
+    # Round 87 #7: create_datasets on ["1", "001"] with 2025 Scotland move and 2026 blank OA
+    # aligns effective OAs via populations["household"].ids (not int-coerced household_id)
+    # so English and Scottish tax jurisdictions are never swapped.
+    def _mk_r87_yr(y: int, oas: list[str]) -> UKSingleYearDataset:
+        return UKSingleYearDataset(
+            fiscal_year=y,
+            person=pd.DataFrame(
+                {
+                    "person_id": [11, 22],
+                    "person_benunit_id": [11, 22],
+                    "person_household_id": pd.Series(["1", "001"], dtype=object),
+                    "age": [35, 35],
+                    "employment_income": [50_000.0, 50_000.0],
+                }
+            ),
+            benunit=pd.DataFrame({"benunit_id": [11, 22]}),
+            household=pd.DataFrame(
+                {
+                    "household_id": pd.Series(["1", "001"], dtype=object),
+                    "oa_code": oas,
+                    "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+                    "council_tax": [0.0, 0.0],
+                    "rent": [0.0, 0.0],
+                    "household_weight": [1.0, 1.0],
+                }
+            ),
+        )
+
+    src_r87 = tmp_path / "r87_swap_oa.h5"
+    UKMultiYearDataset(
+        datasets=[
+            _mk_r87_yr(2024, ["E00000001", "E00000001"]),
+            _mk_r87_yr(2025, ["E00000001", "S00135307"]),
+            _mk_r87_yr(2026, ["", ""]),
+        ]
+    ).save(str(src_r87))
+    out_r87 = tmp_path / "out_r87"
+    create_datasets(
+        datasets=[str(src_r87)],
+        years=[2026],
+        data_folder=str(out_r87),
+        allow_unmanaged=True,
+    )
+    ds_r87 = load_datasets(
+        datasets=[str(src_r87)], years=[2026], data_folder=str(out_r87)
+    )["r87_swap_oa_2026"]
+    sim_r87 = WrapperSimulation(
+        dataset=ds_r87,
+        tax_benefit_model_version=PolicyEngineUKLatest(),
+    )
+    sim_r87.run()
+    tax_r87 = dict(
+        zip(
+            sim_r87.output_dataset.data.person["person_id"].tolist(),
+            sim_r87.output_dataset.data.person["income_tax"].tolist(),
+        )
+    )
+    assert float(tax_r87[11]) == pytest.approx(7_486.0, abs=1.0)
+    assert float(tax_r87[22]) == pytest.approx(8_982.05, abs=1.0)
