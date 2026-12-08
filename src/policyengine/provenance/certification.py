@@ -73,6 +73,7 @@ from policyengine.provenance.manifest import (
     HF_REQUEST_TIMEOUT_SECONDS,
     RELEASES_RECORD_NAME,
     RELEASES_RECORD_REVISION,
+    US_MICROCOSM_DATASET_ALIASES,
     DataReleaseArtifact,
     DataReleaseManifest,
     RegionalInputSurfaceEvidence,
@@ -83,6 +84,7 @@ from policyengine.provenance.manifest import (
     fetch_pypi_wheel_metadata,
     read_build_folder,
     release_build_id,
+    resolve_bundled_dataset_key,
 )
 from policyengine.provenance.manifest import (
     RELEASE_SCOPED_ARTIFACT_KINDS as RELEASE_SCOPED_ARTIFACT_KINDS,
@@ -1878,7 +1880,7 @@ def certification_strategy(
     country: str, data_producer: Optional[str] = None
 ) -> DataProducerCertificationStrategy:
     producer = data_producer or ("populace" if country == "uk" else "legacy")
-    if producer == "populace":
+    if producer in ("microcosm", "populace"):
         return MicrocosmDataProducerCertificationStrategy()
     if producer == "legacy":
         return LegacyDataProducerCertificationStrategy()
@@ -2025,11 +2027,13 @@ def certify_data_release(
         regional_compatibility_record=regional_compatibility_record,
     )
     previous_release = (bundle.get("data_releases") or {}).get(country) or {}
+    previous_datasets = previous_release.get("datasets") or {}
+    overlays = (bundle.get("dataset_overlays") or {}).get(country) or {}
+    previous_available = previous_datasets.keys() | overlays.keys()
     bundle.setdefault("data_releases", {})[country] = data_release
-    # Overlays may never shadow a certified name, so a release that certifies
+    # Overlays may never shadow an exact certified key, so a release that certifies
     # a name the bundle keeps as an overlay (a rollback to the release it came
     # from, or the dataset a national-first route carries) supersedes it.
-    overlays = (bundle.get("dataset_overlays") or {}).get(country) or {}
     superseded = shadowed_dataset_overlays(data_release, overlays)
     for name in superseded:
         del overlays[name]
@@ -2039,12 +2043,19 @@ def certify_data_release(
             f"Removed the dataset_overlays.{country} entries this release now "
             f"certifies: {', '.join(superseded)}.",
         ]
-    # A name the previous release certified, and neither the new release nor
-    # an overlay keeps, stops resolving. Say so, so that it can be re-added.
+    available = data_release["datasets"].keys() | overlays.keys()
+    previous_selectors = previous_available
+    if country == "us":
+        previous_selectors = previous_available | {
+            alias
+            for alias in US_MICROCOSM_DATASET_ALIASES
+            if resolve_bundled_dataset_key(country, alias, previous_available)
+            in previous_available
+        }
     dropped = sorted(
-        set(previous_release.get("datasets") or {})
-        - set(data_release["datasets"])
-        - set(overlays)
+        name
+        for name in previous_selectors
+        if resolve_bundled_dataset_key(country, name, available) not in available
     )
     if dropped:
         warnings = [

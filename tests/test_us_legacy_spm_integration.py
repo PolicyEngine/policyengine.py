@@ -13,13 +13,14 @@ synthetic households in California:
   whom the certified independence list marks independent.
 
 Without the declarations, units 2 and 5 have no classified adult and stop
-every SPM calculation. Synthetic files are served under the registered legacy
-source's identity by patching the materialiser, so nothing is downloaded.
+every SPM calculation. The tests serve synthetic files under the registered
+legacy source's identity without downloading artifacts.
 """
 
 from __future__ import annotations
 
 import importlib
+from functools import partial
 from pathlib import Path
 
 import h5py
@@ -41,6 +42,7 @@ from policyengine.outputs.poverty import (  # noqa: E402
     calculate_us_poverty_by_age,
     calculate_us_poverty_rates,
 )
+from policyengine.provenance import dataset_materialization, manifest  # noqa: E402
 from policyengine.provenance.dataset_materialization import (  # noqa: E402
     DatasetSource,
     MaterializedDataset,
@@ -73,6 +75,7 @@ from policyengine.tax_benefit_models.us.legacy_spm.registry import (  # noqa: E4
     MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263,
 )
 from policyengine.tax_benefit_models.us.model import PolicyEngineUSLatest  # noqa: E402
+from policyengine.utils.hashing import sha256_file  # noqa: E402
 
 # The ``us`` package's ``model`` attribute is the model version, not the module.
 us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
@@ -522,9 +525,11 @@ def test_saved_outputs_are_reused_only_under_the_same_declarations(tmp_path):
 # --- Legacy source files: year files, raw runs, managed simulations -------
 
 
-def _write_source(path) -> str:
+def _write_source(path, *, household_weight=1.0) -> str:
+    frames = _source_frames()
+    frames["household"]["household_weight"] = household_weight
     with pd.HDFStore(path, mode="w") as store:
-        for entity, frame in _source_frames().items():
+        for entity, frame in frames.items():
             store.put(entity, frame, format="table", data_columns=True)
         store.put("_time_period", pd.Series([2024]), format="table")
     return str(path)
@@ -598,18 +603,163 @@ class SimpleSources:
         self.requests = requests
 
 
-def test_year_files_carry_the_declarations_for_every_year(tmp_path, legacy_files):
+def _use_cached_bundle(tmp_path, monkeypatch, artifacts):
+    bundle = manifest.get_release_manifest("us").model_copy(
+        update={
+            "datasets": {
+                key: manifest.ArtifactPathReference(
+                    path=path.relative_to(tmp_path).as_posix(), sha256=sha256_file(path)
+                )
+                for key, path in artifacts.items()
+            },
+            "default_dataset": next(iter(artifacts)),
+            "certified_data_artifact": None,
+        }
+    )
+    for module in (manifest, dataset_materialization, us_datasets):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: bundle)
+    for module in (dataset_materialization, us_datasets):
+        monkeypatch.setattr(module, "_require_us_data_certification", lambda: None)
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("The source artifacts are already in the local cache")
+
+    monkeypatch.setattr(dataset_materialization.requests, "get", unexpected_download)
+
+
+@pytest.fixture(
+    params=[
+        (stored, suffix, stem)
+        for suffix, stem in (
+            ("us_2024", "national"),
+            ("us_2024_acs_local", "local_area"),
+        )
+        for stored in ("populace", "microcosm")
+    ],
+    ids=[
+        f"{pair}-stored-as-{stored}"
+        for pair in ("national", "local-area")
+        for stored in ("populace", "microcosm")
+    ],
+)
+def bundle_with_renamed_artifact(request, tmp_path, monkeypatch):
+    """Cache a synthetic artifact whose filename differs from its bundle key.
+
+    The bundle stores it under either spelling, so each test covers the
+    fallback from the other spelling in both directions.
+    """
+    stored, suffix, stem = request.param
+    source = Path(_write_source(tmp_path / f"{stem}.h5"))
+    _use_cached_bundle(tmp_path, monkeypatch, {f"{stored}_{suffix}": source})
+    return suffix, stem
+
+
+@pytest.mark.parametrize("operation", [create_datasets, load_datasets, ensure_datasets])
+@pytest.mark.parametrize(
+    "spelling",
+    ["populace", "microcosm", None],
+    ids=["populace", "microcosm", "default"],
+)
+def test_year_files_use_artifact_stem_keys(
+    tmp_path, bundle_with_renamed_artifact, operation, spelling
+):
+    suffix, stem = bundle_with_renamed_artifact
+    kwargs = {"years": [YEAR], "data_folder": str(tmp_path)}
+    if operation is load_datasets:
+        create_datasets(**kwargs)
+    if spelling is not None:
+        kwargs["datasets"] = [f"{spelling}_{suffix}"]
+
+    result = operation(**kwargs)
+
+    assert list(result) == [f"{stem}_{YEAR}"]
+    assert (
+        Path(result[f"{stem}_{YEAR}"].filepath) == tmp_path / f"{stem}_year_{YEAR}.h5"
+    )
+
+
+@pytest.mark.parametrize(
+    "build_as,load_as", [("populace", "microcosm"), ("microcosm", "populace")]
+)
+def test_year_files_are_reused_across_selectors(
+    tmp_path, monkeypatch, bundle_with_renamed_artifact, build_as, load_as
+):
+    suffix, stem = bundle_with_renamed_artifact
+    kwargs = {"years": [YEAR], "data_folder": str(tmp_path)}
+    (created,) = create_datasets(datasets=[f"{build_as}_{suffix}"], **kwargs).values()
+
+    def unexpected_rebuild(*args, **kwargs):
+        pytest.fail("The other selector must reuse the existing year file")
+
+    monkeypatch.setattr(us_datasets, "create_datasets", unexpected_rebuild)
+    (loaded,) = ensure_datasets(datasets=[f"{load_as}_{suffix}"], **kwargs).values()
+
+    assert (
+        Path(loaded.filepath)
+        == Path(created.filepath)
+        == tmp_path / f"{stem}_year_{YEAR}.h5"
+    )
+    assert loaded.metadata == created.metadata
+    pd.testing.assert_frame_equal(loaded.data.household, created.data.household)
+
+
+@pytest.mark.parametrize("weight", [1.0, 3.0], ids=["same-hash", "different-hash"])
+def test_same_stem_year_files_require_the_requested_bundle_source(
+    tmp_path, monkeypatch, weight
+):
+    from policyengine_us.data import economic_assumptions
+
+    monkeypatch.setattr(
+        economic_assumptions,
+        "extend_single_year_dataset",
+        partial(economic_assumptions.extend_single_year_dataset, end_year=2024),
+    )
+    monkeypatch.chdir(tmp_path)
+    first = tmp_path / "first" / "source.h5"
+    second = tmp_path / "second" / "source.h5"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    _write_source(first)
+    if weight == 1.0:
+        # Identical source bytes leave the URI as the only identity difference.
+        second.write_bytes(first.read_bytes())
+    else:
+        _write_source(second, household_weight=weight)
+    _use_cached_bundle(
+        tmp_path, monkeypatch, {"populace_us_2024": first, "microcosm_us_2024": second}
+    )
+    kwargs = {"years": [2024], "data_folder": str(tmp_path)}
+    created = create_datasets(datasets=["populace_us_2024"], **kwargs)["source_2024"]
+    assert created.data.household["household_weight"].tolist() == [1.0] * 4
+
+    with pytest.raises(ValueError, match="different source or runtime identity"):
+        load_datasets(datasets=["microcosm_us_2024"], **kwargs)
+
+    rebuilt = ensure_datasets(datasets=["microcosm_us_2024"], **kwargs)["source_2024"]
+    assert rebuilt.filepath == created.filepath
+    assert rebuilt.data.household["household_weight"].tolist() == [weight] * 4
+    loaded = load_datasets(datasets=["microcosm_us_2024"], **kwargs)["source_2024"]
+    assert loaded.data.household["household_weight"].tolist() == [weight] * 4
+
+
+@pytest.mark.parametrize(
+    "selector", ["populace_us_2024_acs_local", "microcosm_us_2024_acs_local"]
+)
+def test_year_files_carry_the_declarations_for_every_year(
+    tmp_path, legacy_files, selector
+):
     data_folder = str(tmp_path / "data")
     years = [2025, 2026, 2027]
-    created = create_datasets(
-        datasets=["populace_us_2024_acs_local"], years=years, data_folder=data_folder
-    )
+    created = create_datasets(datasets=[selector], years=years, data_folder=data_folder)
     assert legacy_files.requests == [
-        "populace_us_2024_acs_local",
+        selector,
         LIST_PIN.bundle_dataset,
     ]
     for year in years:
         dataset = created[f"populace_us_2024_acs_local_{year}"]
+        assert (
+            Path(dataset.filepath).name == f"populace_us_2024_acs_local_year_{year}.h5"
+        )
         spm_unit = pd.DataFrame(dataset.data.spm_unit).set_index("spm_unit_id")
         person = pd.DataFrame(dataset.data.person).set_index("person_id")
         assert spm_unit[UNIVERSE_VARIABLE].tolist() == [
@@ -630,9 +780,10 @@ def test_year_files_carry_the_declarations_for_every_year(tmp_path, legacy_files
         ]
         assert LegacySPMRecord.model_validate(dataset.metadata[RECORD_KEY]) == _record()
 
-    (loaded,) = load_datasets(
-        datasets=["populace_us_2024_acs_local"], years=[YEAR], data_folder=data_folder
-    ).values()
+    loaded = ensure_datasets(
+        datasets=[selector], years=[YEAR], data_folder=data_folder
+    )[f"populace_us_2024_acs_local_{YEAR}"]
+    assert legacy_files.requests == [selector, LIST_PIN.bundle_dataset]
     simulation = Simulation(dataset=loaded, tax_benefit_model_version=pe.us.model)
     simulation.run()
     spm_unit = _frame(simulation, "spm_unit")
@@ -728,10 +879,63 @@ def test_a_run_straight_over_a_legacy_source_derives_the_declarations(
     assert restored.output_dataset.metadata[RECORD_KEY]["model_mode"] == "override"
 
 
+@pytest.mark.parametrize(
+    "selector", ["populace_us_2024_acs_local", "microcosm_us_2024_acs_local"]
+)
 def test_a_managed_simulation_of_a_legacy_source_applies_the_declarations(
-    legacy_files,
+    tmp_path, monkeypatch, selector
 ):
-    simulation = pe.us.managed_microsimulation(dataset="populace_us_2024_acs_local")
+    source_key = "populace_us_2024_acs_local"
+    paths = {
+        source_key: Path(_write_source(tmp_path / f"{source_key}.h5")),
+        LIST_PIN.bundle_dataset: _write_list(
+            tmp_path / f"{LIST_PIN.bundle_dataset}.csv"
+        ),
+    }
+    # Reference the synthetic files under the original Build O identity, which
+    # still needs the independence list, so the case doesn't depend on which
+    # keys the installed bundle publishes.
+    bundle = manifest.get_release_manifest("us").model_copy(
+        update={
+            "datasets": {
+                source_key: manifest.ArtifactPathReference(
+                    path=paths[source_key].name, sha256=BUILD_O.source_sha256
+                ),
+                LIST_PIN.bundle_dataset: manifest.ArtifactPathReference(
+                    path=paths[LIST_PIN.bundle_dataset].name, sha256=LIST_PIN.sha256
+                ),
+            },
+            "default_dataset": source_key,
+        }
+    )
+    monkeypatch.setattr(
+        dataset_materialization, "get_release_manifest", lambda _: bundle
+    )
+    monkeypatch.setattr(
+        PolicyEngineUSLatest,
+        "require_data_certification",
+        lambda self: bundle.certification,
+    )
+    verified_keys = []
+
+    def verified_file(spec):
+        verified_keys.append(spec.dataset)
+        return MaterializedDataset(
+            data_package_name=spec.data_package_name,
+            repo_type=spec.repo_type,
+            revision=spec.revision,
+            source_uri=spec.source_uri,
+            sha256=spec.sha256,
+            path=paths[spec.dataset],
+        )
+
+    monkeypatch.setattr(
+        dataset_materialization, "_reuse_or_download_bundle_files", verified_file
+    )
+
+    simulation = pe.us.managed_microsimulation(dataset=selector)
+    assert verified_keys == [source_key, LIST_PIN.bundle_dataset]
+    assert simulation.policyengine_bundle["runtime_dataset"] == source_key
     thresholds = simulation.calculate("spm_unit_spm_threshold", YEAR).values
     assert np.isnan(thresholds[[1, 2]]).all()
     assert np.isfinite(thresholds[[0, 3, 4]]).all()

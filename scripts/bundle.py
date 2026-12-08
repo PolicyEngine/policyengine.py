@@ -349,8 +349,11 @@ def _parser() -> argparse.ArgumentParser:
     certify.add_argument("--country", required=True, choices=["us", "uk"])
     certify.add_argument(
         "--data-producer",
-        choices=["legacy", "populace"],
-        help="Data-producer strategy. Defaults to the certification script default.",
+        choices=["legacy", "microcosm", "populace"],
+        help=(
+            "Data-producer strategy. Defaults to the certification script default. "
+            "Use microcosm as an alias for populace."
+        ),
     )
     certify.add_argument(
         "--manifest-uri",

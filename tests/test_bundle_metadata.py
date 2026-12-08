@@ -168,5 +168,10 @@ def test_dataset_overlays_may_not_shadow_certified_names():
     for name in (release["default_dataset"], next(iter(release["datasets"]))):
         shadowing = copy.deepcopy(current)
         shadowing["dataset_overlays"]["uk"][name] = {"path": f"{name}.h5"}
-        with pytest.raises(ValueError, match=f"shadows certified datasets: {name}"):
+        with pytest.raises(ValueError) as error:
             validate_dataset_overlays(shadowing)
+        assert str(error.value) == (
+            f"dataset_overlays.uk shadows certified datasets: {name}. "
+            "Overlays must preserve the certified default and every exact certified "
+            "dataset key. Remove those overlays."
+        )

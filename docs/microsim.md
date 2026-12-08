@@ -146,6 +146,18 @@ PolicyEngine.py obtains the repository type, immutable revision, and SHA-256
 from the installed release bundle. An existing file in the configured data
 directory is reused only after hash verification.
 
+US callers can select `microcosm_us_2024` or `populace_us_2024` for national
+data and `microcosm_us_2024_acs_local` or `populace_us_2024_acs_local` for
+local-area data. An exact bundle key takes precedence, with the other spelling
+as a fallback when the requested key is absent. US year files and result keys
+use the artifact filename stem and year, so aliases to the same artifact share
+year files. Distinct artifacts with one filename stem share the path for each
+year. Rebuilding either artifact replaces the shared files for the requested
+years. A `create_datasets` or `ensure_datasets` batch requesting both uses one
+result key per year for that stem. `load_datasets` checks each request against the
+cached year file's stamp and raises on a mismatch. Requests with the same stem
+share a result key.
+
 List datasets already known to the country:
 
 ```python

@@ -66,8 +66,11 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--data-producer",
         default=None,
-        choices=["legacy", "populace"],
-        help="Data-producer strategy. Defaults to populace for UK, legacy otherwise.",
+        choices=["legacy", "microcosm", "populace"],
+        help=(
+            "Data-producer strategy. Defaults to populace for UK, legacy otherwise. "
+            "Use microcosm as an alias for populace."
+        ),
     )
     parser.add_argument(
         "--manifest-uri",
