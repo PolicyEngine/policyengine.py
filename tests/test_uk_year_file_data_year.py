@@ -1062,3 +1062,59 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
     assert float(
         wrapper_sim_pad.output_dataset.data.person["income_tax"].iloc[0]
     ) == pytest.approx(8_982.05, abs=1.0)
+
+    # Round 84 P1 #5: distinct households ["1", "001"] swapping person_household_id
+    # between data_year=2024 and year=2026 must raise ValueError instead of collapsing
+    # both IDs via _normalize_id_key and applying the wrong tax jurisdiction.
+    from microdf import MicroDataFrame
+
+    from policyengine.tax_benefit_models.uk.datasets import (
+        PolicyEngineUKDataset,
+        UKYearData,
+    )
+
+    def _mk_r84_swap_year(hh_links: list[str]) -> UKYearData:
+        return UKYearData(
+            person=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "person_id": [10, 20],
+                        "person_benunit_id": [1, 2],
+                        "person_household_id": pd.Series(hh_links, dtype=object),
+                        "person_weight": [1.0, 1.0],
+                        "age": [36, 36],
+                        "employment_income": [50_000.0, 50_000.0],
+                    }
+                ),
+                weights="person_weight",
+            ),
+            benunit=MicroDataFrame(
+                pd.DataFrame({"benunit_id": [1, 2], "benunit_weight": [1.0, 1.0]}),
+                weights="benunit_weight",
+            ),
+            household=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "household_id": pd.Series(["1", "001"], dtype=object),
+                        "oa_code": ["E00000001", "S00135307"],
+                        "council_tax": [0.0, 0.0],
+                        "household_weight": [1.0, 1.0],
+                    }
+                ),
+                weights="household_weight",
+            ),
+        )
+
+    ds_swap = PolicyEngineUKDataset(
+        name="r84_swap_2026",
+        description="Round 84 swapped household links regression",
+        year=2026,
+        data=_mk_r84_swap_year(["001", "1"]),
+        data_year=2024,
+        data_year_data=_mk_r84_swap_year(["1", "001"]),
+    )
+    with pytest.raises(ValueError, match="person_household_id"):
+        WrapperSimulation(
+            dataset=ds_swap,
+            tax_benefit_model_version=PolicyEngineUKLatest(),
+        ).run()

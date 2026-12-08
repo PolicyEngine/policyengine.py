@@ -535,6 +535,10 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
+    entity_str_unique: dict[str, bool] = {}
+    entity_norm_unique: dict[str, bool] = {}
+    from policyengine.tax_benefit_models.uk.datasets import _normalize_id_key
+
     for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
         table = pd.DataFrame(observed[entity])
         ids = pd.Index(table[id_column].to_numpy())
@@ -544,21 +548,23 @@ def _match_records(
                 "so its records cannot be matched to the simulated year."
             )
         sim_ids = pd.DataFrame(simulated[entity])[id_column]
+        str_ids = pd.Index(table[id_column].astype(str).to_numpy())
+        sim_str_ids = pd.Index(sim_ids.astype(str).to_numpy())
+        norm_ids = pd.Index(
+            [_normalize_id_key(v) for v in table[id_column].to_numpy().tolist()]
+        )
+        sim_norm_ids = pd.Index(
+            [_normalize_id_key(v) for v in sim_ids.to_numpy().tolist()]
+        )
+        entity_str_unique[entity] = bool(str_ids.is_unique and sim_str_ids.is_unique)
+        entity_norm_unique[entity] = bool(norm_ids.is_unique and sim_norm_ids.is_unique)
         positions = ids.get_indexer(sim_ids)
-        if (positions < 0).any():
-            str_ids = pd.Index(table[id_column].astype(str).to_numpy())
-            if str_ids.is_unique:
-                positions = str_ids.get_indexer(sim_ids.astype(str))
-        if (positions < 0).any():
-            from policyengine.tax_benefit_models.uk.datasets import _normalize_id_key
-
-            norm_ids = pd.Index(
-                [_normalize_id_key(v) for v in table[id_column].to_numpy().tolist()]
+        if (positions < 0).any() and entity_str_unique[entity]:
+            positions = str_ids.get_indexer(sim_ids.astype(str))
+        if (positions < 0).any() and entity_norm_unique[entity]:
+            positions = norm_ids.get_indexer(
+                [_normalize_id_key(v) for v in sim_ids.to_numpy().tolist()]
             )
-            if norm_ids.is_unique:
-                positions = norm_ids.get_indexer(
-                    [_normalize_id_key(v) for v in sim_ids.to_numpy().tolist()]
-                )
         missing = int((positions < 0).sum())
         if missing:
             raise ValueError(
@@ -570,20 +576,25 @@ def _match_records(
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
     simulated_person = pd.DataFrame(simulated["person"])
-    from policyengine.tax_benefit_models.uk.datasets import _normalize_id_key
-
-    for link in ("person_benunit_id", "person_household_id"):
+    for link, target_entity in (
+        ("person_benunit_id", "benunit"),
+        ("person_household_id", "household"),
+    ):
         obs_link = matched["person"][link]
         sim_link = simulated_person[link]
-        if (
-            not np.array_equal(obs_link.to_numpy(), sim_link.to_numpy())
-            and not np.array_equal(
-                obs_link.astype(str).to_numpy(),
-                sim_link.astype(str).to_numpy(),
+        same_links = bool(np.array_equal(obs_link.to_numpy(), sim_link.to_numpy()))
+        if not same_links and entity_str_unique[target_entity]:
+            same_links = bool(
+                np.array_equal(
+                    obs_link.astype(str).to_numpy(),
+                    sim_link.astype(str).to_numpy(),
+                )
             )
-            and [_normalize_id_key(v) for v in obs_link.to_numpy().tolist()]
-            != [_normalize_id_key(v) for v in sim_link.to_numpy().tolist()]
-        ):
+        if not same_links and entity_norm_unique[target_entity]:
+            same_links = [
+                _normalize_id_key(v) for v in obs_link.to_numpy().tolist()
+            ] == [_normalize_id_key(v) for v in sim_link.to_numpy().tolist()]
+        if not same_links:
             raise ValueError(
                 f"People belong to different units ({link}) in the {data_year} "
                 f"and {year} tables, so the {year} tables were not projected "
