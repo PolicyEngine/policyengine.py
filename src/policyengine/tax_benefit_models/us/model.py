@@ -13,6 +13,8 @@ from microdf import MicroDataFrame
 from policyengine.core import TaxBenefitModel
 from policyengine.core.scoping_strategy import RowFilterStrategy
 from policyengine.provenance.dataset_materialization import (
+    ANNUAL_SOURCE_CACHE_DIR,
+    DEFAULT_DATA_DIR,
     materialize_dataset,
 )
 from policyengine.provenance.manifest import _dataset_years, get_release_manifest
@@ -870,6 +872,18 @@ def _native_local_dataset(source, native_input_period):
     return descriptor
 
 
+def _annual_data_dir(filepath) -> Path:
+    """The data folder an annual year file was materialized into.
+
+    Annual files live under ``<data folder>/.annual-sources/``, so earlier
+    years are fetched into, and reused from, the same folder.
+    """
+    for parent in Path(filepath).parents:
+        if parent.name == ANNUAL_SOURCE_CACHE_DIR:
+            return parent.parent
+    return DEFAULT_DATA_DIR
+
+
 def _ordinary_annual_inputs(source_dataset, scoped_dataset):
     """Use the country's loader and response normalization for every input year."""
     from policyengine_us.data import USMultiYearDataset, USSingleYearDataset
@@ -895,7 +909,14 @@ def _ordinary_annual_inputs(source_dataset, scoped_dataset):
         if year == source_dataset.year:
             frames = scoped_dataset.data.entity_data
         else:
-            source = materialize_dataset("us", reference["uri"], year=year)
+            # By the recorded key, in the selected year's data folder; the
+            # URI and SHA-256 are checked against the record below.
+            source = materialize_dataset(
+                "us",
+                reference["dataset"],
+                year=year,
+                data_dir=_annual_data_dir(source_dataset.filepath),
+            )
             digest = (
                 source.bundle_dataset.sha256
                 if source.bundle_dataset is not None

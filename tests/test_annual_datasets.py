@@ -114,15 +114,32 @@ def test_annual_manifest_accepts_base_only_family():
     assert manifest.dataset_years == {"populace_us_2024": {2024: "populace_us_2024"}}
 
 
+def _installed_series(name, *years):
+    """The installed engine's baseline values of one series, as a record holds them."""
+    from policyengine_core.parameters.operations.get_parameter import get_parameter
+    from policyengine_us.system import system
+
+    parameter = get_parameter(system.parameters, name)
+    return {str(year): float(parameter(f"{year}-01-01")) for year in years}
+
+
 def _stamp_materialization(
     path, year, base_year=2024, totals=None, indices=None, version=None, **changes
 ):
-    """Write the record a projected year file carries of its engine and series."""
+    """Write the record a projected year file carries of its engine and series.
+
+    With no series given, it records the installed engine's CPI-U values, so
+    the record passes the series check as a real producer's would.
+    """
     import importlib.metadata
     import json
 
     import h5py
 
+    if totals is None and indices is None:
+        indices = {
+            "gov.bls.cpi.cpi_u": _installed_series("gov.bls.cpi.cpi_u", base_year, year)
+        }
     record = {
         "engine": {
             "package": "policyengine-us",
@@ -130,8 +147,8 @@ def _stamp_materialization(
         },
         "year": year,
         "base_year": base_year,
-        "totals": totals or {},
-        "indices": indices or {},
+        "totals": totals if totals is not None else {},
+        "indices": indices if indices is not None else {},
         **changes,
     }
     with h5py.File(path, "a") as stream:
@@ -743,15 +760,12 @@ def test_family_uri_selects_the_family_beside_another_key_for_its_file(
     )
     assert list(result) == ["populace_us_2024_2025"]
 
+    # Two annual keys for one file would give its URI two families.
     twin = annual_manifest().model_dump(mode="json")
     twin["datasets"]["microcosm_us_2024"] = dict(twin["datasets"]["populace_us_2024"])
     twin["dataset_years"]["microcosm_us_2024"] = {"2024": "microcosm_us_2024"}
-    twin = CountryReleaseManifest.model_validate(twin)
-    with pytest.raises(ValueError, match="several annual artifacts"):
-        _dataset_years(
-            twin,
-            "hf://policyengine/populace-us/annual/populace_us_2024.h5@annual-release",
-        )
+    with pytest.raises(ValidationError, match="pin one file"):
+        CountryReleaseManifest.model_validate(twin)
 
 
 def test_annual_metadata_does_not_certify_unsupported_country_loader():
@@ -1212,11 +1226,12 @@ def test_projected_year_files_must_match_the_installed_engines_series(tmp_path):
         )
     }
     indices = {"gov.bls.cpi.cpi_u": series("gov.bls.cpi.cpi_u")}
+    _, base = _annual_source(tmp_path, 2024)
     _, source = _annual_source(tmp_path, 2025)
     path = source.path
 
     # The base year is the certified base and carries no record.
-    assert _validate_annual_materialization(path, 2024, 2024) is None
+    assert _validate_annual_materialization(base.path, 2024, 2024) is None
     # Another engine version with the same series loads, and is reported.
     _stamp_materialization(
         path, 2025, totals=totals, indices=indices, version="0.0.0-other"
@@ -1313,3 +1328,349 @@ def test_manifest_without_annual_families_serializes_without_dataset_years():
     assert "dataset_years" not in plain.model_dump()
     assert "dataset_years" not in plain.model_dump_json()
     assert CountryReleaseManifest.model_validate(plain.model_dump(mode="json")) == plain
+
+
+def test_annual_manifest_refuses_a_plain_key_for_a_projected_year_file():
+    """Only a family loads a projected year, so only its family may pin it."""
+    from policyengine.provenance.manifest import _apply_dataset_overlays
+
+    payload = annual_manifest().model_dump(mode="json")
+    projected = payload["datasets"]["populace_us_2025"]
+    for extra in (
+        dict(projected),
+        # The same pin under another digest still names that file.
+        dict(projected, sha256="e" * 64),
+        # The same bytes at another path are the same projected file.
+        dict(projected, path="copies/populace_us_2025.h5"),
+    ):
+        changed = annual_manifest().model_dump(mode="json")
+        changed["datasets"]["extra_2025"] = extra
+        with pytest.raises(ValidationError, match="projected annual year file"):
+            CountryReleaseManifest.model_validate(changed)
+    # An overlay is merged before validation, so it is refused the same way.
+    overlaid = _apply_dataset_overlays(
+        "us",
+        annual_manifest().model_dump(mode="json"),
+        {"dataset_overlays": {"us": {"extra_2025": dict(projected)}}},
+    )
+    with pytest.raises(ValidationError, match="projected annual year file"):
+        CountryReleaseManifest.model_validate(overlaid)
+    # A key beside the certified base stays allowed: the base has no record.
+    payload["datasets"]["extra_2024"] = dict(payload["datasets"]["populace_us_2024"])
+    assert "extra_2024" in CountryReleaseManifest.model_validate(payload).datasets
+
+
+@pytest.mark.parametrize("change", ["twin_family", "twin_in_family", "key_twice"])
+def test_annual_manifest_requires_one_file_per_year_slot(change):
+    payload = annual_manifest().model_dump(mode="json")
+    datasets, years = payload["datasets"], payload["dataset_years"]
+    if change == "twin_family":
+        datasets["microcosm_us_2024"] = dict(datasets["populace_us_2024"])
+        years["microcosm_us_2024"] = {"2024": "microcosm_us_2024"}
+        error = "pin one file"
+    elif change == "twin_in_family":
+        datasets["populace_us_2025"] = dict(datasets["populace_us_2024"])
+        error = "pin one file"
+    else:
+        years["populace_us_2024"]["2026"] = "populace_us_2025"
+        error = "one dataset for two years"
+    with pytest.raises(ValidationError, match=error):
+        CountryReleaseManifest.model_validate(payload)
+
+
+def test_region_path_shared_across_revisions_resolves_to_the_default(monkeypatch):
+    """A family's years may share one path; the national region keeps the base."""
+    import policyengine.provenance.manifest as manifest_module
+
+    payload = annual_manifest().model_dump(mode="json")
+    for year in (2024, 2025):
+        payload["datasets"][f"populace_us_{year}"].update(
+            path="annual/populace_us.h5", revision=f"release-{year}"
+        )
+    # The projected year comes first.
+    payload["datasets"] = dict(reversed(list(payload["datasets"].items())))
+    payload["region_datasets"] = {
+        "national": {"path_template": "annual/populace_us.h5"},
+        "ambiguous": {"path_template": "plain/shared.h5"},
+    }
+    for name, revision in (("plain_a", "a"), ("plain_b", "b")):
+        payload["datasets"][name] = {
+            "path": "plain/shared.h5",
+            "revision": revision,
+            "sha256": revision * 64,
+        }
+    manifest = CountryReleaseManifest.model_validate(payload)
+    assert list(manifest.datasets)[0] == "populace_us_2025"
+    monkeypatch.setattr(manifest_module, "get_release_manifest", lambda c: manifest)
+
+    national = manifest_module.resolve_region_dataset_path("us", "national")
+    assert national == (
+        "hf://policyengine/populace-us/annual/populace_us.h5@release-2024"
+    )
+    assert national == manifest.default_dataset_uri
+    with pytest.raises(ValueError, match="matches several pinned datasets"):
+        manifest_module.resolve_region_dataset_path("us", "ambiguous")
+
+
+def test_release_paths_cannot_enter_the_annual_source_cache(tmp_path):
+    payload = annual_manifest().model_dump(mode="json")
+    payload["datasets"]["plain"] = {
+        "path": f"{materialization.ANNUAL_SOURCE_CACHE_DIR}/key/annual/plain.h5",
+        "revision": "plain-release",
+        "sha256": "c" * 64,
+    }
+    manifest = CountryReleaseManifest.model_validate(payload)
+    with pytest.raises(materialization.DatasetMaterializationError, match="reserved"):
+        materialization._resolve_bundle_dataset(
+            "us", "plain", data_dir=tmp_path, manifest=manifest
+        )
+
+
+def test_annual_routes_refuse_a_record_linked_from_another_file(monkeypatch, tmp_path):
+    """The certified SHA-256 covers the file's bytes, not bytes it links to."""
+    import importlib
+
+    import h5py
+    import policyengine_us
+
+    import policyengine.tax_benefit_models.us.datasets as us_datasets
+
+    us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
+    _, first = _annual_source(tmp_path, 2024)
+    _, second = _annual_source(tmp_path, 2025)
+    receipt = tmp_path / "receipt.h5"
+    _stamp_materialization(receipt, 2025)
+    with h5py.File(second.path, "a") as stream:
+        del stream["policyengine_annual_materialization"]
+        stream["policyengine_annual_materialization"] = h5py.ExternalLink(
+            str(receipt), "/policyengine_annual_materialization"
+        )
+    with pytest.raises(ValueError, match="must be self-contained"):
+        us_datasets._validate_annual_file_year(second.path, 2025)
+
+    sources = {2024: first, 2025: second}
+    for module in (us_model, us_datasets):
+        monkeypatch.setattr(
+            module, "get_release_manifest", lambda country: annual_manifest()
+        )
+        monkeypatch.setattr(
+            module,
+            "materialize_dataset",
+            lambda *args, **kwargs: sources[kwargs["year"]],
+        )
+    with pytest.raises(ValueError, match="must be self-contained"):
+        us_datasets.ensure_datasets(years=[2025], data_folder=str(tmp_path))
+
+    class Unbuilt:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("The engine was built from a refused year file.")
+
+    monkeypatch.setattr(policyengine_us, "Microsimulation", Unbuilt)
+    with pytest.raises(ValueError, match="must be self-contained"):
+        us_model.managed_microsimulation(years=[2025])
+
+
+def test_projected_year_record_must_name_real_series(tmp_path):
+    """A record that names no series, or not as numbers by year, checks nothing."""
+    from policyengine.tax_benefit_models.us.datasets import (
+        _validate_annual_materialization,
+    )
+
+    _, source = _annual_source(tmp_path, 2025)
+    path = source.path
+    cpi = _installed_series("gov.bls.cpi.cpi_u", 2024, 2025)
+    flat = "gov.contrib.ubi_center.basic_income.amount.person.flat"
+    _stamp_materialization(
+        path, 2025, totals={flat: {"2024": 0, "2025": 0.0}}, indices={}
+    )
+    assert _validate_annual_materialization(path, 2025, 2024)["totals"] == {
+        flat: {"2024": 0, "2025": 0.0}
+    }
+    _stamp_materialization(path, 2025, indices={"gov.bls.cpi.cpi_u": cpi})
+    assert _validate_annual_materialization(path, 2025, 2024)["indices"] == {
+        "gov.bls.cpi.cpi_u": cpi
+    }
+    for stamp, error in (
+        ({"totals": {}, "indices": {}}, "no readable materialization record"),
+        ({"version": " "}, "no readable materialization record"),
+        (
+            {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "2025": str(cpi["2025"])}}},
+            "series 'gov.bls.cpi.cpi_u' is",
+        ),
+        # The flat basic income is 0, which a boolean false equals.
+        (
+            {"totals": {flat: {"2024": 0, "2025": False}}},
+            f"series {flat!r} is",
+        ),
+        (
+            {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "02025": cpi["2025"]}}},
+            "series 'gov.bls.cpi.cpi_u' is",
+        ),
+    ):
+        _stamp_materialization(path, 2025, **stamp)
+        with pytest.raises(ValueError, match=error):
+            _validate_annual_materialization(path, 2025, 2024)
+
+
+def test_a_declared_base_with_a_projection_record_is_refused(monkeypatch, tmp_path):
+    """A projected file declared as a family's base would skip the series check."""
+    import importlib
+
+    import policyengine_us
+
+    import policyengine.tax_benefit_models.us.datasets as us_datasets
+
+    us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
+    _, base = _annual_source(tmp_path, 2024)
+    _, projected = _annual_source(tmp_path, 2025)
+    assert us_datasets._validate_annual_materialization(base.path, 2024, 2024) is None
+    with pytest.raises(ValueError, match="not a certified base"):
+        us_datasets._validate_annual_materialization(projected.path, 2025, 2025)
+
+    payload = annual_manifest().model_dump(mode="json")
+    payload["dataset_years"] = {"populace_us_2025": {"2025": "populace_us_2025"}}
+    manifest = CountryReleaseManifest.model_validate(payload)
+    for module in (us_model, us_datasets):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+        monkeypatch.setattr(
+            module, "materialize_dataset", lambda *args, **kwargs: projected
+        )
+    with pytest.raises(ValueError, match="not a certified base"):
+        us_datasets.ensure_datasets(
+            datasets=["populace_us_2025"], years=[2025], data_folder=str(tmp_path)
+        )
+
+    class Unbuilt:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("The engine was built from a refused year file.")
+
+    monkeypatch.setattr(policyengine_us, "Microsimulation", Unbuilt)
+    with pytest.raises(ValueError, match="not a certified base"):
+        us_model.managed_microsimulation(dataset="populace_us_2025", years=[2025])
+
+
+def test_annual_output_identity_moved_with_the_series_check(monkeypatch, tmp_path):
+    """Outputs saved before year files were checked against the series are not reused."""
+    from policyengine.core import Simulation
+
+    us_model, us_datasets, _ = _serve_two_year_annual_family(monkeypatch, tmp_path, {})
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2025], data_folder=str(tmp_path)
+            ).values()
+        )
+    )
+    simulation = Simulation(
+        dataset=annual, tax_benefit_model_version=us_model.us_latest
+    )
+    current = us_datasets._derived_cache_identity()
+    assert current["format"] == 2
+    checked = simulation.storage_id
+    monkeypatch.setattr(
+        us_datasets, "_derived_cache_identity", lambda: {**current, "format": 1}
+    )
+    assert simulation.storage_id != checked
+
+
+def test_certification_omits_an_empty_producer_annual_map():
+    """A producer's empty map certifies the payload a release without one gets."""
+    from policyengine.provenance.certification import (
+        CertificationError,
+        build_country_manifest_payload,
+    )
+    from policyengine.provenance.manifest import DataReleaseManifest
+
+    country = annual_manifest()
+
+    def kwargs(dataset_years):
+        producer = DataReleaseManifest(
+            schema_version=1,
+            data_package={"name": "microcosm-data", "version": "0.1.0"},
+            default_datasets={"national": country.default_dataset},
+            artifacts={
+                name: {
+                    "kind": "dataset",
+                    "repo_id": country.data_package.repo_id,
+                    **reference.model_dump(exclude_none=True),
+                }
+                for name, reference in country.datasets.items()
+            },
+            metadata={"dataset_years": dataset_years},
+        )
+        return dict(
+            country="us",
+            manifest=producer,
+            uri_parts={
+                "repo_id": country.data_package.repo_id,
+                "repo_type": "dataset",
+                "path": "releases/test/release_manifest.json",
+                "revision": "release",
+            },
+            policyengine_version="6.0.0",
+            model_package="policyengine-us",
+            model_version="2.2.1",
+            model_wheel={},
+        )
+
+    assert "dataset_years" not in build_country_manifest_payload(**kwargs({}))
+    for invalid in (None, [], ""):
+        with pytest.raises(CertificationError, match="must map families"):
+            build_country_manifest_payload(**kwargs(invalid))
+
+
+@pytest.mark.parametrize("year", [2024, 2025])
+def test_managed_long_term_loader_refuses_annual_members(monkeypatch, year):
+    """An annual member loads only through its family, which checks its record."""
+    import policyengine.tax_benefit_models.us.datasets as us_datasets
+
+    monkeypatch.setattr(
+        us_datasets, "get_release_manifest", lambda country: annual_manifest()
+    )
+    monkeypatch.setattr(us_datasets, "_require_us_data_certification", lambda: None)
+    materialize = Mock(side_effect=AssertionError("fetched an annual member"))
+    monkeypatch.setattr(us_datasets, "materialize_dataset", materialize)
+
+    with pytest.raises(ValueError, match="annual dataset family member"):
+        us_datasets.load_managed_long_term_datasets(
+            years=[year], dataset_name="populace_us", require_metadata=False
+        )
+    materialize.assert_not_called()
+
+
+def test_ordinary_run_fetches_history_into_the_selected_data_folder(
+    monkeypatch, tmp_path
+):
+    """Earlier years come from the folder the selected year was loaded from."""
+    from policyengine.core import Simulation
+
+    data_folder = tmp_path / "cache"
+    annual_folder = data_folder / materialization.ANNUAL_SOURCE_CACHE_DIR / "key"
+    annual_folder.mkdir(parents=True)
+    us_model, us_datasets, _ = _serve_two_year_annual_family(
+        monkeypatch, annual_folder, {}
+    )
+    history = Mock(side_effect=us_model.materialize_dataset)
+    monkeypatch.setattr(us_model, "materialize_dataset", history)
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "resolve_entity_variables",
+        lambda self, simulation: {"person": ["age"]},
+    )
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"],
+                years=[2025],
+                data_folder=str(data_folder),
+            ).values()
+        )
+    )
+    Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest).run()
+
+    assert [(call.args, call.kwargs) for call in history.call_args_list] == [
+        (("us", "populace_us_2024"), {"year": 2024, "data_dir": data_folder})
+    ]
+    assert us_model._annual_data_dir(tmp_path / "elsewhere.h5") == (
+        materialization.DEFAULT_DATA_DIR
+    )

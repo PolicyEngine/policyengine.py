@@ -414,7 +414,9 @@ def _load_policyengine_core_h5(path: Path, year: int) -> USYearData:
     )
 
 
-def _require_self_contained_hdf5(path: str | Path) -> None:
+def _require_self_contained_hdf5(
+    path: str | Path, label: str = "Native local HDF5"
+) -> None:
     """Refuse HDF5 links or storage that refer to bytes outside the file."""
 
     def check_node(_name, node):
@@ -431,7 +433,7 @@ def _require_self_contained_hdf5(path: str | Path) -> None:
         else:
             return
         if external:
-            raise ValueError("Native local HDF5 must be self-contained")
+            raise ValueError(f"{label} must be self-contained")
 
     if h5py.is_hdf5(path):
         with h5py.File(path, "r") as file:
@@ -440,7 +442,13 @@ def _require_self_contained_hdf5(path: str | Path) -> None:
 
 
 def _validate_annual_file_year(path: str, year: int) -> None:
-    """Reject a mislabeled producer artifact before any engine interpretation."""
+    """Reject a mislabeled producer artifact before any engine interpretation.
+
+    Every annual route calls this first. The certified SHA-256 covers only
+    the file's own bytes, so a link to bytes elsewhere is refused before its
+    year, record or tables are read.
+    """
+    _require_self_contained_hdf5(path, f"Annual dataset {path}")
     with pd.HDFStore(path, mode="r") as store:
         if "_time_period" not in store:
             raise ValueError(f"Annual dataset {path} requires _time_period={year}")
@@ -466,33 +474,43 @@ def _validate_annual_materialization(
 ) -> Optional[dict]:
     """Refuse a projected year file whose series differ from the installed engine's.
 
-    A family's base-year file is the certified base and carries no record.
+    A family's base-year file is the certified base and carries no record;
+    a declared base that carries one is a projected file and is refused.
     Every later year file was materialized from that base for a named
     policyengine-us version, with the uprating series it was solved against:
     ``totals`` and ``indices``, each ``{parameter path: {year: value}}``, with
-    values read as ``parameter("<year>-01-01")``. The file is refused when it
-    carries no readable record, when the record does not describe this year
-    and base, or when any recorded value differs from the installed engine's
-    baseline value for that path and year, so its values are never read under
-    series they were not built for.
+    at least one series between them, canonical year keys and values read as
+    ``parameter("<year>-01-01")``. The file is refused when it carries no
+    readable record, when the record does not describe this year and base or
+    names no series, or when any recorded value differs from the installed
+    engine's baseline value for that path and year, so its values are never
+    read under series they were not built for.
 
     Returns:
         The record for a projected year, or ``None`` for the base year.
     """
-    if year == base_year:
-        return None
     with h5py.File(path, "r") as file:
         record = _read_json_dataset(file, ANNUAL_MATERIALIZATION_H5_DATASET)
+    if year == base_year:
+        if record is not _ABSENT_RECORD:
+            raise ValueError(
+                f"Annual base {year} file {path} carries a materialization "
+                f"record ({ANNUAL_MATERIALIZATION_H5_DATASET}), so it is a "
+                "projected file, not a certified base"
+            )
+        return None
     engine = record.get("engine") if isinstance(record, dict) else None
     if (
         not isinstance(record, dict)
         or not isinstance(engine, dict)
         or engine.get("package") != "policyengine-us"
         or not isinstance(engine.get("version"), str)
+        or not engine["version"].strip()
         or record.get("year") != year
         or record.get("base_year") != base_year
         or not isinstance(record.get("totals"), dict)
         or not isinstance(record.get("indices"), dict)
+        or not (record["totals"] or record["indices"])
     ):
         raise ValueError(
             f"Annual {year} file {path} has no readable materialization record "
@@ -526,10 +544,16 @@ def _validate_annual_materialization(
                     f"the installed policyengine-us {installed} does not have"
                 ) from error
             for value_year, recorded in values.items():
+                # A number under a canonical year key. A key such as "02025"
+                # or a boolean is refused here; a string fails the comparison.
                 try:
                     current = float(parameter(f"{int(value_year)}-01-01"))
-                    matches = math.isclose(
-                        current, float(recorded), rel_tol=_SERIES_REL_TOL, abs_tol=0
+                    matches = (
+                        value_year == str(int(value_year))
+                        and not isinstance(recorded, bool)
+                        and math.isclose(
+                            current, recorded, rel_tol=_SERIES_REL_TOL, abs_tol=0
+                        )
                     )
                 except (TypeError, ValueError):
                     current, matches = None, False
@@ -638,7 +662,8 @@ def _derived_cache_identity() -> dict:
     from .spm import resolve_spm_selection
 
     return {
-        "format": 1,
+        # 2: annual year files are checked against the engine's series.
+        "format": 2,
         "model": _runtime_policyengine_us_metadata(),
         "core": importlib_metadata.version("policyengine-core"),
         "wrapper": importlib_metadata.version("policyengine"),
@@ -1677,6 +1702,17 @@ def load_managed_long_term_datasets(
             raise ValueError(
                 f"Managed long-term dataset {key!r} is missing a sha256 in "
                 "the bundled US release manifest."
+            )
+        # An annual family member loads only through its family, which
+        # checks its year and materialization record.
+        if any(
+            key in family.values()
+            for family in (getattr(manifest, "dataset_years", None) or {}).values()
+        ):
+            raise ValueError(
+                f"{key!r} is an annual dataset family member, not a long-term "
+                f"dataset; load it with ensure_datasets(datasets=[{key!r}], "
+                f"years=[{year}])"
             )
         source = materialize_dataset(
             "us",

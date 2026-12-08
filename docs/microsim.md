@@ -463,7 +463,8 @@ with `allow_unmanaged=True`. A missing absolute local path raises
 `FileNotFoundError` before bundled-data certification. The standalone
 `load_long_term_datasets()` checks local files for self-contained HDF5 storage
 and validates their metadata. `load_managed_long_term_datasets()` checks
-bundled-data certification. Year files record the source and runtime that
+bundled-data certification and refuses an annual family member, which loads
+through its family. Year files record the source and runtime that
 produced them. Cached US simulation outputs bind the calculation inputs,
 resolved legacy SPM profile, policy and dynamic reforms, effective scope,
 requested output columns and runtime. `ensure_datasets()` and

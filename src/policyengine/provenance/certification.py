@@ -1479,6 +1479,12 @@ def build_country_manifest_payload(
                     model_build.data_build_fingerprint
                 )
 
+    dataset_years = manifest.metadata.get("dataset_years")
+    if "dataset_years" in manifest.metadata and not isinstance(dataset_years, dict):
+        raise CertificationError(
+            "The producer's dataset_years must map families to years, "
+            f"not {type(dataset_years).__name__}"
+        )
     payload = {
         "schema_version": 1,
         "bundle_id": f"{country}-{policyengine_version}",
@@ -1501,11 +1507,9 @@ def build_country_manifest_payload(
         "default_dataset": default_dataset,
         "datasets": datasets,
         "region_datasets": region_datasets,
-        **(
-            {"dataset_years": manifest.metadata["dataset_years"]}
-            if "dataset_years" in manifest.metadata
-            else {}
-        ),
+        # A release without annual families keeps the payload it had before
+        # they existed, as the manifest serializer does.
+        **({"dataset_years": dataset_years} if dataset_years else {}),
         "certified_data_artifact": certified_artifact,
         "certification": certification,
     }
