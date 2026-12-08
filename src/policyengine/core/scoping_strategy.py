@@ -77,7 +77,7 @@ class RowFilterStrategy(RegionScopingStrategy):
     strategy_type: Literal["row_filter"] = "row_filter"
     variable_name: str
     variable_value: HouseholdFilterValue
-    additional_filters: dict[str, Union[str, int, float]] = Field(default_factory=dict)
+    additional_filters: dict[str, HouseholdFilterValue] = Field(default_factory=dict)
 
     def apply(
         self,
@@ -436,7 +436,31 @@ def normalize_enum_scoping_inputs(
             s = getattr(val, "name", str(val)).strip()
         return upper_to_name.get(s.upper(), s)
 
+    present_state_prefixes_by_col: dict[str, list[str]] = {}
+
     def _norm_filter_value(col: str, val: object) -> object:
+        if col in state_qualified_puma_cols:
+            prefixes = present_state_prefixes_by_col.get(col, [])
+
+            def _expand_puma_token(tok: object) -> list[str]:
+                if _is_state_qualified_puma_token(tok):
+                    return [_norm_padded_code(tok, 7)]
+                p5 = _norm_padded_code(tok, 5)
+                if p5 and len(p5) == 5 and p5.isascii() and p5.isdigit():
+                    if prefixes:
+                        return [f"{pfx}{p5}" for pfx in prefixes]
+                    return [p5]
+                return [_norm_padded_code(tok, 7)]
+
+            if isinstance(val, list):
+                expanded: list[str] = []
+                for el in val:
+                    for item in _expand_puma_token(el):
+                        if item not in expanded:
+                            expanded.append(item)
+                return expanded
+            expanded_single = _expand_puma_token(val)
+            return expanded_single[0] if len(expanded_single) == 1 else expanded_single
         if col in padded_code_cols:
             w = padded_code_cols[col]
             if isinstance(val, list):
@@ -497,14 +521,20 @@ def normalize_enum_scoping_inputs(
                 else [None] * len(raw_vals)
             )
             qual_pumas: list[str] = []
+            seen_prefixes: list[str] = []
             for p_raw, sf_raw, bg_raw in zip(raw_vals, sf_vals, bg_vals):
                 p_norm = _norm_padded_code(p_raw, 5)
                 if not p_norm:
                     qual_pumas.append("")
                 elif len(p_norm) == 7 and p_norm.isascii() and p_norm.isdigit():
+                    if p_norm[:2] not in seen_prefixes:
+                        seen_prefixes.append(p_norm[:2])
                     qual_pumas.append(p_norm)
                 elif len(p_norm) == 6 and p_norm.isascii() and p_norm.isdigit():
-                    qual_pumas.append(p_norm.zfill(7))
+                    z7 = p_norm.zfill(7)
+                    if z7[:2] not in seen_prefixes:
+                        seen_prefixes.append(z7[:2])
+                    qual_pumas.append(z7)
                 elif len(p_norm) == 5 and p_norm.isascii() and p_norm.isdigit():
                     sf_prefix = ""
                     if sf_raw is not None and not isinstance(sf_raw, bool):
@@ -522,9 +552,12 @@ def normalize_enum_scoping_inputs(
                         ).strip()
                         if len(bg_s) >= 2 and bg_s[:2].isascii() and bg_s[:2].isdigit():
                             sf_prefix = bg_s[:2]
+                    if sf_prefix not in seen_prefixes:
+                        seen_prefixes.append(sf_prefix)
                     qual_pumas.append(f"{sf_prefix}{p_norm}" if sf_prefix else p_norm)
                 else:
                     qual_pumas.append(p_norm)
+            present_state_prefixes_by_col[col] = seen_prefixes
             hh_out[col] = np.array(qual_pumas, dtype=object)
         else:
             hh_out[col] = np.array(

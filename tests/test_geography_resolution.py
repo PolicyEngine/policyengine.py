@@ -2439,3 +2439,88 @@ def test_round68_state_qualified_puma_scoping():
     strat = RowFilterStrategy(variable_name="puma", variable_value="2401004")
     managed_ds, _ = scope_native_history(native_ds, strat)
     assert managed_ds.datasets[2026].household["household_id"].tolist() == [1]
+
+
+def test_round69_mixed_puma_scoping():
+    """Round 69 P1 #7: Mixed 7-digit + 5-digit PUMA filters (list and RegionGroupStrategy) match both."""
+    import pandas as pd
+
+    pytest.importorskip("policyengine_us")
+    import policyengine_us
+    from policyengine_us.data.dataset_schema import (
+        USMultiYearDataset,
+        USSingleYearDataset,
+    )
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from policyengine.core.scoping_strategy import (
+        RegionGroupStrategy,
+        RowFilterStrategy,
+        normalize_enum_scoping_inputs,
+    )
+    from policyengine.tax_benefit_models.us.managed_scope import scope_native_history
+
+    native_ds = USMultiYearDataset(
+        datasets=[
+            USSingleYearDataset(
+                time_period=2026,
+                person=pd.DataFrame(
+                    {
+                        "person_id": [1, 2],
+                        "person_household_id": [1, 2],
+                        "person_tax_unit_id": [1, 2],
+                        "person_family_id": [1, 2],
+                        "person_spm_unit_id": [1, 2],
+                        "person_marital_unit_id": [1, 2],
+                        "age": [35, 35],
+                    }
+                ),
+                household=pd.DataFrame(
+                    {
+                        "household_id": [1, 2],
+                        "household_weight": [1.0, 1.0],
+                        "block_geoid": ["240317012011000", "060371011101000"],
+                        "puma": ["01004", "03708"],
+                    }
+                ),
+                tax_unit=pd.DataFrame({"tax_unit_id": [1, 2]}),
+                family=pd.DataFrame({"family_id": [1, 2]}),
+                spm_unit=pd.DataFrame({"spm_unit_id": [1, 2]}),
+                marital_unit=pd.DataFrame({"marital_unit_id": [1, 2]}),
+            )
+        ]
+    )
+    strat_list = RowFilterStrategy(
+        variable_name="puma", variable_value=["2401004", "03708"]
+    )
+    managed_list, _ = scope_native_history(native_ds, strat_list)
+    assert managed_list.datasets[2026].household["household_id"].tolist() == [1, 2]
+
+    strat_group = RegionGroupStrategy(
+        members=[
+            RowFilterStrategy(variable_name="puma", variable_value="2401004"),
+            RowFilterStrategy(variable_name="puma", variable_value="03708"),
+        ]
+    )
+    from microdf import MicroDataFrame
+
+    us_sys = policyengine_us.CountryTaxBenefitSystem()
+    hh_df = native_ds.datasets[2026].household.copy()
+    hh_df["state_fips"] = [24, 6]
+    norm_group, norm_hh = normalize_enum_scoping_inputs(strat_group, hh_df, us_sys)
+    entity_data = {
+        "person": MicroDataFrame(native_ds.datasets[2026].person),
+        "household": MicroDataFrame(norm_hh, weights="household_weight"),
+        "tax_unit": MicroDataFrame(native_ds.datasets[2026].tax_unit),
+        "family": MicroDataFrame(native_ds.datasets[2026].family),
+        "spm_unit": MicroDataFrame(native_ds.datasets[2026].spm_unit),
+        "marital_unit": MicroDataFrame(native_ds.datasets[2026].marital_unit),
+    }
+    scoped_group = norm_group.apply(
+        entity_data,
+        ["household", "tax_unit", "family", "spm_unit", "marital_unit"],
+        2026,
+    )
+    assert scoped_group["household"]["household_id"].tolist() == [1, 2]
