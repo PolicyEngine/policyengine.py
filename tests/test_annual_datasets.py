@@ -326,7 +326,7 @@ def test_real_managed_microsimulation_uses_each_annual_input_without_extension(
     from policyengine_us.data import economic_assumptions
 
     import policyengine.tax_benefit_models.us.datasets as us_datasets
-    from policyengine.core import Simulation
+    from policyengine.core import Simulation, StaleOutputError
     from policyengine.core.scoping_strategy import RowFilterStrategy
     from policyengine.provenance.dataset_materialization import DatasetSource
 
@@ -501,7 +501,7 @@ def test_real_managed_microsimulation_uses_each_annual_input_without_extension(
                 data=json.dumps(receipt),
                 dtype=h5py.string_dtype("utf-8"),
             )
-        with pytest.raises(ValueError, match="different annual input pins"):
+        with pytest.raises(StaleOutputError, match="different annual input pins"):
             restored.load()
         annual.metadata["annual_input_sources"]["2024"]["sha256"] = "b" * 64
         with pytest.raises(ValueError, match="pins changed"):
@@ -753,22 +753,23 @@ def test_ordinary_annual_run_rejects_missing_or_changed_history(monkeypatch, tmp
     download.assert_not_called()
 
 
-def test_annual_paths_map_renamed_stored_inputs(monkeypatch, tmp_path):
-    """Both annual routes map a stored legacy column onto its live input."""
+def _serve_two_year_annual_family(monkeypatch, tmp_path, person_columns):
+    """Write a 2024 base and a 2025 file and serve them as one certified family."""
     import hashlib
     import importlib
-    from pathlib import Path
 
     import pandas as pd
-    import policyengine_us
 
     import policyengine.tax_benefit_models.us.datasets as us_datasets
-    from policyengine.core import Simulation
-    from policyengine.provenance.dataset_materialization import DatasetSource
+    from policyengine.provenance.dataset_materialization import (
+        DatasetSource,
+        MaterializedDataset,
+    )
 
     us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
     sources = {}
-    for year, draws in ((2024, [True, False]), (2025, [False, True])):
+    shas = {}
+    for year in (2024, 2025):
         frames = {
             "person": pd.DataFrame(
                 {
@@ -784,7 +785,7 @@ def test_annual_paths_map_renamed_stored_inputs(monkeypatch, tmp_path):
                         )
                     },
                     "age": [30, 31],
-                    "would_claim_wic": draws,
+                    **person_columns.get(year, {}),
                 }
             ),
             "household": pd.DataFrame(
@@ -804,15 +805,25 @@ def test_annual_paths_map_renamed_stored_inputs(monkeypatch, tmp_path):
             for entity, frame in frames.items():
                 store[entity] = frame
             store["_time_period"] = pd.Series([year])
+        shas[year] = hashlib.sha256(path.read_bytes()).hexdigest()
+        uri = (
+            f"hf://policyengine/populace-us/annual/populace_us_{year}.h5@annual-release"
+        )
         sources[year] = DatasetSource(
-            source_uri=f"hf://policyengine/populace-us/annual/populace_us_{year}.h5@annual-release",
+            source_uri=uri,
             path=str(path),
+            bundle_dataset=MaterializedDataset(
+                data_package_name="microcosm-data",
+                repo_type="dataset",
+                revision="annual-release",
+                source_uri=uri,
+                sha256=shas[year],
+                path=path,
+            ),
         )
     manifest = annual_manifest()
-    for year, source in sources.items():
-        manifest.datasets[f"populace_us_{year}"].sha256 = hashlib.sha256(
-            Path(source.path).read_bytes()
-        ).hexdigest()
+    for year, sha in shas.items():
+        manifest.datasets[f"populace_us_{year}"].sha256 = sha
     for module in (us_model, us_datasets):
         monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
         monkeypatch.setattr(
@@ -820,6 +831,23 @@ def test_annual_paths_map_renamed_stored_inputs(monkeypatch, tmp_path):
             "materialize_dataset",
             lambda *args, **kwargs: sources[kwargs["year"]],
         )
+    return us_model, us_datasets, shas
+
+
+def test_annual_paths_map_renamed_stored_inputs(monkeypatch, tmp_path):
+    """Both annual routes map a stored legacy column onto its live input."""
+    import policyengine_us
+
+    from policyengine.core import Simulation
+
+    us_model, us_datasets, _ = _serve_two_year_annual_family(
+        monkeypatch,
+        tmp_path,
+        {
+            2024: {"would_claim_wic": [True, False]},
+            2025: {"would_claim_wic": [False, True]},
+        },
+    )
     renames = {"would_claim_wic": "takes_up_wic_if_eligible"}
 
     sim = us_model.managed_microsimulation(dataset="populace_us_2024", years=[2025])
@@ -862,3 +890,35 @@ def test_annual_paths_map_renamed_stored_inputs(monkeypatch, tmp_path):
         True,
         False,
     ]
+
+
+def test_both_annual_routes_refuse_a_legacy_spm_history_source(monkeypatch, tmp_path):
+    """A registered legacy SPM source anywhere in the history stops both routes."""
+    import policyengine.tax_benefit_models.us.legacy_spm.registry as registry
+    from policyengine.core import Simulation
+
+    us_model, us_datasets, shas = _serve_two_year_annual_family(
+        monkeypatch, tmp_path, {}
+    )
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2025]
+            ).values()
+        )
+    )
+    # Only the 2024 history file is registered; the 2025 run year is not.
+    fixture = registry.LegacySPMSource(
+        name="fixture-2024",
+        source_sha256=shas[2024],
+        spm_universe_rule="acs_household_population",
+    )
+    monkeypatch.setattr(
+        registry, "LEGACY_SPM_SOURCES", (*registry.LEGACY_SPM_SOURCES, fixture)
+    )
+    assert us_model.legacy_spm_source(shas[2025]) is None
+
+    with pytest.raises(ValueError, match="do not support legacy SPM declarations"):
+        us_model.managed_microsimulation(dataset="populace_us_2024", years=[2025])
+    with pytest.raises(ValueError, match="do not support legacy SPM declarations"):
+        Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest).run()

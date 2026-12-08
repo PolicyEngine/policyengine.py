@@ -389,6 +389,15 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             raise ValueError(
                 "Annual national datasets require row filters; positional weight replacement lacks certified year and ID alignment"
             )
+        if annual_family and any(
+            legacy_spm_source(reference.get("sha256")) is not None
+            for reference in (
+                dataset.metadata.get("annual_input_sources") or {}
+            ).values()
+        ):
+            raise ValueError(
+                "Annual dataset families do not support legacy SPM declarations."
+            )
         scoped_data = self._scoped_input_tables(simulation)
         source_dataset = dataset
 
@@ -396,6 +405,10 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         # carries no SPM declarations. A year file cut from one stores them;
         # a run straight over one derives them now (see ``legacy_spm``).
         legacy_spm = legacy_spm_for_run(dataset)
+        if annual_family and legacy_spm is not None:
+            raise ValueError(
+                "Annual dataset families do not support legacy SPM declarations."
+            )
 
         if simulation.scoping_strategy is not None:
             dataset = PolicyEngineUSDataset(
