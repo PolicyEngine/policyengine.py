@@ -3,6 +3,8 @@
 import ast
 import dis
 from collections import Counter
+from copy import copy
+from datetime import date
 from functools import cache
 from hashlib import sha256
 from importlib import import_module
@@ -55,7 +57,13 @@ _RECOGNIZED_RETURN_FORMS = (
 )
 _OTHER_RETURN_FORMS = (
     216,
-    "3de546326e112740a8c1b35637f484cac97ce984528c83c22464b457ca075dae",
+    "abdc049eea42889a19448a842c265aeebd1baf7923044fbb2631350f83e3a232",
+)
+
+# Signed terms and periods of fixed observations and their components.
+_FIXED_OBSERVATION_DEFINITIONS = (
+    48,
+    "fc7e2a7a0b7140e9b97c426547e99ae9836594d63cd8754ea3c736040389bc1a",
 )
 
 # Class factories are outside the source class declarations.
@@ -126,7 +134,8 @@ def _declared_formulas(path):
 
 
 def _name_digest(names):
-    return len(names), sha256("\n".join(sorted(names)).encode()).hexdigest()
+    ordered = sorted(names)
+    return len(ordered), sha256("\n".join(ordered).encode()).hexdigest()
 
 
 def test_bundled_formula_inventory_is_classified():
@@ -305,15 +314,29 @@ def _direct_call(node, entity, period):
     return None
 
 
+def _formula_body(function):
+    if ast.get_docstring(function) is not None:
+        return function.body[1:]
+    return function.body
+
+
+def _normalized_ast(node):
+    # Serialize AST fields directly. This omits source positions and keeps
+    # ast.dump's version-specific handling of empty fields out of the digest.
+    if isinstance(node, ast.AST):
+        fields = tuple(
+            (name, _normalized_ast(value))
+            for name, value in sorted(ast.iter_fields(node))
+            if value is not None and (name != "type_params" or value)
+        )
+        return type(node).__name__, fields
+    if isinstance(node, list):
+        return tuple(_normalized_ast(value) for value in node)
+    return node
+
+
 def _formula_shape(function):
-    body = function.body
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        body = body[1:]
+    body = _formula_body(function)
     if len(body) != 1 or not isinstance(body[0], ast.Return):
         return None, "multi_statement"
     args = function.args.args
@@ -358,7 +381,7 @@ def _formula_shape(function):
 def _single_return_inventory():
     # Pin the decision about every source-declared single-return formula,
     # including formulas outside the current default registry. This catches
-    # a changed syntactic form even when a variable's name does not change.
+    # a changed recognized shape or unrecognized body under the same name.
     recognized, other = set(), set()
     for folder in ("variables", "reforms"):
         for file in (COUNTRY_DIR / folder).rglob("*.py"):
@@ -383,7 +406,9 @@ def _single_return_inventory():
                         f"{node.name}:{statement.name}"
                     )
                     if shape is None:
-                        other.add(name)
+                        body = _normalized_ast(_formula_body(statement))
+                        digest = sha256(repr(body).encode()).hexdigest()
+                        other.add(f"{name}:{digest}")
                     else:
                         recognized.add(f"{name}:{shape!r}")
     return recognized, other
@@ -395,12 +420,37 @@ def test_single_return_formula_forms_are_classified():
     assert _name_digest(other) == _OTHER_RETURN_FORMS
 
 
+def test_single_return_audit_detects_changed_body_under_same_name(monkeypatch):
+    source = COUNTRY_DIR / "variables/household/demographic/geographic/state_code.py"
+    read_text = Path.read_text
+
+    def only_state_code(path, pattern):
+        return iter((source,)) if path == COUNTRY_DIR / "variables" else iter(())
+
+    def read_with_mutation(path, *args, **kwargs):
+        text = read_text(path, *args, **kwargs)
+        if path == source:
+            changed = text.replace('household("state_name"', 'household("state_group"')
+            assert changed != text
+            return changed
+        return text
+
+    monkeypatch.setattr(Path, "rglob", only_state_code)
+    original_recognized, original_other = _single_return_inventory()
+    monkeypatch.setattr(Path, "read_text", read_with_mutation)
+
+    recognized, other = _single_return_inventory()
+    assert recognized == original_recognized
+    assert len(other) == len(original_other) == 1
+    assert other != original_other
+
+
 def _fixed_definition(variable):
     """Recognize fixed formulas without executing any model calculation."""
     if variable.defined_for is not None:
         return None, "defined_for"
     if variable.is_input_variable():
-        return ("pure", ()), None
+        return ("pure", (), ()), None
     if any(isinstance(terms, str) for terms in (variable.adds, variable.subtracts)):
         return None, "parameter_list"
     if variable.adds is not None or variable.subtracts is not None:
@@ -413,9 +463,14 @@ def _fixed_definition(variable):
             for terms in (variable.adds, variable.subtracts)
         ):
             return None, "other_definition"
-        return ("adds", tuple((variable.adds or []) + (variable.subtracts or []))), None
-    shapes = []
-    for formula in variable.formulas.values():
+        signed_terms = tuple(
+            (term, sign)
+            for sign, terms in ((1, variable.adds), (-1, variable.subtracts))
+            for term in terms or ()
+        )
+        return ("adds", tuple(term for term, _ in signed_terms), signed_terms), None
+    shapes = {}
+    for start, formula in variable.formulas.items():
         function = ast.parse(dedent(getsource(formula))).body[0]
         assert isinstance(function, ast.FunctionDef), variable.name
         shape, reason = _formula_shape(function)
@@ -423,11 +478,11 @@ def _fixed_definition(variable):
             return None, reason
         if shape[0] == "sum" and formula.__globals__.get("add") is not add:
             return None, "other_return"
-        shapes.append(shape)
-    if len(set(shapes)) != 1:
+        shapes[start] = shape
+    if len(set(shapes.values())) != 1:
         return None, "other_return"
-    kind, _, terms = shapes[0]
-    return (kind, terms), None
+    kind, _, terms = next(iter(shapes.values()))
+    return (kind, terms, tuple(sorted(shapes.items()))), None
 
 
 def _classify_fixed_observations(variables):
@@ -455,7 +510,7 @@ def _classify_fixed_observations(variables):
             return None, reason
         if name in cleared or name.startswith("state_"):
             return None, "cleared_location"
-        _, terms = shape
+        _, terms, _ = shape
         for term in terms:
             component, why = classify(term, path + (name,))
             if component is None:
@@ -474,8 +529,16 @@ def _classify_fixed_observations(variables):
         if shape is None:
             counts[reason] += 1
             continue
-        kind, terms = shape
-        observed[name] = terms
+        kind, terms, definitions = shape
+        components = (variables[component] for component in (name, *terms))
+        periods = tuple(
+            (
+                component.definition_period,
+                component.end.isoformat() if component.end is not None else None,
+            )
+            for component in components
+        )
+        observed[name] = terms, periods, definitions
         counts[f"keep_{kind}"] += 1
     return observed, counts
 
@@ -486,7 +549,10 @@ def test_every_bundled_fixed_observation_is_audited():
     # reads them. Both missing and stale audit entries fail this comparison.
     variables = CountryTaxBenefitSystem().variables
     observed, counts = _classify_fixed_observations(variables)
-    assert observed == STATE_ASSIGNMENT_FIXED_OBSERVATIONS, counts
+    dependencies = {name: terms for name, (terms, _, _) in observed.items()}
+    assert dependencies == STATE_ASSIGNMENT_FIXED_OBSERVATIONS, counts
+    definitions = (f"{name}:{definition!r}" for name, definition in observed.items())
+    assert _name_digest(definitions) == _FIXED_OBSERVATION_DEFINITIONS
 
     # Keep these separate from the reviewed provider and structural rules.
     assert not observed.keys() & STATE_ASSIGNMENT_PROVIDER_INPUTS.keys()
@@ -498,6 +564,43 @@ def test_every_bundled_fixed_observation_is_audited():
     assert counts["keep_pass"] == 11
     assert counts["keep_sum"] == 4
     assert counts["keep_member_sum"] == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "term_sign",
+        "definition_period",
+        "component_period",
+        "formula_start",
+        "definition_end",
+    ],
+)
+def test_fixed_observation_audit_detects_definition_changes(change):
+    name = (
+        "ss_claiming_age"
+        if change in {"component_period", "formula_start"}
+        else "dividend_income"
+    )
+    variables = {
+        term: system.variables[term] for term in {name} | _transitive_references(name)
+    }
+    original, _ = _classify_fixed_observations(variables)
+    target = "age" if change == "component_period" else name
+    mutated = copy(variables[target])
+    if change == "term_sign":
+        mutated.adds, mutated.subtracts = None, mutated.adds
+    elif change in {"definition_period", "component_period"}:
+        mutated.definition_period = "month"
+    elif change == "formula_start":
+        (formula,) = mutated.formulas.values()
+        mutated.formulas = {"2025-01-01": formula}
+    else:
+        mutated.end = date(2025, 12, 31)
+    variables[target] = mutated
+
+    observed, _ = _classify_fixed_observations(variables)
+    assert observed[name] != original[name]
 
 
 def test_state_audit_follows_model_helpers_and_variable_dependencies():

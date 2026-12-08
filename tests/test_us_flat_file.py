@@ -1,6 +1,7 @@
 """A researcher's flat file runs through the pinned US model, state by state."""
 
 import logging
+import re
 import sys
 from inspect import getsource
 from types import ModuleType
@@ -1359,6 +1360,37 @@ def test_explicit_system_checks_local_provider_enum_binding(
     assert f"unaudited formula inputs: {name}" in caplog.text
 
 
+def test_foreign_provider_enum_cannot_claim_the_declaring_module(
+    provider_system, monkeypatch, caplog
+):
+    name = "ks_ccap_rate_group"
+    variable = provider_system.variables[name]
+    enum = variable.possible_values
+    foreign_enum = ModelEnum(
+        enum.__name__,
+        {member.name: member.value for member in enum},
+        module=enum.__module__,
+    )
+
+    def encode_as_default(cls, values):
+        return ModelEnum.encode.__func__(
+            cls, np.full(len(values), "GROUP_3", dtype=object)
+        )
+
+    monkeypatch.setattr(foreign_enum, "encode", classmethod(encode_as_default))
+    monkeypatch.setattr(variable, "possible_values", foreign_enum)
+    monkeypatch.setattr(variable, "default_value", foreign_enum.GROUP_3)
+    monkeypatch.setitem(variable.get_formula().__globals__, enum.__name__, foreign_enum)
+
+    people = one_person_households([5]).assign(ks_ccap_rate_group="GROUP_1")
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="KS", tax_benefit_system=provider_system
+    )
+
+    assert name not in sim.get_input_variables()
+    assert f"unaudited formula inputs: {name}" in caplog.text
+
+
 def test_provider_enum_survives_generated_module_name_reuse(
     provider_system, monkeypatch
 ):
@@ -1878,7 +1910,19 @@ def test_state_assignment_refuses_reformed_observed_income_definitions(change):
         )
 
 
-def _disable_pension_component(name, route):
+def _register_abolition_flag(system, name):
+    from policyengine_core.parameters import Parameter
+
+    abolitions = system.parameters.gov.abolitions
+    # Core registers flags for formula-backed numeric variables. A custom
+    # policy can register flags for pure inputs and Core reads those too.
+    if name not in abolitions.children:
+        abolitions.add_child(
+            name, Parameter(name=f"gov.abolitions.{name}", data={"0000-01-01": False})
+        )
+
+
+def _disable_policy_variable(name, route):
     if route == "neutralize":
 
         class Neutralize:
@@ -1888,27 +1932,96 @@ def _disable_pension_component(name, route):
 
         return Neutralize
 
-    from policyengine_core.parameters import Parameter
-
     class RegisterAbolition:
         @staticmethod
         def apply(system):
-            abolitions = system.parameters.gov.abolitions
-            # Core auto-registers abolition parameters for formula-backed
-            # numeric variables, not pure inputs. A custom policy can register
-            # a leaf's flag, too, and Core reads it just like the built-in ones.
-            if name not in abolitions.children:
-                abolitions.add_child(
-                    name,
-                    Parameter(
-                        name=f"gov.abolitions.{name}", data={"0000-01-01": False}
-                    ),
-                )
+            _register_abolition_flag(system, name)
 
     return (
         RegisterAbolition,
         {f"gov.abolitions.{name}": {"2024-01-01": True}},
     )
+
+
+@pytest.mark.parametrize("state", ["MS", None], ids=["assigned", "recorded"])
+@pytest.mark.parametrize(
+    "route, reason", [("neutralize", "neutralized"), ("abolish", "abolished")]
+)
+def test_flat_file_refuses_disabled_state_fips(state, route, reason):
+    people = one_person_households([40])
+    if state is None:
+        people = in_state(people, MISSISSIPPI)
+    with pytest.raises(ValueError, match=rf"run's policy.*state_fips is {reason}"):
+        pe.us.flat_file_microsimulation(
+            people,
+            year=YEAR,
+            state=state,
+            reform=_disable_policy_variable("state_fips", route),
+        )
+
+
+def test_flat_file_refuses_future_state_fips_abolition_in_baseline_only():
+    system = CountryTaxBenefitSystem()
+    _register_abolition_flag(system, "state_fips")
+    system.parameters.gov.abolitions.state_fips.update(period="2035-01", value=True)
+    reform = {"gov.abolitions.state_fips": {"ETERNITY": False}}
+
+    with pytest.raises(ValueError, match="baseline policy.*state_fips is abolished"):
+        pe.us.flat_file_microsimulation(
+            one_person_households([40]),
+            year=YEAR,
+            state="MS",
+            tax_benefit_system=system,
+            reform=reform,
+        )
+
+
+def test_flat_file_refuses_disabled_geography_and_structure():
+    names = (
+        "person_id",
+        *GROUP_COLUMNS,
+        *(f"person_{column}" for column in GROUP_COLUMNS),
+        "county_fips",
+        "employment_income_before_lsr",
+        "is_household_head",
+        "state_code",
+        "state_code_str",
+        "state_name",
+        "tax_unit_household_id",
+    )
+
+    class NeutralizeStructure:
+        @staticmethod
+        def apply(system):
+            for name in names:
+                system.neutralize_variable(name)
+
+    people = in_state(one_person_households([40, 70])).assign(
+        county_fips=LOS_ANGELES_COUNTY,
+        employment_income=20_000,
+        is_household_head=True,
+        tax_unit_household_id=[0, 1],
+    )
+    with pytest.raises(ValueError, match="run's policy") as error:
+        pe.us.flat_file_microsimulation(people, year=YEAR, reform=NeutralizeStructure)
+    for name in names:
+        assert re.search(rf"\b{name} is neutralized\b", str(error.value))
+
+
+def test_flat_file_refuses_state_fips_disabled_by_constructor_reform(monkeypatch):
+    import policyengine_us.system as country_system
+
+    neutralize = _disable_policy_variable("state_fips", "neutralize")
+    monkeypatch.setattr(
+        country_system,
+        "create_structural_reforms_from_parameters",
+        lambda parameters, instant: neutralize,
+    )
+
+    with pytest.raises(ValueError, match="run's policy.*state_fips is neutralized"):
+        pe.us.flat_file_microsimulation(
+            one_person_households([40]), year=YEAR, state="MS"
+        )
 
 
 @pytest.mark.parametrize("route", ["neutralize", "abolish"])
@@ -1933,7 +2046,7 @@ def test_state_assignment_refuses_disabled_observation_dependencies(
             people,
             year=YEAR,
             state="MS",
-            reform=_disable_pension_component(disabled, route),
+            reform=_disable_policy_variable(disabled, route),
         )
 
 
@@ -1966,7 +2079,7 @@ def test_state_assignment_does_not_refuse_an_unaggregated_disabled_input(route):
     name = "tax_exempt_private_pension_income"
     people = one_person_households([70]).assign(**{name: 12_000})
     sim = pe.us.flat_file_microsimulation(
-        people, year=YEAR, state="MS", reform=_disable_pension_component(name, route)
+        people, year=YEAR, state="MS", reform=_disable_policy_variable(name, route)
     )
     assert sim.calculate(name, YEAR).tolist() == [0]
 
@@ -2173,3 +2286,16 @@ def test_subsampling_conserves_reported_person_weight_separately():
     # formula-backed default follows the resampled household weights.
     assert sim.calculate("person_weight", YEAR).tolist() == [900]
     assert control.calculate("person_weight", YEAR).tolist() == [300]
+
+
+@pytest.mark.parametrize("name", ["person_weight", "spm_unit_weight"])
+def test_unquantized_subsample_needs_nonzero_retained_weight(name):
+    people = one_person_households([30, 40]).assign(
+        household_weight=[100, 0], **{name: [0, 500]}
+    )
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+
+    with pytest.raises(
+        ValueError, match=rf"Cannot preserve {name}__{YEAR} total:.*zero weight"
+    ):
+        sim.subsample(n=1, seed=1, time_period=YEAR, quantize_weights=False)

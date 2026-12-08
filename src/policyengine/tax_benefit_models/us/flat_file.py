@@ -38,6 +38,9 @@ ID_VARIABLES = frozenset(
 ENTITY_ID_REFERENCES = frozenset(
     {"medicaid_claiming_tax_unit_id", "tax_unit_household_id", "taxsim_taxsimid"}
 )
+SOURCE_ROLE_INPUTS = frozenset(
+    {"is_household_head", "is_household_spouse", "is_spm_independent_minor_role"}
+)
 STATE_LABELS = ("state_code", "state_code_str", "state_name")
 # Household geography and residence-based lookups. Child-care provider rate
 # areas can describe a different location, even when their formulas use
@@ -163,6 +166,7 @@ RECORDED_LOCATIONS = (
     "vtd",
     "zcta",
 )
+STATE_ASSIGNMENT_INPUTS = ID_VARIABLES | {"state_fips"}
 ETERNITY = "ETERNITY"
 ANNUAL_INPUTS = {"age", *LOCATION_LABELS, *RECORDED_LOCATIONS}
 POSTAL_BY_FIPS = {fips: postal for postal, fips in US_STATE_FIPS.items()}
@@ -299,6 +303,13 @@ def _require_replayable_periods(columns: Iterable[str], variables) -> None:
             )
         if variable.definition_period == periods.YEAR and period != period.this_year:
             raise ValueError(f"{column} needs a calendar-year period.")
+
+
+def _group_role_names(system) -> set[str]:
+    return {
+        f"{system.person_entity.key}_{entity.key}_role"
+        for entity in system.group_entities
+    }
 
 
 def _require_recognized_roles(frame: pd.DataFrame, system) -> None:
@@ -695,9 +706,13 @@ def _local_enum_signature(formula, enum) -> Optional[_LocalEnumSignature]:
     # has reused the generated module name in sys.modules.
     module_globals = formula.__globals__
     source = formula.__code__.co_filename
+    # The declaring class still owns its enum when a formula global is rebound.
+    declaring_name = formula.__code__.co_qualname.partition(".")[0]
+    declaring_class = module_globals.get(declaring_name)
     if (
         module_globals.get("__name__") != enum.__module__
         or module_globals.get("__file__") != source
+        or getattr(declaring_class, "possible_values", None) is not enum
     ):
         return None
     return _LocalEnumSignature(
@@ -875,12 +890,49 @@ def _override_dependency_closure(name: str) -> set[str]:
     return dependencies
 
 
-def _refuse_changed_override_policy(names: set[str], system, arm: str) -> None:
-    # Core returns the default before consulting a holder when a variable is
-    # neutralized or abolished. A supplied aggregate, however, never reads
-    # that default from its disabled components. The caller can calculate
-    # periods beyond the input year, so inspect the whole parameter history.
+def _disabled_reasons(name: str, system) -> list[str]:
+    variable = system.variables.get(name)
+    if variable is None:
+        return []
+    # Core checks both flags before reading a supplied value. The caller can
+    # calculate beyond the input years, so inspect the whole abolition history.
     abolitions = getattr(getattr(system.parameters, "gov", None), "abolitions", None)
+    parameter = getattr(abolitions, name, None)
+    reasons = []
+    if variable.is_neutralized:
+        reasons.append("neutralized")
+    if any(entry.value for entry in getattr(parameter, "values_list", ())):
+        reasons.append("abolished")
+    return reasons
+
+
+def _refuse_disabled_structure(prepared_names: set[str], system, arm: str) -> None:
+    # The model resolves state_fips through the state labels. Protect the
+    # geography and IDs written by preparation plus supplied structural
+    # references and roles. Core reads raw role fields directly when building
+    # populations, so only registered variables have a policy flag to check.
+    supplied_structure = prepared_names.intersection(
+        set(RECORDED_LOCATIONS)
+        | ENTITY_ID_REFERENCES
+        | SOURCE_ROLE_INPUTS
+        | _group_role_names(system)
+        | {"role", *PRE_RESPONSE_INPUTS.values()}
+    )
+    names = STATE_ASSIGNMENT_INPUTS.union(STATE_LABELS, supplied_structure)
+    disabled = [
+        f"{name} is {reason}"
+        for name in sorted(names)
+        for reason in _disabled_reasons(name, system)
+    ]
+    if disabled:
+        raise ValueError(
+            "Flat-file simulation requires enabled geography and structural inputs "
+            f"under the {arm} policy: {', '.join(disabled)}."
+        )
+
+
+def _refuse_changed_override_policy(names: set[str], system, arm: str) -> None:
+    # A supplied aggregate never reads policy defaults from disabled components.
     changed = []
     for name in sorted(names.intersection(STATE_ASSIGNMENT_OVERRIDES)):
         if system.variables[name].is_input_variable():
@@ -889,11 +941,10 @@ def _refuse_changed_override_policy(names: set[str], system, arm: str) -> None:
             changed.append(f"{name} (input carry-over is disabled)")
         for dependency in sorted(_override_dependency_closure(name)):
             variable = system.variables[dependency]
-            if variable.is_neutralized:
-                changed.append(f"{name} ({dependency} is neutralized)")
-            parameter = getattr(abolitions, dependency, None)
-            if any(entry.value for entry in getattr(parameter, "values_list", ())):
-                changed.append(f"{name} ({dependency} is abolished)")
+            changed.extend(
+                f"{name} ({dependency} is {reason})"
+                for reason in _disabled_reasons(dependency, system)
+            )
             # Inputs may also read a policy index when Core carries them to a
             # later period, even though the variable has no formula.
             if (
@@ -1011,8 +1062,10 @@ def prepare_flat_file(
     areas, source IDs and roles, and observations whose bundled definitions
     pass through or sum/subtract fixed terms with only pure input leaves
     and no cleared geography, state flags or policy parameters. Calculated
-    outcomes such as `eitc` are dropped. Pure inputs outside the geography
-    and state rules also stay fixed.
+    outcomes such as `eitc` are dropped. Supplied person and group weights
+    are retained, along with pure inputs outside the geography and state
+    rules. This function prepares inputs. `flat_file_microsimulation` checks
+    the effective policies when it uses them.
     """
     from policyengine_us.system import system
 
@@ -1026,10 +1079,7 @@ def _prepare_flat_file(
     if people.empty:
         raise ValueError("The file has no rows.")
     variables = system.variables
-    group_roles = {
-        f"{system.person_entity.key}_{entity.key}_role"
-        for entity in system.group_entities
-    }
+    group_roles = _group_role_names(system)
     frame = _without_unknown_columns(people, variables, group_roles)
     frame = _with_periods(frame, year, variables, group_roles)
     frame = _with_pre_response_inputs(frame, variables)
@@ -1038,7 +1088,7 @@ def _prepare_flat_file(
     if fips is not None:
         unsafe_structure = sorted(
             name
-            for name in ID_VARIABLES | {"state_fips"}
+            for name in STATE_ASSIGNMENT_INPUTS
             if not _can_keep_in_assigned_state(name, variables)
         )
         if unsafe_structure:
@@ -1108,14 +1158,16 @@ def flat_file_microsimulation(
     before calling this helper. Extra arguments go to the US Microsimulation
     constructor. A supplied `reform` is applied once, and `sim.baseline`
     retains the starting system's policy, the same normalized inputs and
-    the same resolved SPM selection. State assignment checks any audited
-    overrides on the starting system against independent bundled definitions.
-    It checks the final run and baseline systems after structural reforms
-    and refuses a retained formula-backed override if its definition or
-    audited dependency definitions change, if it or an audited dependency is
-    neutralized or abolished at any instant, or if their uprating changes.
-    It also refuses those overrides with input carry-over disabled. These
-    checks apply at construction, not to later reforms.
+    the same resolved SPM selection. After structural reforms, both the run
+    and baseline policies must leave required geography and structural inputs
+    enabled in recorded and assigned states. That includes the pre-response
+    inputs preparation writes and the model's state resolution variables.
+    Neutralization or abolition at any instant causes construction to fail.
+    State assignment checks audited overrides against independent bundled
+    definitions. It refuses a retained formula-backed override if either
+    policy changes its definition or an audited dependency's definition,
+    neutralizes or abolishes either at any instant, changes their uprating,
+    or disables input carry-over. These checks apply at construction.
 
     After state assignment, pass `spm={"geography_kind": "national"}` to
     calculate national SPM thresholds. The simulation's `policyengine_bundle`
@@ -1154,9 +1206,8 @@ def flat_file_microsimulation(
         starting_system = system
     fips = None if state is None else _state_fips(state)
     prepared = _prepare_flat_file(people, year, fips, starting_system)
-    names = {_variable_of(column) for column in prepared}.intersection(
-        starting_system.variables
-    )
+    prepared_names = {_variable_of(column) for column in prepared}
+    names = prepared_names.intersection(starting_system.variables)
     retained_overrides = {
         name
         for name in names
@@ -1170,13 +1221,13 @@ def flat_file_microsimulation(
     # The US constructor appends pre-response names that Core may already
     # have recorded while loading the flat file.
     microsim.input_variables = list(dict.fromkeys(microsim.input_variables))
-    if fips is not None:
-        # Inspect the policy Core actually built, including formula changes
-        # from the caller's reform and the US constructor's structural reforms.
-        arms = [("run's", microsim.tax_benefit_system)]
-        if microsim.baseline is not None:
-            arms.append(("baseline", microsim.baseline.tax_benefit_system))
-        for arm, effective_system in arms:
+    # The constructor has applied both user and parameter-triggered reforms.
+    arms = [("run's", microsim.tax_benefit_system)]
+    if microsim.baseline is not None:
+        arms.append(("baseline", microsim.baseline.tax_benefit_system))
+    for arm, effective_system in arms:
+        _refuse_disabled_structure(prepared_names, effective_system, arm)
+        if fips is not None:
             effective_variables = effective_system.variables
             unsafe = sorted(
                 name
