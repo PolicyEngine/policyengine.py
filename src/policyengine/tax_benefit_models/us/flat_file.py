@@ -800,6 +800,22 @@ def _same_bundled_formula(formula, bundled: _FormulaSignature, possible_values) 
     return True
 
 
+def _enum_definition(enum) -> object:
+    # The enum the variable stores, by what encoding, decoding and lookups
+    # read, whether its file declares it or imports it. Formula globals
+    # don't show an imported enum replaced on the variable alone.
+    if not (isinstance(enum, type) and issubclass(enum, Enum)):
+        return enum
+    return (
+        enum.__qualname__,
+        tuple(
+            (key, member.name, member.value, getattr(member, "index", None))
+            for key, member in enum.__members__.items()
+        ),
+        _enum_behaviour(enum),
+    )
+
+
 def _override_definition(variable) -> tuple:
     # Copy the declarative terms out of the registry so later mutations of
     # a variable or its lists cannot change the trusted definition.
@@ -820,6 +836,7 @@ def _override_definition(variable) -> tuple:
         variable.value_type,
         variable.dtype,
         default,
+        _enum_definition(getattr(variable, "possible_values", None)),
         variable.quantity_type,
         variable.is_period_size_independent,
         variable.uprating,

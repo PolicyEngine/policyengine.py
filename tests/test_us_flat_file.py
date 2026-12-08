@@ -1326,6 +1326,34 @@ def test_explicit_system_retains_provider_geography(
     assert with_provider.calculate(name, period).tolist() == [value]
 
 
+def test_explicit_system_checks_imported_provider_enum(provider_system, caplog):
+    # Washington's region enum is imported, so its formula globals stay the
+    # bundled ones when update_variable replaces the variable's enum alone.
+    name = "wa_wccc_center_region"
+    system = provider_system.clone()
+    members = list(system.variables[name].possible_values)
+    members[3], members[4] = members[4], members[3]
+    revised = ModelEnum(
+        "RevisedRegion", {member.name: member.value for member in members}
+    )
+
+    class wa_wccc_center_region(Variable):
+        possible_values = revised
+        default_value = revised.REGION_2
+        defined_for = system.variables[name].defined_for
+
+    system.update_variable(wa_wccc_center_region)
+    assert system.variables[name].formulas
+
+    people = one_person_households([5]).assign(**{f"{name}__2024-06": "REGION_3"})
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="WA", tax_benefit_system=system
+    )
+
+    assert name not in sim.get_input_variables()
+    assert f"unaudited formula inputs: {name}" in caplog.text
+
+
 @pytest.mark.parametrize(
     "change", ["foreign_enum", "possible_values", "member_value", "member_index"]
 )
