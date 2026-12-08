@@ -392,8 +392,9 @@ def create_datasets(
                             set(sim_hh_ids.tolist())
                         ) == len(sim_hh_ids):
                             oa_by_id = dict(zip(sim_hh_ids.tolist(), eff_oa.tolist()))
+                            oa_by_str = {str(k): v for k, v in oa_by_id.items()}
                             eff_oa_aligned = [
-                                oa_by_id.get(hid, "")
+                                oa_by_id.get(hid, oa_by_str.get(str(hid), ""))
                                 for hid in hh_df["household_id"].to_numpy().tolist()
                             ]
                         else:

@@ -918,3 +918,54 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
     ) == pytest.approx(
         float(direct_det.calculate("household_net_income", 2027).iloc[0]), abs=1e-2
     )
+
+    # Round 79 P1 #4: Year-file OA alignment handles household_id switching from int (1)
+    # in 2024-2025 to str ("1") in 2026 so a 2025 Scottish move carries into 2026.
+    def _yr_scot(y, hh_id, oa):
+        return UKSingleYearDataset(
+            fiscal_year=y,
+            person=pd.DataFrame(
+                {
+                    "person_id": [1],
+                    "person_benunit_id": [1],
+                    "person_household_id": [hh_id],
+                    "age": [35],
+                    "employment_income": [50_000.0],
+                }
+            ),
+            benunit=pd.DataFrame({"benunit_id": [1]}),
+            household=pd.DataFrame(
+                {
+                    "household_id": [hh_id],
+                    "household_weight": [1.0],
+                    "oa_code": [oa],
+                    "council_tax": [0.0],
+                    "rent": [0.0],
+                    "tenure_type": ["OWNED_OUTRIGHT"],
+                }
+            ),
+        )
+
+    src_scot = tmp_path / "scot_mixed_id.h5"
+    UKMultiYearDataset(
+        datasets=[
+            _yr_scot(2024, 1, "E00000001"),
+            _yr_scot(2025, 1, "S00135307"),
+            _yr_scot(2026, "1", ""),
+        ]
+    ).save(str(src_scot))
+    direct_scot = Microsimulation(dataset=str(src_scot))
+    out_scot = tmp_path / "out_scot"
+    create_datasets(
+        datasets=[str(src_scot)],
+        years=[2026],
+        data_folder=str(out_scot),
+        allow_unmanaged=True,
+    )
+    loaded_scot = load_datasets(
+        datasets=[str(src_scot)], years=[2026], data_folder=str(out_scot)
+    )["scot_mixed_id_2026"]
+    rebuilt_scot = Microsimulation(dataset=_policyengine_uk_input(loaded_scot))
+    assert float(rebuilt_scot.calculate("income_tax", 2026).iloc[0]) == pytest.approx(
+        float(direct_scot.calculate("income_tax", 2026).iloc[0]), abs=1e-2
+    )
