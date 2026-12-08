@@ -91,15 +91,29 @@ def scope_native_history(dataset, strategy: RowFilterStrategy, variables=None):
                 raise ValueError(f"Managed scoping requires household-closed {group}s.")
 
         tables_for_filter = tables
+        strategy_for_filter = strategy
         if reconcile_us_household_frame_for_scoping is not None:
+            from policyengine_us.system import system as us_system
+
+            from policyengine.core.scoping_strategy import (
+                normalize_enum_scoping_inputs,
+            )
+
             hh_reconciled = reconcile_us_household_frame_for_scoping(
                 tables["household"],
                 int(year),
                 requested_cols,
                 multi_year_hh=multi_year_hh,
             )
+            strategy_for_filter, hh_reconciled = normalize_enum_scoping_inputs(
+                strategy,
+                hh_reconciled,
+                us_system.variables,
+            )
             tables_for_filter = {**tables, "household": hh_reconciled}
-        scoped_filtered = strategy.apply(tables_for_filter, list(GROUPS), int(year))
+        scoped_filtered = strategy_for_filter.apply(
+            tables_for_filter, list(GROUPS), int(year)
+        )
         keep_ids = set(
             pd.DataFrame(scoped_filtered["household"])["household_id"].values
         )

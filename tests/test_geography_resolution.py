@@ -1910,3 +1910,164 @@ def test_round59_us_and_uk_scoping_regressions(monkeypatch):
     assert sim_float_reg_str.output_dataset.data.household["household_id"].tolist() == [
         1
     ]
+
+    # Round 63 P1 #8 & #9: RegionGroupStrategy and order-independent mixed UK enum filter lists.
+    from policyengine.core.scoping_strategy import RegionGroupStrategy
+
+    person2_30k = MicroDataFrame(
+        {
+            "person_id": [1, 2],
+            "age": [35.0, 35.0],
+            "employment_income": [30_000.0, 30_000.0],
+            "person_benunit_id": [1, 2],
+            "person_household_id": [1, 2],
+        }
+    )
+    benunit2 = MicroDataFrame({"benunit_id": [1, 2]})
+    hh_two_reg = MicroDataFrame(
+        {
+            "household_id": [1, 2],
+            "household_weight": [1.0, 1.0],
+            "council_tax": [2_000.0, 2_000.0],
+            "rent": [0.0, 0.0],
+            "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+            "region": [11.0, 7.0],
+        }
+    )
+    ds_two_reg = PolicyEngineUKDataset(
+        name="r63_uk_two_region_float",
+        description="Round 63 UK RegionGroupStrategy and mixed enum list",
+        year=2026,
+        data=UKYearData(person=person2_30k, benunit=benunit2, household=hh_two_reg),
+    )
+    for strat in (
+        RegionGroupStrategy(
+            members=[
+                RowFilterStrategy(variable_name="region", variable_value="SCOTLAND")
+            ]
+        ),
+        RegionGroupStrategy(
+            members=[RowFilterStrategy(variable_name="region", variable_value=11)]
+        ),
+    ):
+        sim_grp_uk = Simulation(
+            dataset=ds_two_reg,
+            tax_benefit_model_version=uk_latest,
+            scoping_strategy=strat,
+        )
+        sim_grp_uk.ensure()
+        assert sim_grp_uk.output_dataset.data.household["household_id"].tolist() == [1]
+
+    for mixed_vals in ([11, "LONDON"], ["LONDON", 11]):
+        sim_mix = Simulation(
+            dataset=ds_two_reg,
+            tax_benefit_model_version=uk_latest,
+            scoping_strategy=RowFilterStrategy(
+                variable_name="region", variable_value=mixed_vals
+            ),
+        )
+        sim_mix.ensure()
+        assert sorted(
+            sim_mix.output_dataset.data.household["household_id"].tolist()
+        ) == [1, 2]
+
+
+def test_us_round63_enum_scoping_regressions(monkeypatch):
+    """Round 63 P1 #7: US enum filters work across string and numeric stored representations (managed & unmanaged)."""
+    pytest.importorskip("policyengine_us")
+    import importlib.metadata
+
+    import policyengine_us
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    orig_version = importlib.metadata.version
+
+    def _patched_version(pkg: str) -> str:
+        if pkg == "policyengine-us":
+            return "1.613.0"
+        return orig_version(pkg)
+
+    monkeypatch.setattr(importlib.metadata, "version", _patched_version)
+
+    import pandas as pd
+    from microdf import MicroDataFrame
+    from policyengine_us.data import USMultiYearDataset, USSingleYearDataset
+
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+    from policyengine.tax_benefit_models.us import PolicyEngineUSDataset, USYearData
+    from policyengine.tax_benefit_models.us.managed_scope import scope_native_history
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    monkeypatch.setattr(
+        type(us_latest), "require_data_certification", lambda self, *a, **kw: None
+    )
+
+    ids = [1, 2]
+    weights = [1.0, 1.0]
+    person = MicroDataFrame(
+        {
+            "person_id": ids,
+            "person_weight": weights,
+            "person_household_id": ids,
+            "person_tax_unit_id": ids,
+            "person_family_id": ids,
+            "person_spm_unit_id": ids,
+            "person_marital_unit_id": ids,
+            "age": [35, 35],
+            "employment_income": [50_000.0, 50_000.0],
+        }
+    )
+
+    for stored_states in (["NY", "TX"], [32, 43]):
+        hh = MicroDataFrame(
+            {
+                "household_id": ids,
+                "household_weight": weights,
+                "state_name": stored_states,
+            }
+        )
+        tables = {
+            "person": person,
+            "household": hh,
+            "spm_unit": MicroDataFrame(
+                {"spm_unit_id": ids, "spm_unit_weight": weights}
+            ),
+            "family": MicroDataFrame({"family_id": ids, "family_weight": weights}),
+            "tax_unit": MicroDataFrame(
+                {"tax_unit_id": ids, "tax_unit_weight": weights}
+            ),
+            "marital_unit": MicroDataFrame(
+                {"marital_unit_id": ids, "marital_unit_weight": weights}
+            ),
+        }
+        ds = PolicyEngineUSDataset(
+            name=f"r63_us_enum_{type(stored_states[0]).__name__}",
+            description="Round 63 US enum filter representation independence",
+            year=2026,
+            data=USYearData(**tables),
+        )
+        native_ds = USMultiYearDataset(
+            datasets=[
+                USSingleYearDataset(
+                    time_period=2026,
+                    **{k: pd.DataFrame(v) for k, v in tables.items()},
+                )
+            ]
+        )
+        for filter_val in ("NY", 32):
+            strat = RowFilterStrategy(
+                variable_name="state_name", variable_value=filter_val
+            )
+            sim = Simulation(
+                dataset=ds,
+                tax_benefit_model_version=us_latest,
+                scoping_strategy=strat,
+            )
+            sim.ensure()
+            assert sim.output_dataset.data.household["household_id"].tolist() == [1]
+
+            managed_ds, _ = scope_native_history(native_ds, strat)
+            assert managed_ds.datasets[2026].household["household_id"].tolist() == [1]

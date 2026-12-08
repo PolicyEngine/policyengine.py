@@ -229,6 +229,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         from policyengine.core.scoping_strategy import (
             RegionGroupStrategy,
             RowFilterStrategy,
+            normalize_enum_scoping_inputs,
             scoping_requested_columns,
         )
         from policyengine.utils.entity_utils import filter_dataset_by_household_ids
@@ -244,13 +245,16 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         requested_cols = scoping_requested_columns(simulation.scoping_strategy)
         tables_for_scoping = tables
+        strategy_for_scoping = simulation.scoping_strategy
         hh_for_scoping = tables.get("household")
         if hh_for_scoping is not None and len(hh_for_scoping) > 0:
             try:
+                from policyengine_us.system import system as us_system
                 from policyengine_us.tools.geography.block_resolver import (
                     reconcile_us_household_frame_for_scoping,
                 )
             except ImportError:
+                us_system = None
                 reconcile_us_household_frame_for_scoping = None
 
             if reconcile_us_household_frame_for_scoping is not None:
@@ -259,12 +263,18 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                     int(dataset.year),
                     requested_cols,
                 )
+                if us_system is not None:
+                    strategy_for_scoping, hh_reconciled = normalize_enum_scoping_inputs(
+                        strategy_for_scoping,
+                        hh_reconciled,
+                        us_system.variables,
+                    )
                 tables_for_scoping = {
                     **tables,
                     "household": hh_reconciled,
                 }
 
-        scoped_filtered = simulation.scoping_strategy.apply(
+        scoped_filtered = strategy_for_scoping.apply(
             entity_data=tables_for_scoping,
             group_entities=US_GROUP_ENTITIES,
             year=dataset.year,

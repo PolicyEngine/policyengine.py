@@ -299,3 +299,90 @@ def scoping_requested_columns(strategy: object) -> set[str]:
         for member in members:
             cols.update(scoping_requested_columns(member))
     return cols
+
+
+def normalize_enum_scoping_inputs(
+    strategy: object,
+    hh_df: pd.DataFrame,
+    variables: dict,
+) -> tuple[object, pd.DataFrame]:
+    """Canonicalize enum household columns and filter values to member names.
+
+    Ensures RowFilterStrategy and RegionGroupStrategy behave identically
+    regardless of whether the frame or filter uses numeric ordinals, string
+    member names, or mixed lists in any order.
+    """
+    if not isinstance(strategy, (RowFilterStrategy, RegionGroupStrategy)):
+        return strategy, hh_df
+
+    requested_cols = scoping_requested_columns(strategy)
+    enum_cols: dict[str, object] = {}
+    for col in requested_cols:
+        if col not in hh_df.columns or col not in variables:
+            continue
+        enum_cls = getattr(variables[col], "possible_values", None)
+        if enum_cls is not None and hasattr(enum_cls, "_member_names_"):
+            enum_cols[col] = enum_cls
+
+    if not enum_cols:
+        return strategy, hh_df
+
+    def _norm_enum_value(val: object, enum_cls: object) -> str:
+        names = list(enum_cls._member_names_)
+        upper_to_name = {n.upper(): n for n in names}
+        if val is None:
+            return ""
+        if isinstance(val, (int, np.integer)) and not isinstance(val, bool):
+            idx = int(val)
+            return names[idx] if 0 <= idx < len(names) else str(idx)
+        if isinstance(val, (float, np.floating)):
+            if not np.isfinite(val):
+                return ""
+            if float(val).is_integer():
+                idx = int(val)
+                return names[idx] if 0 <= idx < len(names) else str(idx)
+            return str(val)
+        if isinstance(val, bytes):
+            s = val.decode("utf-8").strip()
+        else:
+            s = getattr(val, "name", str(val)).strip()
+        return upper_to_name.get(s.upper(), s)
+
+    def _norm_filter_value(col: str, val: object) -> object:
+        enum_cls = enum_cols.get(col)
+        if enum_cls is None:
+            return val
+        if isinstance(val, list):
+            return [_norm_enum_value(el, enum_cls) for el in val]
+        return _norm_enum_value(val, enum_cls)
+
+    def _norm_strategy(strat: object) -> object:
+        if isinstance(strat, RowFilterStrategy):
+            updates: dict[str, object] = {}
+            if strat.variable_name in enum_cols:
+                updates["variable_value"] = _norm_filter_value(
+                    strat.variable_name, strat.variable_value
+                )
+            if strat.additional_filters:
+                new_add = {
+                    k: _norm_filter_value(k, v)
+                    for k, v in strat.additional_filters.items()
+                }
+                if new_add != strat.additional_filters:
+                    updates["additional_filters"] = new_add
+            return strat.model_copy(update=updates) if updates else strat
+        if isinstance(strat, RegionGroupStrategy):
+            return strat.model_copy(
+                update={"members": [_norm_strategy(m) for m in strat.members]}
+            )
+        return strat
+
+    hh_out = hh_df.copy()
+    for col, enum_cls in enum_cols.items():
+        raw_vals = hh_out[col].to_numpy(dtype=object, na_value=None).tolist()
+        hh_out[col] = np.array(
+            [_norm_enum_value(v, enum_cls) for v in raw_vals],
+            dtype=object,
+        )
+
+    return _norm_strategy(strategy), hh_out
