@@ -2524,3 +2524,21 @@ def test_round69_mixed_puma_scoping():
         2026,
     )
     assert scoped_group["household"]["household_id"].tolist() == [1, 2]
+
+
+def test_round71_numeric_county_suffix():
+    """Round 71 P0 #2b: Numeric short county_fips=61 with state_code='NY' resolves cleanly to '36061'."""
+    pytest.importorskip("policyengine_us")
+    import policyengine_us
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from policyengine.geography import resolve_household_geography
+
+    out, resolved = resolve_household_geography(
+        "us", {"state_code": "NY", "county_fips": 61}
+    )
+    assert resolved.attributes["county_fips"] == "36061"
+    assert "county_fips" not in out
+    assert out["block_geoid"].startswith("36061")

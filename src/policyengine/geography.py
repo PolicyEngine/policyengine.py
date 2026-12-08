@@ -682,12 +682,21 @@ def resolve_household_geography(
         return out, resolved
 
     country_norm = country.lower()
-    preserve_non_text_county_fips = (
+    raw_cf_val = household.get("county_fips")
+    is_full_non_text_county_fips = False
+    if (
         country_norm == "us"
-        and "county_fips" in household
-        and household["county_fips"] is not None
-        and not isinstance(household["county_fips"], (str, bytes))
-    )
+        and raw_cf_val is not None
+        and not isinstance(raw_cf_val, (str, bytes, bool))
+    ):
+        try:
+            cf_num = float(raw_cf_val)
+            is_full_non_text_county_fips = (
+                cf_num == cf_num and cf_num.is_integer() and int(cf_num) >= 1000
+            )
+        except (TypeError, ValueError):
+            is_full_non_text_county_fips = True
+    preserve_non_text_county_fips = is_full_non_text_county_fips
     preserve_us_non_zcta_zip = (
         country_norm == "us"
         and "zip_code" in geo_keys
