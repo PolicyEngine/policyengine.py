@@ -535,9 +535,48 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    entity_str_unique: dict[str, bool] = {}
-    entity_norm_unique: dict[str, bool] = {}
     from policyengine.tax_benefit_models.uk.datasets import _normalize_id_key
+
+    def _match_id_positions(source_vals: list, target_vals: list) -> np.ndarray:
+        src_idx = pd.Index(source_vals)
+        positions = (
+            src_idx.get_indexer(target_vals).copy()
+            if src_idx.is_unique
+            else np.full(len(target_vals), -1, dtype=int)
+        )
+        if not (positions < 0).any():
+            return positions
+        used_src = set(positions[positions >= 0].tolist())
+        rem_src = [i for i in range(len(source_vals)) if i not in used_src]
+        rem_tgt = [j for j, p in enumerate(positions.tolist()) if p < 0]
+        if rem_src and rem_tgt:
+            rem_src_str = [str(source_vals[i]) for i in rem_src]
+            rem_tgt_raw = [target_vals[j] for j in rem_tgt]
+            rem_tgt_str = [str(v) for v in rem_tgt_raw]
+            if len(set(rem_src_str)) == len(rem_src_str) and len(
+                set(rem_tgt_str)
+            ) == len(set(rem_tgt_raw)):
+                str_map = {k: i for k, i in zip(rem_src_str, rem_src)}
+                for j, s_val in zip(rem_tgt, rem_tgt_str):
+                    if s_val in str_map:
+                        positions[j] = str_map[s_val]
+        if not (positions < 0).any():
+            return positions
+        used_src = set(positions[positions >= 0].tolist())
+        rem_src = [i for i in range(len(source_vals)) if i not in used_src]
+        rem_tgt = [j for j, p in enumerate(positions.tolist()) if p < 0]
+        if rem_src and rem_tgt:
+            rem_src_norm = [_normalize_id_key(source_vals[i]) for i in rem_src]
+            rem_tgt_raw = [target_vals[j] for j in rem_tgt]
+            rem_tgt_norm = [_normalize_id_key(v) for v in rem_tgt_raw]
+            if len(set(rem_src_norm)) == len(rem_src_norm) and len(
+                set(rem_tgt_norm)
+            ) == len(set(rem_tgt_raw)):
+                norm_map = {k: i for k, i in zip(rem_src_norm, rem_src)}
+                for j, n_val in zip(rem_tgt, rem_tgt_norm):
+                    if n_val in norm_map:
+                        positions[j] = norm_map[n_val]
+        return positions
 
     for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
         table = pd.DataFrame(observed[entity])
@@ -548,23 +587,10 @@ def _match_records(
                 "so its records cannot be matched to the simulated year."
             )
         sim_ids = pd.DataFrame(simulated[entity])[id_column]
-        str_ids = pd.Index(table[id_column].astype(str).to_numpy())
-        sim_str_ids = pd.Index(sim_ids.astype(str).to_numpy())
-        norm_ids = pd.Index(
-            [_normalize_id_key(v) for v in table[id_column].to_numpy().tolist()]
+        positions = _match_id_positions(
+            table[id_column].to_numpy().tolist(),
+            sim_ids.to_numpy().tolist(),
         )
-        sim_norm_ids = pd.Index(
-            [_normalize_id_key(v) for v in sim_ids.to_numpy().tolist()]
-        )
-        entity_str_unique[entity] = bool(str_ids.is_unique and sim_str_ids.is_unique)
-        entity_norm_unique[entity] = bool(norm_ids.is_unique and sim_norm_ids.is_unique)
-        positions = ids.get_indexer(sim_ids)
-        if (positions < 0).any() and entity_str_unique[entity]:
-            positions = str_ids.get_indexer(sim_ids.astype(str))
-        if (positions < 0).any() and entity_norm_unique[entity]:
-            positions = norm_ids.get_indexer(
-                [_normalize_id_key(v) for v in sim_ids.to_numpy().tolist()]
-            )
         missing = int((positions < 0).sum())
         if missing:
             raise ValueError(
@@ -580,20 +606,20 @@ def _match_records(
         ("person_benunit_id", "benunit"),
         ("person_household_id", "household"),
     ):
-        obs_link = matched["person"][link]
-        sim_link = simulated_person[link]
-        same_links = bool(np.array_equal(obs_link.to_numpy(), sim_link.to_numpy()))
-        if not same_links and entity_str_unique[target_entity]:
-            same_links = bool(
-                np.array_equal(
-                    obs_link.astype(str).to_numpy(),
-                    sim_link.astype(str).to_numpy(),
-                )
-            )
-        if not same_links and entity_norm_unique[target_entity]:
-            same_links = [
-                _normalize_id_key(v) for v in obs_link.to_numpy().tolist()
-            ] == [_normalize_id_key(v) for v in sim_link.to_numpy().tolist()]
+        id_col = UK_ENTITY_ID_COLUMNS[target_entity]
+        obs_link = matched["person"][link].to_numpy().tolist()
+        sim_link = simulated_person[link].to_numpy().tolist()
+        obs_entity_ids = matched[target_entity][id_col].to_numpy().tolist()
+        sim_entity_ids = (
+            pd.DataFrame(simulated[target_entity])[id_col].to_numpy().tolist()
+        )
+        obs_pos = _match_id_positions(obs_entity_ids, obs_link)
+        sim_pos = _match_id_positions(sim_entity_ids, sim_link)
+        same_links = (
+            (obs_pos >= 0).all()
+            and (sim_pos >= 0).all()
+            and bool(np.array_equal(obs_pos, sim_pos))
+        )
         if not same_links:
             raise ValueError(
                 f"People belong to different units ({link}) in the {data_year} "

@@ -1118,3 +1118,30 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
             dataset=ds_swap,
             tax_benefit_model_version=PolicyEngineUKLatest(),
         ).run()
+
+    # Round 85 P1 #7: observed ["1", "001", "2"] vs simulated ["1", "001", "0002"]
+    # matches "1" and "001" exactly and unambiguously matches "2" -> "0002".
+    from policyengine.tax_benefit_models.uk.model import _match_records
+
+    def _mk_r85_tbl(hh_ids: list[str]) -> dict[str, pd.DataFrame]:
+        return {
+            "person": pd.DataFrame(
+                {
+                    "person_id": [11, 22, 33],
+                    "person_benunit_id": [11, 22, 33],
+                    "person_household_id": pd.Series(hh_ids, dtype=object),
+                }
+            ),
+            "benunit": pd.DataFrame({"benunit_id": [11, 22, 33]}),
+            "household": pd.DataFrame(
+                {"household_id": pd.Series(hh_ids, dtype=object)}
+            ),
+        }
+
+    matched_r85 = _match_records(
+        _mk_r85_tbl(["1", "001", "2"]),
+        _mk_r85_tbl(["1", "001", "0002"]),
+        data_year=2024,
+        year=2026,
+    )
+    assert matched_r85["household"]["household_id"].tolist() == ["1", "001", "2"]
