@@ -246,12 +246,11 @@ sibling `dataset_overlays.{country}` map:
 
 `get_release_manifest` merges overlays into the resolvable dataset registry, so
 `resolve_dataset_reference` and `managed_microsimulation` load them by name at
-their own pinned, sha-verified revision. Overlays are strictly additive: an
-overlay may not shadow the certified default or any certified dataset, so
-default resolution is untouched. Certification keeps every overlay except one
-whose name the new release certifies itself: it removes that overlay and says
-so. If a later release stops certifying the name, re-add the overlay;
-certification warns about every name that stops resolving.
+their own pinned, sha-verified revision. Overlays preserve the certified default
+and every exact certified dataset key. Certification removes and reports overlays
+whose keys it certifies in the new release. Certification warns about every
+previously available bundle selector that stops resolving, including US aliases.
+Re-add overlays for selectors that must stay loadable.
 
 Datasets used automatically for a region type are not overlays. They are
 certified into `data_releases.{country}.datasets`, and

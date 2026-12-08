@@ -13,8 +13,8 @@ synthetic households in California:
   whom the certified independence list marks independent.
 
 Without the declarations, units 2 and 5 have no classified adult and stop
-every SPM calculation. Synthetic files are served under the registered legacy
-source's identity by patching the materialiser, so nothing is downloaded.
+every SPM calculation. The tests serve synthetic files under the registered
+legacy source's identity without downloading artifacts.
 """
 
 from __future__ import annotations
@@ -868,13 +868,50 @@ def test_a_run_straight_over_a_legacy_source_derives_the_declarations(
     "selector", ["populace_us_2024_acs_local", "microcosm_us_2024_acs_local"]
 )
 def test_a_managed_simulation_of_a_legacy_source_applies_the_declarations(
-    legacy_files, selector
+    tmp_path, monkeypatch, selector
 ):
-    simulation = pe.us.managed_microsimulation(dataset=selector)
-    assert legacy_files.requests == [selector, LIST_PIN.bundle_dataset]
-    assert simulation.policyengine_bundle["runtime_dataset"] == (
-        "populace_us_2024_acs_local"
+    source_key = "populace_us_2024_acs_local"
+    paths = {
+        source_key: Path(_write_source(tmp_path / f"{source_key}.h5")),
+        LIST_PIN.bundle_dataset: _write_list(
+            tmp_path / f"{LIST_PIN.bundle_dataset}.csv"
+        ),
+    }
+    bundle = manifest.get_release_manifest("us")
+    # Use the original Build O identity, which still needs the independence list.
+    datasets = dict(bundle.datasets)
+    datasets[source_key] = datasets[source_key].model_copy(
+        update={"sha256": BUILD_O.source_sha256}
     )
+    bundle = bundle.model_copy(update={"datasets": datasets})
+    monkeypatch.setattr(
+        dataset_materialization, "get_release_manifest", lambda _: bundle
+    )
+    monkeypatch.setattr(
+        PolicyEngineUSLatest,
+        "require_data_certification",
+        lambda self: bundle.certification,
+    )
+    verified_keys = []
+
+    def verified_file(spec):
+        verified_keys.append(spec.dataset)
+        return MaterializedDataset(
+            data_package_name=spec.data_package_name,
+            repo_type=spec.repo_type,
+            revision=spec.revision,
+            source_uri=spec.source_uri,
+            sha256=spec.sha256,
+            path=paths[spec.dataset],
+        )
+
+    monkeypatch.setattr(
+        dataset_materialization, "_reuse_or_download_bundle_files", verified_file
+    )
+
+    simulation = pe.us.managed_microsimulation(dataset=selector)
+    assert verified_keys == [source_key, LIST_PIN.bundle_dataset]
+    assert simulation.policyengine_bundle["runtime_dataset"] == source_key
     thresholds = simulation.calculate("spm_unit_spm_threshold", YEAR).values
     assert np.isnan(thresholds[[1, 2]]).all()
     assert np.isfinite(thresholds[[0, 3, 4]]).all()

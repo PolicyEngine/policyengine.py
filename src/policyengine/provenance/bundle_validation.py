@@ -27,12 +27,11 @@ def _is_normalized_version(value: Any) -> bool:
 def shadowed_dataset_overlays(
     release: Mapping[str, Any], overlays: Mapping[str, Any]
 ) -> list[str]:
-    """The overlay names a country's certified release itself certifies.
+    """Return overlay names that collide with exact certified dataset keys.
 
-    Overlays are strictly additive: one may never shadow the certified default
-    or any certified dataset, so it can never alter resolution. The runtime
-    refuses a shadowing overlay, maintenance checks refuse it first, and
-    certification removes the overlays a new release supersedes.
+    Overlays must preserve the certified default and every exact certified
+    dataset key. The runtime and maintenance checks refuse shadowing overlays,
+    and certification removes overlays a new release supersedes.
     """
     certified = set(release.get("datasets") or {})
     if release.get("default_dataset"):
@@ -45,13 +44,13 @@ def shadowing_overlays_message(country: str, shadowed: list[str]) -> str:
 
     return (
         f"dataset_overlays.{country} shadows certified datasets: "
-        f"{', '.join(shadowed)}. Overlays must be additive and never change "
-        "resolution: remove those overlays."
+        f"{', '.join(shadowed)}. Overlays must preserve the certified default "
+        "and every exact certified dataset key. Remove those overlays."
     )
 
 
 def validate_dataset_overlays(bundle: Mapping[str, Any]) -> None:
-    """Refuse an overlay that shadows a certified dataset name.
+    """Require overlays to preserve the certified default and exact dataset keys.
 
     The runtime refuses such a bundle on every release-manifest read, so
     ``import policyengine`` would fail; maintenance checks refuse it first.

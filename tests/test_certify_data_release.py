@@ -795,13 +795,13 @@ class TestCertifyDataRelease:
         )
         assert release["regional_release_kind"] == "local_area"
 
-    @pytest.mark.parametrize("keep_local_as_overlay", [False, True])
+    @pytest.mark.parametrize("local_disposition", ["certified", "overlay", "removed"])
     @pytest.mark.parametrize(
         ("old_prefix", "new_prefix"),
         [("populace", "microcosm"), ("microcosm", "populace")],
     )
     def test_recertification_warns_only_about_us_selectors_that_stop_resolving(
-        self, tmp_path, monkeypatch, keep_local_as_overlay, old_prefix, new_prefix
+        self, tmp_path, monkeypatch, local_disposition, old_prefix, new_prefix
     ):
         old_national = f"{old_prefix}_us_2024"
         old_local = f"{old_national}_acs_local"
@@ -859,16 +859,25 @@ class TestCertifyDataRelease:
             **previous_datasets[old_national],
             "path": f"{unrelated}.h5",
         }
-        if keep_local_as_overlay:
+        if local_disposition == "overlay":
             previous["dataset_overlays"] = {
                 "us": {new_local: previous_datasets[old_local]}
             }
         bundle_path.write_text(json.dumps(previous))
 
-        result = certify(new_national, None if keep_local_as_overlay else new_local)
+        result = certify(
+            new_national, new_local if local_disposition == "certified" else None
+        )
 
+        dropped = [unrelated]
+        resolving_pairs = [(old_national, new_national)]
+        if local_disposition == "removed":
+            dropped.extend([old_local, new_local])
+        else:
+            resolving_pairs.append((old_local, new_local))
+        dropped_names = ", ".join(sorted(dropped))
         assert [w for w in result.warnings if "no longer resolve" in w] == [
-            f"These US datasets no longer resolve by name: {unrelated}. "
+            f"These US datasets no longer resolve by name: {dropped_names}. "
             "Re-add any that must stay loadable under dataset_overlays.us."
         ]
         updated = json.loads(bundle_path.read_text())
@@ -878,7 +887,7 @@ class TestCertifyDataRelease:
         monkeypatch.setattr(
             provenance_manifest, "get_release_manifest", lambda _: manifest
         )
-        for old, new in [(old_national, new_national), (old_local, new_local)]:
+        for old, new in resolving_pairs:
             assert old not in manifest.datasets
             assert manifest.bundled_dataset_key(old) == new
             assert provenance_manifest.resolve_managed_dataset_reference("us", old) == (

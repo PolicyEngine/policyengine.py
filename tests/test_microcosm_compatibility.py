@@ -19,6 +19,7 @@ from policyengine.provenance.dataset_materialization import (
     materialize_dataset,
 )
 from policyengine.provenance.manifest import (
+    ArtifactPathReference,
     get_release_manifest,
     resolve_dataset_reference,
     resolve_managed_dataset_reference,
@@ -183,19 +184,18 @@ def test_exact_us_selectors_resolve_to_their_own_artifacts(
     monkeypatch, tmp_path, suffix
 ):
     bundled = get_release_manifest("us")
-    original = bundled.datasets[bundled.bundled_dataset_key(f"microcosm_{suffix}")]
     references = {}
     for spelling in ("populace", "microcosm"):
         relative_path = f"releases/{spelling}/{spelling}.h5"
         path = tmp_path / relative_path
         path.parent.mkdir(parents=True)
         path.write_bytes(spelling.encode())
-        references[f"{spelling}_{suffix}"] = original.model_copy(
-            update={
-                "path": relative_path,
-                "sha256": sha256_file(path),
-                "metadata_sha256": None,
-            }
+        references[f"{spelling}_{suffix}"] = ArtifactPathReference(
+            path=relative_path,
+            repo_id="policyengine/fixture-data",
+            repo_type="dataset",
+            revision="fixture-revision",
+            sha256=sha256_file(path),
         )
     bundle = bundled.model_copy(
         update={
