@@ -883,7 +883,11 @@ def _annual_data_dir(filepath, manifest, dataset_name: str) -> Path:
     recorded pins leave out (repository type, metadata digest), so any cache
     key is accepted; the release path must match. Earlier years are fetched
     into, and reused from, that folder. A file found elsewhere fetches them
-    into the default data folder.
+    into the default data folder. So does the entry spelled another way (in
+    another letter case on a case-insensitive volume, say), which only an
+    edited description gives: the loaders record the entry's own spelling.
+    That costs a fetch, never other bytes, since each fetched year is
+    checked against its pins.
     """
     if not filepath or dataset_name not in manifest.datasets:
         return DEFAULT_DATA_DIR

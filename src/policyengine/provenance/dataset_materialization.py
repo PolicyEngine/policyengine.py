@@ -94,12 +94,16 @@ class _BundleDatasetSpec:
         return Path(f"{self.destination}.metadata.json")
 
 
-def _bundle_destination(data_dir: Path, path: str) -> Path:
+def _bundle_destination(
+    data_dir: Path, path: str, *, reserve_cache_folder: bool = True
+) -> Path:
     """Where a bundle artifact is cached.
 
     A top-level file is cached by its name. A nested one keeps its release
     path, so two releases' files of one name (each country's
     ``calibration_diagnostics.json``) never share a cache entry.
+    ``reserve_cache_folder`` is false for an annual entry, whose release path
+    sits inside its own key folder rather than at the data folder's top level.
     """
 
     relative = PurePosixPath(path)
@@ -125,8 +129,12 @@ def _bundle_destination(data_dir: Path, path: str) -> Path:
     # The annual source cache owns this folder of the data directory. A
     # release path starting with it, spelled in another letter case or with
     # characters some volumes ignore, could take an annual entry's place.
-    # (Windows stream syntax and 8.3 short names are not covered.)
-    if _volume_name(relative.parts[0]) == ANNUAL_SOURCE_CACHE_DIR:
+    # (Windows stream syntax and 8.3 short names are not covered.) A name
+    # this misses costs a fetch, never other bytes: a cached file is used
+    # only while its SHA-256 matches (``_reuse_or_download_bundle_files``).
+    if reserve_cache_folder and (
+        _volume_name(relative.parts[0]) == ANNUAL_SOURCE_CACHE_DIR
+    ):
         raise DatasetMaterializationError(
             f"Bundle artifact path {path!r} starts with the reserved "
             f"{ANNUAL_SOURCE_CACHE_DIR} cache folder."
@@ -134,14 +142,47 @@ def _bundle_destination(data_dir: Path, path: str) -> Path:
     return destination
 
 
+#: Unicode's Default_Ignorable_Code_Point ranges (DerivedCoreProperties.txt;
+#: the same in Unicode 14.0.0 and 16.0.0).
+_DEFAULT_IGNORABLE = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _ignorable(character: str) -> bool:
+    """Whether a volume may drop this character when comparing names."""
+    point = ord(character)
+    return unicodedata.category(character) == "Cf" or any(
+        low <= point <= high for low, high in _DEFAULT_IGNORABLE
+    )
+
+
 def _volume_name(name: str) -> str:
     """A folder name as a case-insensitive volume may compare it.
 
-    Case-insensitive volumes compare names without letter case, and some
-    (HFS+, Windows) also ignore format characters such as U+200D or trailing
-    dots and spaces.
+    Case-insensitive volumes compare names without letter case. Some also
+    drop characters: HFS+ ignores some format characters such as U+200D,
+    casefolded Linux folders drop default-ignorable code points such as
+    U+FE0F (as the kernel's ``fs/unicode`` tables are built; not checked on
+    a volume), and Windows drops trailing dots and spaces.
     """
-    visible = "".join(c for c in name if unicodedata.category(c) != "Cf")
+    visible = "".join(c for c in name if not _ignorable(c))
     folded = unicodedata.normalize(
         "NFD", unicodedata.normalize("NFD", visible).casefold()
     )
@@ -218,10 +259,11 @@ def _resolve_bundle_dataset(
     repo_type = reference.repo_type or country_manifest.data_package.repo_type
     revision = reference.revision or _artifact_revision(country_manifest.data_package)
     cache_root = data_dir
-    if any(
+    annual = any(
         dataset_name in years.values()
         for years in country_manifest.dataset_years.values()
-    ):
+    )
+    if annual:
         cache_root = data_dir.joinpath(
             *_annual_cache_folder(country_manifest, dataset_name).parts
         )
@@ -236,8 +278,11 @@ def _resolve_bundle_dataset(
         path=reference.path,
         revision=revision,
         sha256=reference.sha256,
-        # The release-path guards apply within the annual key folder too.
-        destination=_bundle_destination(cache_root, reference.path),
+        # The release-path guards apply within the annual key folder too;
+        # only the cache folder's own name is free there.
+        destination=_bundle_destination(
+            cache_root, reference.path, reserve_cache_folder=not annual
+        ),
         metadata_sha256=reference.metadata_sha256,
     )
 

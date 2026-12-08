@@ -714,9 +714,12 @@ def test_annual_families_resolve_through_us_selector_aliases(monkeypatch, tmp_pa
 
 def test_annual_manifest_rejects_an_artifact_in_two_families():
     payload = annual_manifest().model_dump(mode="json")
-    payload["datasets"]["microcosm_us_2024"] = dict(
-        payload["datasets"]["populace_us_2024"]
-    )
+    # Its own base file, so only the shared 2025 file joins the two families.
+    payload["datasets"]["microcosm_us_2024"] = {
+        "path": "annual/microcosm_us_2024.h5",
+        "revision": "annual-release",
+        "sha256": "e" * 64,
+    }
     payload["dataset_years"]["microcosm_us_2024"] = {
         "2024": "microcosm_us_2024",
         "2025": "populace_us_2025",
@@ -1431,13 +1434,18 @@ def test_region_path_shared_across_revisions_resolves_to_the_default(monkeypatch
 @pytest.mark.parametrize(
     "path",
     [
-        ".annual-sources/key/annual/plain.h5",
+        pytest.param(".annual-sources/key/annual/plain.h5", id="exact"),
         # Names a case-insensitive volume may treat as the same folder.
-        ".ANNUAL-SOURCES/key/annual/plain.h5",
-        ".annual-\u017fources/key/annual/plain.h5",
-        ".annual\u200d-sources/key/annual/plain.h5",
-        "\ufeff.annual-sources/key/annual/plain.h5",
-        ".annual-sources./key/annual/plain.h5",
+        pytest.param(".ANNUAL-SOURCES/key/annual/plain.h5", id="case"),
+        pytest.param(".annual-\u017fources/key/annual/plain.h5", id="long_s"),
+        pytest.param(".annual\u200d-sources/key/annual/plain.h5", id="zwj"),
+        pytest.param("\ufeff.annual-sources/key/annual/plain.h5", id="bom"),
+        pytest.param(".annual-sources\ufe0f/key/annual/plain.h5", id="vs16"),
+        pytest.param(".annual\u034f-sources/key/annual/plain.h5", id="cgj"),
+        pytest.param(".annual-sources\U000e0100/key/annual/plain.h5", id="vs17"),
+        # A format character outside the default-ignorable set.
+        pytest.param(".annual-sources\ufff9/key/annual/plain.h5", id="format"),
+        pytest.param(".annual-sources./key/annual/plain.h5", id="trailing_dot"),
     ],
 )
 def test_release_paths_cannot_start_in_the_annual_source_cache(tmp_path, path):
@@ -1479,6 +1487,30 @@ def test_release_paths_may_hold_the_cache_name_below_their_first_folder(tmp_path
         *materialization._annual_cache_folder(manifest, "populace_us_2025").parts,
         "annual",
         ".annual-sources",
+        "populace_us_2025.h5",
+    )
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        pytest.param(".annual-sources", id="exact"),
+        pytest.param(".ANNUAL-SOURCES", id="case"),
+        pytest.param(".annual\u200d-sources", id="zwj"),
+    ],
+)
+def test_annual_release_paths_may_start_with_the_cache_folder_name(tmp_path, first):
+    """An annual entry's release path sits inside its key folder, not the data folder's top."""
+    payload = annual_manifest().model_dump(mode="json")
+    payload["datasets"]["populace_us_2025"]["path"] = f"{first}/populace_us_2025.h5"
+    manifest = CountryReleaseManifest.model_validate(payload)
+
+    annual = materialization._resolve_bundle_dataset(
+        "us", "populace_us_2025", data_dir=tmp_path, manifest=manifest
+    )
+    assert annual.destination == tmp_path.joinpath(
+        *materialization._annual_cache_folder(manifest, "populace_us_2025").parts,
+        first,
         "populace_us_2025.h5",
     )
 
@@ -1569,12 +1601,6 @@ def test_projected_year_record_must_name_real_series(tmp_path):
             {"totals": {salt: {**salt_values, "2017": float("inf")}}},
             f"series {salt!r} is",
         ),
-        # A JSON integer too large for a float; the message keeps the
-        # engine's value.
-        (
-            {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "2025": 10**400}}},
-            f"series 'gov.bls.cpi.cpi_u' is .* gives {re.escape(repr(cpi['2025']))}",
-        ),
         (
             {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "02025": cpi["2025"]}}},
             "series 'gov.bls.cpi.cpi_u' is",
@@ -1583,6 +1609,26 @@ def test_projected_year_record_must_name_real_series(tmp_path):
         _stamp_materialization(path, 2025, **stamp)
         with pytest.raises(ValueError, match=error):
             _validate_annual_materialization(path, 2025, 2024)
+
+
+def test_projected_year_record_refuses_an_integer_too_large_for_a_float(tmp_path):
+    """The message for a value no float holds still gives the engine's value."""
+    import re
+
+    from policyengine.tax_benefit_models.us.datasets import (
+        _validate_annual_materialization,
+    )
+
+    _, source = _annual_source(tmp_path, 2025)
+    cpi = _installed_series("gov.bls.cpi.cpi_u", 2024, 2025)
+    _stamp_materialization(
+        source.path, 2025, indices={"gov.bls.cpi.cpi_u": {**cpi, "2025": 10**400}}
+    )
+    with pytest.raises(
+        ValueError,
+        match=f"series 'gov.bls.cpi.cpi_u' is .* gives {re.escape(repr(cpi['2025']))}",
+    ):
+        _validate_annual_materialization(source.path, 2025, 2024)
 
 
 def test_a_declared_base_with_a_projection_record_is_refused(monkeypatch, tmp_path):
@@ -1744,7 +1790,16 @@ def test_ordinary_run_fetches_history_into_the_selected_data_folder(
     ]
 
 
-def test_annual_data_folder_is_what_precedes_the_cache_entry(tmp_path):
+@pytest.mark.parametrize(
+    "release",
+    [
+        # A release path may hold a folder of the cache's name below its first
+        # part, and an annual one may start with it.
+        pytest.param("annual/.annual-sources/populace_us_2025.h5", id="nested"),
+        pytest.param(".annual-sources/populace_us_2025.h5", id="first"),
+    ],
+)
+def test_annual_data_folder_is_what_precedes_the_cache_entry(tmp_path, release):
     """The data folder comes from the file's exact cache entry, never a guess."""
     import importlib
     from pathlib import Path, PurePosixPath
@@ -1752,10 +1807,7 @@ def test_annual_data_folder_is_what_precedes_the_cache_entry(tmp_path):
     us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
 
     payload = annual_manifest().model_dump(mode="json")
-    # A release path may hold a folder of the cache's name below its first part.
-    payload["datasets"]["populace_us_2025"]["path"] = (
-        "annual/.annual-sources/populace_us_2025.h5"
-    )
+    payload["datasets"]["populace_us_2025"]["path"] = release
     manifest = CountryReleaseManifest.model_validate(payload)
     key = "populace_us_2025"
     entry = (
@@ -1775,6 +1827,9 @@ def test_annual_data_folder_is_what_precedes_the_cache_entry(tmp_path):
         str(tmp_path / "elsewhere.h5"),
         entry[-1],
         str(data.joinpath(".annual-sources", "not-a-cache-key", *entry[2:])),
+        # A key one character short, and one with a letter that is not hex.
+        str(data.joinpath(".annual-sources", "0" * 63, *entry[2:])),
+        str(data.joinpath(".annual-sources", "0" * 63 + "g", *entry[2:])),
         str(data.joinpath("annual-sources", *entry[1:])),
         str(data.joinpath(*entry[:-1], "populace_us_2024.h5")),
     ):
@@ -1785,9 +1840,15 @@ def test_annual_data_folder_is_what_precedes_the_cache_entry(tmp_path):
 
 
 @pytest.mark.parametrize("shape", ["another_uri", "default_uri"])
-def test_a_release_with_annual_families_refuses_uri_spelled_keys(shape):
+def test_a_release_with_annual_families_refuses_uri_spelled_keys(
+    monkeypatch, tmp_path, shape
+):
     """A key spelled as a URI could select another artifact under its own pins."""
+    import policyengine.provenance.manifest as manifest_module
+
     manifest = annual_manifest()
+    # The default URI resolves through this fixture, not the installed bundle.
+    monkeypatch.setattr(manifest_module, "get_release_manifest", lambda c: manifest)
     payload = manifest.model_dump(mode="json")
     if shape == "another_uri":
         uri = "hf://policyengine/populace-us/annual/populace_us_2025.h5@annual-release"
@@ -1799,6 +1860,10 @@ def test_a_release_with_annual_families_refuses_uri_spelled_keys(shape):
     else:
         # A second family keyed by the default artifact's URI, with another base.
         uri = manifest.default_dataset_uri
+        default = materialization._resolve_bundle_dataset(
+            "us", manifest.default_dataset, data_dir=tmp_path, manifest=manifest
+        )
+        assert uri == default.source_uri
         payload["datasets"][uri] = {
             "path": "other/base_2024.h5",
             "revision": "other-release",
@@ -1811,6 +1876,45 @@ def test_a_release_with_annual_families_refuses_uri_spelled_keys(shape):
     # A release without annual families keeps such a key, as before.
     payload.pop("dataset_years")
     assert uri in CountryReleaseManifest.model_validate(payload).datasets
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param("hf://example/repo/annual-2025.h5@release", id="string"),
+        pytest.param(["uri", "sha256"], id="list"),
+    ],
+)
+def test_annual_pin_check_refuses_a_malformed_pin(tmp_path, pin):
+    """A year whose recorded pin is absent or not a mapping names no file."""
+    import hashlib
+
+    from policyengine.provenance.dataset_materialization import (
+        DatasetSource,
+        MaterializedDataset,
+    )
+    from policyengine.tax_benefit_models.us.datasets import _require_annual_pin
+
+    path = tmp_path / "annual-2025.h5"
+    path.write_bytes(b"annual 2025")
+    uri = "hf://example/repo/annual-2025.h5@release"
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    source = DatasetSource(
+        source_uri=uri,
+        path=str(path),
+        bundle_dataset=MaterializedDataset(
+            data_package_name="microcosm-data",
+            repo_type="dataset",
+            revision="release",
+            source_uri=uri,
+            sha256=sha256,
+            path=path,
+        ),
+    )
+    _require_annual_pin(source, {"uri": uri, "sha256": sha256}, 2025)
+    with pytest.raises(ValueError, match="does not match the pin"):
+        _require_annual_pin(source, pin, 2025)
 
 
 @pytest.mark.parametrize("mismatch", ["uri", "sha256"])
@@ -1981,6 +2085,7 @@ def test_a_rebuilt_annual_dataset_checks_a_file_that_matches_its_pin(
 def test_the_annual_loader_reads_its_checked_file_without_load(monkeypatch, tmp_path):
     """load() takes no options, and the annual loader reads its checked file itself."""
     import inspect
+    from pathlib import Path
 
     _, us_datasets, _ = _serve_two_year_annual_family(monkeypatch, tmp_path, {})
     assert list(
@@ -2003,6 +2108,8 @@ def test_the_annual_loader_reads_its_checked_file_without_load(monkeypatch, tmp_
         "load",
         Mock(side_effect=AssertionError("load() ran")),
     )
+    read = Mock(wraps=us_datasets._read_us_dataset_file)
+    monkeypatch.setattr(us_datasets, "_read_us_dataset_file", read)
     annual = next(
         iter(
             us_datasets.ensure_datasets(
@@ -2012,6 +2119,9 @@ def test_the_annual_loader_reads_its_checked_file_without_load(monkeypatch, tmp_
     )
     assert annual.data is not None
     assert annual.metadata["annual_dataset_family"] == "populace_us_2024"
+    assert [call.args[:2] for call in read.call_args_list] == [
+        (Path(annual.filepath), 2025)
+    ]
 
 
 @pytest.mark.parametrize("damage", ["record", "link"])
