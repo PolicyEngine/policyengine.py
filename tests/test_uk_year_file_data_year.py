@@ -969,3 +969,31 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
     assert float(rebuilt_scot.calculate("income_tax", 2026).iloc[0]) == pytest.approx(
         float(direct_scot.calculate("income_tax", 2026).iloc[0]), abs=1e-2
     )
+
+    # Round 80 P1 #3: Zero-padded household IDs ("001") preserve Scottish OA move across year file.
+    src_scot_pad = tmp_path / "scot_zero_padded_id.h5"
+    UKMultiYearDataset(
+        datasets=[
+            _yr_scot(2024, "001", "E00000001"),
+            _yr_scot(2025, "001", "S00135307"),
+            _yr_scot(2026, "001", ""),
+        ]
+    ).save(str(src_scot_pad))
+    direct_scot_pad = Microsimulation(dataset=str(src_scot_pad))
+    out_scot_pad = tmp_path / "out_scot_pad"
+    create_datasets(
+        datasets=[str(src_scot_pad)],
+        years=[2026],
+        data_folder=str(out_scot_pad),
+        allow_unmanaged=True,
+    )
+    loaded_scot_pad = load_datasets(
+        datasets=[str(src_scot_pad)], years=[2026], data_folder=str(out_scot_pad)
+    )["scot_zero_padded_id_2026"]
+    rebuilt_scot_pad = Microsimulation(dataset=_policyengine_uk_input(loaded_scot_pad))
+    assert str(rebuilt_scot_pad.calculate("oa_code", 2026).iloc[0]) == "S00135307"
+    assert float(
+        rebuilt_scot_pad.calculate("income_tax", 2026).iloc[0]
+    ) == pytest.approx(
+        float(direct_scot_pad.calculate("income_tax", 2026).iloc[0]), abs=1e-2
+    )

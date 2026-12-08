@@ -316,6 +316,31 @@ def _year_data_with_weights(year_dataset) -> UKYearData:
     )
 
 
+def _normalize_id_key(val: Any) -> Any:
+    """Normalize numeric/string entity IDs so '001', '1', 1, and 1.0 match."""
+    if isinstance(val, bytes):
+        val = val.decode("utf-8", errors="replace")
+    if isinstance(val, str):
+        s = val.strip()
+        if s.isdigit():
+            return int(s)
+        try:
+            f = float(s)
+            if f.is_integer():
+                return int(f)
+        except ValueError:
+            pass
+        return s
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    if isinstance(val, float):
+        return int(val) if val.is_integer() else val
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return str(val).strip()
+
+
 def _year_file_records_data_year(path: Path) -> bool:
     """Return whether a UK file records its data year (``DATA_YEAR_KEY``).
 
@@ -392,9 +417,13 @@ def create_datasets(
                             set(sim_hh_ids.tolist())
                         ) == len(sim_hh_ids):
                             oa_by_id = dict(zip(sim_hh_ids.tolist(), eff_oa.tolist()))
-                            oa_by_str = {str(k): v for k, v in oa_by_id.items()}
+                            oa_by_norm = {
+                                _normalize_id_key(k): v for k, v in oa_by_id.items()
+                            }
                             eff_oa_aligned = [
-                                oa_by_id.get(hid, oa_by_str.get(str(hid), ""))
+                                oa_by_id.get(
+                                    hid, oa_by_norm.get(_normalize_id_key(hid), "")
+                                )
                                 for hid in hh_df["household_id"].to_numpy().tolist()
                             ]
                         else:
@@ -444,10 +473,15 @@ def create_datasets(
                                 set(sim_p_ids.tolist())
                             ) == len(sim_p_ids):
                                 by_id = dict(zip(sim_p_ids.tolist(), eff_vals.tolist()))
-                                by_str = {str(k): v for k, v in by_id.items()}
+                                by_norm = {
+                                    _normalize_id_key(k): v for k, v in by_id.items()
+                                }
                                 p_df[col_name] = np.asarray(
                                     [
-                                        by_id.get(pid, by_str.get(str(pid), 0.0))
+                                        by_id.get(
+                                            pid,
+                                            by_norm.get(_normalize_id_key(pid), 0.0),
+                                        )
                                         for pid in p_df["person_id"].to_numpy().tolist()
                                     ],
                                     dtype=float,
