@@ -1,3 +1,56 @@
+## [6.23.0] - 2026-12-07
+
+### Removed
+
+- The UK qualification pipeline that the removed `certify-uk-release.yaml` ran is gone: `scripts/check_uk_candidate.py`, the replay probe, the UK candidate, qualification and ledger modules, `.github/qualification-ledger.sh`, the data files and scorecard receipt and status schemas only it read, and their tests. The `qualified_exact_pair` basis and `certify-data --qualified-pair-id` go with it, and a model refuses to load a bundle whose certificate names that basis. `scripts/release_consumers.py` now builds the release dispatch and the scorecard's replay request itself; both are unchanged.
+
+
+## [6.22.2] - 2026-12-04
+
+### Changed
+
+- The certification docs describe certifying a US or UK Microcosm build from its own folder with `scripts/bundle.py certify-build`, the compatibility check and the Tuesday and Friday compatibility workflow. The US certification runbook becomes `docs/engineering/runbooks/microcosm-certification.md` for both countries, and tagged addresses and policyengine-uk-data steps remain only as history.
+
+
+## [6.22.1] - 2026-12-04
+
+### Changed
+
+- On Tuesdays and Fridays, and by hand for a named version, a workflow now checks each country's newest model release against the Microcosm builds the bundle pins and opens a draft certification pull request when it passes. It replaces `certify-uk-release.yaml`, which checked policyengine-uk wheels only against policyengine-uk-data releases.
+
+
+## [6.22.0] - 2026-12-04
+
+### Added
+
+- `python scripts/bundle.py check-compatibility` checks one UK or US Microcosm build against one model version, from a checkout. It runs `certify-data`'s metadata checks, downloads the model's PyPI wheel and each microdata H5 file and checks their SHA-256s, refuses a file that stores a column the build's model defines and the new model does not, and runs a deterministic 2,000-household sample of each file through .py under exactly that wheel and core, requiring finite, positive weighted totals for the headline variables. A pass writes a record naming the build by the SHA-256 of its `release_manifest.json` and the model by its wheel's SHA-256. `certify-data --compatibility-record` (and `--regional-compatibility-record`) certifies on it with the new basis `compatibility_checked_exact_pair` and stores the record in `src/policyengine/data/compatibility/<country>.json`; a model accepts such a certificate at load only when that file holds a matching record for the running model, wheel and core.
+- `python scripts/bundle.py certify-build --country uk|us --national-build <build> (--local-area-build <build> | --keep-regional-release | --drop-regional-release)` certifies a Microcosm build of either country by release and build name. It reads each build's folder at the Hugging Face commit that published it, runs `check-compatibility` on a build made with a model version other than the target and certifies the others on the version they were made with, then runs `certify-data`, regenerates the lock and provenance files, moves the test constants that name the certified build, and runs the strict bundle check (and, for the UK, the Universal Credit floor). It commits the result on `certify/<country>/<national build>/<local-area build>/<model package>-<version>` in a new worktree, with a pull request body listing anything left to a person; `--push` and `--open-pr` publish it, and `--in-place` makes the same changes in the current checkout without committing.
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261203T195135Z-6608c43f` (microcosm_uk_2024_25, policyengine-uk 2.179.2) into the PolicyEngine bundle manifest.
+
+
+## [6.21.0] - 2026-12-03
+
+### Added
+
+- Add `native_input_period` for explicit local TIME_PERIOD_ARRAYS files. A four-digit year string sets the input and calculation defaults before the country constructor while preserving each stored period. The option requires a nonempty `.h5` file.
+- `pe.uk.calculate_budgetary_impact` and `pe.uk.BudgetaryImpact` give a UK reform's budgetary impact from the government's accounts: the change in `gov_tax`, which counts employer National Insurance, less the change in the government's spending. Spending is `household_benefits` plus the two terms policyengine-uk's `gov_spending` adds to it, because `gov_spending` leaves out what the benefit uprating reforms pay. `pe.uk.configure_budgetary_impact_variables` adds what isn't a default UK output to any number of simulations before they run. The UK `economic_impact_analysis` is unchanged.
+
+### Changed
+
+- Report PR code checks on opened, synchronised, reopened and edited pull requests and on manual dispatch. Skip code jobs when a pull request’s changed paths match the documentation exclusions. Check changelog fragments against the pull request’s target.
+
+  Run UK candidate qualification on manual dispatch only. Install and smoke-test the built wheel before uploading distributions to PyPI.
+
+### Fixed
+
+- Allow explicit local US datasets with `allow_unmanaged=True` to record the local file’s SHA-256 and checked package-version metadata with unverified provenance. Keep the explicit local year-file helpers and standalone long-term loader independent of the unused bundled data.
+
+  Check current US runtime certification for managed materialisation, simulation runs and output reuse, model bundle receipts, model TRACE exports and run records with an attached US model. Validate a supplied bundle TRO against the attached model before writing a run record. Bind year files to their source and runtime. Bind cached US outputs to the calculation inputs, resolved legacy SPM profile, reforms, effective scope, requested columns and runtime. Require self-contained HDF5 for explicit local inputs, including standalone long-term loads, and retain in-file virtual storage. Report a missing absolute US dataset path before checking bundled-data certification.
+
+
 ## [6.20.7] - 2026-12-03
 
 ### Fixed

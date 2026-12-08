@@ -994,9 +994,6 @@ class TestCertifyOnlyListedBuilds:
             )
 
 
-PAIR_ID = "a" * 64
-
-
 def folder_layout_country_manifest(
     certification: dict | None = None,
 ) -> CountryReleaseManifest:
@@ -1173,25 +1170,29 @@ class TestImportCheckBuildFolder:
         assert certification.compatibility_basis == "legacy_compatible_model_package"
         assert certification.data_build_id == NATIONAL_BUILD
 
-    def test__given_qualified_folder_build__then_import_check_honours_its_build(
+    def test__given_retired_qualified_certificate__then_import_check_refuses_it(
         self,
     ):
+        """The UK qualification pipeline and its ``qualified_exact_pair``
+        basis are retired; a bundle still carrying such a certificate, even
+        one naming exactly this build, model and core, fails to load."""
         qualified = {
             "compatibility_basis": "qualified_exact_pair",
             "certified_for_model_version": "2.130.1",
             "certified_for_core_version": "3.33.0",
             "data_build_id": NATIONAL_BUILD,
-            "qualification_pair_id": PAIR_ID,
+            "qualification_pair_id": "a" * 64,
         }
         remote = folder_layout_manifest_payload()
         remote["compatible_model_packages"] = []
         bundle_patch, request_patch = self._patched(
             remote, folder_layout_country_manifest(certification=qualified)
         )
-        with bundle_patch, request_patch:
-            certification = certify_data_release_compatibility(
+        with (
+            bundle_patch,
+            request_patch,
+            pytest.raises(ValueError, match="qualified_exact_pair"),
+        ):
+            certify_data_release_compatibility(
                 "uk", runtime_model_version="2.130.1", runtime_core_version="3.33.0"
             )
-
-        assert certification.compatibility_basis == "qualified_exact_pair"
-        assert certification.data_build_id == NATIONAL_BUILD
