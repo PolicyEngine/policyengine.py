@@ -1226,3 +1226,62 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
     )
     assert float(tax_r87[11]) == pytest.approx(7_486.0, abs=1.0)
     assert float(tax_r87[22]) == pytest.approx(8_982.05, abs=1.0)
+
+    # Round 88 #3: create_datasets on additive ["1", "001"] with 2025 ISA [1000, 4000]
+    # and reversed person rows in 2026 preserves each person's ISA income without swapping.
+    from policyengine_uk.data.isa_income import ADDITIVE_CONTRACT
+
+    def _mk_r88_isa_yr(y: int, pids: list[str], isa_vals=None) -> UKSingleYearDataset:
+        p_cols = {
+            "person_id": pd.Series(pids, dtype=object),
+            "person_benunit_id": [1, 2] if pids == ["1", "001"] else [2, 1],
+            "person_household_id": [1, 2] if pids == ["1", "001"] else [2, 1],
+            "age": [35, 35],
+            "employment_income": [50_000.0, 50_000.0],
+            "savings_interest_income": [10_000.0, 10_000.0],
+        }
+        if isa_vals is not None:
+            p_cols["individual_savings_account_interest_income"] = isa_vals
+        return UKSingleYearDataset(
+            fiscal_year=y,
+            person=pd.DataFrame(p_cols),
+            benunit=pd.DataFrame({"benunit_id": [1, 2]}),
+            household=pd.DataFrame(
+                {
+                    "household_id": [1, 2],
+                    "oa_code": ["E00000001", "E00000001"],
+                    "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+                    "council_tax": [0.0, 0.0],
+                    "rent": [0.0, 0.0],
+                    "household_weight": [1.0, 1.0],
+                }
+            ),
+            isa_income_contract=ADDITIVE_CONTRACT,
+        )
+
+    src_r88 = tmp_path / "r88_isa_swap.h5"
+    UKMultiYearDataset(
+        datasets=[
+            _mk_r88_isa_yr(2024, ["1", "001"]),
+            _mk_r88_isa_yr(2025, ["1", "001"], [1_000.0, 4_000.0]),
+            _mk_r88_isa_yr(2026, ["001", "1"]),
+        ]
+    ).save(str(src_r88))
+    out_r88 = tmp_path / "out_r88"
+    create_datasets(
+        datasets=[str(src_r88)],
+        years=[2026],
+        data_folder=str(out_r88),
+        allow_unmanaged=True,
+    )
+    ds_r88 = load_datasets(
+        datasets=[str(src_r88)], years=[2026], data_folder=str(out_r88)
+    )["r88_isa_swap_2026"]
+    isa_by_pid = dict(
+        zip(
+            ds_r88.data.person["person_id"].tolist(),
+            ds_r88.data.person["individual_savings_account_interest_income"].tolist(),
+        )
+    )
+    assert float(isa_by_pid["1"]) == pytest.approx(1_030.20, abs=5.0)
+    assert float(isa_by_pid["001"]) == pytest.approx(4_120.80, abs=10.0)

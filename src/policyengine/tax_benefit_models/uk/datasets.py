@@ -515,31 +515,100 @@ def create_datasets(
                         )
                         if len(eff_vals) != len(p_df):
                             return
-                        if (
-                            "person_id" in p_df.columns
-                            and "person_id" in sim.tax_benefit_system.variables
-                        ):
-                            sim_p_ids = np.asarray(
-                                sim.calculate("person_id", int(year))
-                            )
-                            if len(sim_p_ids) == len(eff_vals) and len(
-                                set(sim_p_ids.tolist())
-                            ) == len(sim_p_ids):
-                                by_id = dict(zip(sim_p_ids.tolist(), eff_vals.tolist()))
-                                by_norm = {
-                                    _normalize_id_key(k): v for k, v in by_id.items()
-                                }
-                                p_df[col_name] = np.asarray(
-                                    [
-                                        by_id.get(
-                                            pid,
-                                            by_norm.get(_normalize_id_key(pid), 0.0),
-                                        )
-                                        for pid in p_df["person_id"].to_numpy().tolist()
-                                    ],
-                                    dtype=float,
+                        if "person_id" in p_df.columns:
+                            pops_p = getattr(sim, "populations", None) or {}
+                            if "person" in pops_p and len(pops_p["person"].ids) == len(
+                                eff_vals
+                            ):
+                                sim_p_ids = np.asarray(pops_p["person"].ids)
+                            elif "person_id" in sim.tax_benefit_system.variables:
+                                sim_p_ids = np.asarray(
+                                    sim.calculate("person_id", int(year))
                                 )
-                                return
+                            else:
+                                sim_p_ids = None
+                            if sim_p_ids is not None and len(sim_p_ids) == len(
+                                eff_vals
+                            ):
+                                src_p = [
+                                    v.decode("utf-8")
+                                    if isinstance(v, (bytes, np.bytes_))
+                                    else v
+                                    for v in sim_p_ids.tolist()
+                                ]
+                                tgt_p = [
+                                    v.decode("utf-8")
+                                    if isinstance(v, (bytes, np.bytes_))
+                                    else v
+                                    for v in p_df["person_id"].to_numpy().tolist()
+                                ]
+                                src_idx_p = pd.Index(src_p)
+                                pos_p = (
+                                    src_idx_p.get_indexer(tgt_p).copy()
+                                    if src_idx_p.is_unique
+                                    else np.full(len(tgt_p), -1, dtype=int)
+                                )
+                                if (pos_p < 0).any():
+                                    used_p = set(pos_p[pos_p >= 0].tolist())
+                                    rem_sp = [
+                                        i for i in range(len(src_p)) if i not in used_p
+                                    ]
+                                    rem_tp = [
+                                        j
+                                        for j, pv in enumerate(pos_p.tolist())
+                                        if pv < 0
+                                    ]
+                                    sp_str: dict[str, list[int]] = {}
+                                    for i in rem_sp:
+                                        sp_str.setdefault(str(src_p[i]), []).append(i)
+                                    tp_raw_str: dict[str, set] = {}
+                                    for j in rem_tp:
+                                        tp_raw_str.setdefault(str(tgt_p[j]), set()).add(
+                                            tgt_p[j]
+                                        )
+                                    for j in rem_tp:
+                                        sv = str(tgt_p[j])
+                                        cands = sp_str.get(sv)
+                                        if (
+                                            cands
+                                            and len(cands) == 1
+                                            and len(tp_raw_str.get(sv, ())) == 1
+                                        ):
+                                            pos_p[j] = cands[0]
+                                if (pos_p < 0).any():
+                                    used_p = set(pos_p[pos_p >= 0].tolist())
+                                    rem_sp = [
+                                        i for i in range(len(src_p)) if i not in used_p
+                                    ]
+                                    rem_tp = [
+                                        j
+                                        for j, pv in enumerate(pos_p.tolist())
+                                        if pv < 0
+                                    ]
+                                    sp_norm: dict = {}
+                                    for i in rem_sp:
+                                        sp_norm.setdefault(
+                                            _normalize_id_key(src_p[i]), []
+                                        ).append(i)
+                                    tp_raw_norm: dict = {}
+                                    for j in rem_tp:
+                                        tp_raw_norm.setdefault(
+                                            _normalize_id_key(tgt_p[j]), set()
+                                        ).add(tgt_p[j])
+                                    for j in rem_tp:
+                                        nv = _normalize_id_key(tgt_p[j])
+                                        cands = sp_norm.get(nv)
+                                        if (
+                                            cands
+                                            and len(cands) == 1
+                                            and len(tp_raw_norm.get(nv, ())) == 1
+                                        ):
+                                            pos_p[j] = cands[0]
+                                if (pos_p >= 0).all():
+                                    p_df[col_name] = np.asarray(
+                                        eff_vals[pos_p], dtype=float
+                                    )
+                                    return
                         p_df[col_name] = eff_vals
 
                     intervening_years = [
