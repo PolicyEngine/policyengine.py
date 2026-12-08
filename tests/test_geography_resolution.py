@@ -906,3 +906,331 @@ def test_us_scoping_reconciles_block_geoid_before_row_filter(monkeypatch):
     assert (
         float(sim_ny.output_dataset.data.tax_unit["state_income_tax"].iloc[0]) > 2_000.0
     )
+
+    # Round 57 P1 #5: US county-name scoping reconciles `county` from block_geoid.
+    from policyengine.core.scoping_strategy import RegionGroupStrategy
+
+    hh_county = MicroDataFrame(
+        {
+            "household_id": ids,
+            "household_weight": weights,
+            "block_geoid": ["481130005021008", "360610001001001"],
+            "county": ["NEW_YORK_COUNTY_NY", "DALLAS_COUNTY_TX"],
+        }
+    )
+    ds_county = PolicyEngineUSDataset(
+        name="r57_us_county_scope",
+        description="Round 57 US county scoping test",
+        year=2026,
+        data=USYearData(
+            person=person,
+            household=hh_county,
+            spm_unit=MicroDataFrame({"spm_unit_id": ids, "spm_unit_weight": weights}),
+            family=MicroDataFrame({"family_id": ids, "family_weight": weights}),
+            tax_unit=MicroDataFrame({"tax_unit_id": ids, "tax_unit_weight": weights}),
+            marital_unit=MicroDataFrame(
+                {"marital_unit_id": ids, "marital_unit_weight": weights}
+            ),
+        ),
+    )
+    sim_nyc_county = Simulation(
+        dataset=ds_county,
+        tax_benefit_model_version=us_latest,
+        extra_variables={"household": ["county", "block_geoid"]},
+        scoping_strategy=RowFilterStrategy(
+            variable_name="county", variable_value="NEW_YORK_COUNTY_NY"
+        ),
+    )
+    sim_nyc_county.ensure()
+    assert (
+        int(sim_nyc_county.output_dataset.data.household["household_id"].iloc[0]) == 2
+    )
+    assert (
+        str(sim_nyc_county.output_dataset.data.household["block_geoid"].iloc[0])
+        == "360610001001001"
+    )
+
+    # Round 57 P1 #7: RegionGroupStrategy and additional_filters synthesize missing derived columns
+    # on block-only and mixed anchor+legacy US tables.
+    hh_block_only = MicroDataFrame(
+        {
+            "household_id": ids,
+            "household_weight": weights,
+            "block_geoid": ["481130005021008", "360610001001001"],
+        }
+    )
+    ds_block_only = PolicyEngineUSDataset(
+        name="r57_us_block_only",
+        description="Round 57 US block-only grouped scoping test",
+        year=2026,
+        data=USYearData(
+            person=person,
+            household=hh_block_only,
+            spm_unit=MicroDataFrame({"spm_unit_id": ids, "spm_unit_weight": weights}),
+            family=MicroDataFrame({"family_id": ids, "family_weight": weights}),
+            tax_unit=MicroDataFrame({"tax_unit_id": ids, "tax_unit_weight": weights}),
+            marital_unit=MicroDataFrame(
+                {"marital_unit_id": ids, "marital_unit_weight": weights}
+            ),
+        ),
+    )
+    sim_grp = Simulation(
+        dataset=ds_block_only,
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RegionGroupStrategy(
+            members=[RowFilterStrategy(variable_name="state_fips", variable_value=36)]
+        ),
+    )
+    sim_grp.ensure()
+    assert int(sim_grp.output_dataset.data.household["household_id"].iloc[0]) == 2
+
+    sim_addl = Simulation(
+        dataset=ds_block_only,
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="block_geoid",
+            variable_value="360610001001001",
+            additional_filters={"state_fips": 36},
+        ),
+    )
+    sim_addl.ensure()
+    assert int(sim_addl.output_dataset.data.household["household_id"].iloc[0]) == 2
+
+    hh_mixed = MicroDataFrame(
+        {
+            "household_id": ids,
+            "household_weight": weights,
+            "block_geoid": ["360610001001001", ""],
+            "zip_code": ["", "75201"],
+        }
+    )
+    ds_mixed = PolicyEngineUSDataset(
+        name="r57_us_mixed_scope",
+        description="Round 57 US mixed block+legacy scoping test",
+        year=2026,
+        data=USYearData(
+            person=person,
+            household=hh_mixed,
+            spm_unit=MicroDataFrame({"spm_unit_id": ids, "spm_unit_weight": weights}),
+            family=MicroDataFrame({"family_id": ids, "family_weight": weights}),
+            tax_unit=MicroDataFrame({"tax_unit_id": ids, "tax_unit_weight": weights}),
+            marital_unit=MicroDataFrame(
+                {"marital_unit_id": ids, "marital_unit_weight": weights}
+            ),
+        ),
+    )
+    sim_mixed_tx = Simulation(
+        dataset=ds_mixed,
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RegionGroupStrategy(
+            members=[RowFilterStrategy(variable_name="state_fips", variable_value=48)]
+        ),
+    )
+    sim_mixed_tx.ensure()
+    assert int(sim_mixed_tx.output_dataset.data.household["household_id"].iloc[0]) == 2
+
+
+def test_uk_round57_scoping_regressions(monkeypatch):
+    """Round 57 UK scoping regressions (P0 #3, P0 #4, P1 #6, P1 #7)."""
+    pytest.importorskip("policyengine_uk")
+    import importlib.metadata
+
+    import policyengine_uk
+
+    if "oa_code" not in policyengine_uk.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-uk with OA geography spine")
+
+    orig_version = importlib.metadata.version
+
+    def _patched_version(pkg: str) -> str:
+        if pkg == "policyengine-uk":
+            return "2.179.2"
+        return orig_version(pkg)
+
+    monkeypatch.setattr(importlib.metadata, "version", _patched_version)
+
+    from microdf import MicroDataFrame
+
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import (
+        RegionGroupStrategy,
+        RowFilterStrategy,
+    )
+    from policyengine.tax_benefit_models.uk import PolicyEngineUKDataset, UKYearData
+    from policyengine.tax_benefit_models.uk.model import uk_latest
+
+    monkeypatch.setattr(
+        type(uk_latest), "require_data_certification", lambda self, *a, **kw: None
+    )
+
+    person1 = MicroDataFrame(
+        {
+            "person_id": [1],
+            "age": [35.0],
+            "employment_income": [50_000.0],
+            "person_benunit_id": [1],
+            "person_household_id": [1],
+        }
+    )
+    benunit1 = MicroDataFrame({"benunit_id": [1]})
+
+    # P0 #3: Blank 2026 oa_code with London lsoa_code="E01000001" moves away from 2025 S00135307.
+    obs_hh = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": ["S00135307"],
+        }
+    )
+    tgt_move_hh = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": [""],
+            "lsoa_code": ["E01000001"],
+        }
+    )
+    ds_move = PolicyEngineUKDataset(
+        name="r57_uk_lsoa_move",
+        description="Round 57 UK LSOA move test",
+        year=2026,
+        data_year=2025,
+        data=UKYearData(person=person1, benunit=benunit1, household=tgt_move_hh),
+        data_year_data=UKYearData(person=person1, benunit=benunit1, household=obs_hh),
+    )
+    with pytest.raises(ValueError, match="No households found matching"):
+        Simulation(
+            dataset=ds_move,
+            tax_benefit_model_version=uk_latest,
+            scoping_strategy=RowFilterStrategy(
+                variable_name="region", variable_value="SCOTLAND"
+            ),
+        ).ensure()
+    sim_london = Simulation(
+        dataset=ds_move,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="LONDON"
+        ),
+    )
+    sim_london.ensure()
+    assert float(sim_london.output_dataset.data.person["income_tax"].iloc[0]) < 8_000.0
+
+    # P0 #4: Historical 2022 Bristol keeps BRISTOL_CITY_OF (valid enum member) without crashing.
+    hh_bristol = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": ["E00073143"],
+            "local_authority": ["BRISTOL_CITY_OF"],
+        }
+    )
+    ds_bristol = PolicyEngineUKDataset(
+        name="r57_uk_2022_bristol",
+        description="Round 57 UK 2022 Bristol LA test",
+        year=2022,
+        data=UKYearData(person=person1, benunit=benunit1, household=hh_bristol),
+    )
+    for strat in (
+        RowFilterStrategy(variable_name="region", variable_value="SOUTH_WEST"),
+        RowFilterStrategy(
+            variable_name="local_authority", variable_value="BRISTOL_CITY_OF"
+        ),
+    ):
+        sim_b = Simulation(
+            dataset=ds_bristol,
+            tax_benefit_model_version=uk_latest,
+            extra_variables={"household": ["local_authority"]},
+            scoping_strategy=strat,
+        )
+        sim_b.ensure()
+        assert (
+            str(sim_b.output_dataset.data.household["local_authority"].iloc[0])
+            == "BRISTOL_CITY_OF"
+        )
+
+    # P1 #6: RowFilterStrategy on oa_code matches carried observed-year OA and lowercase OA.
+    tgt_carry_hh = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": [""],
+        }
+    )
+    ds_carry_oa = PolicyEngineUKDataset(
+        name="r57_uk_carry_oa_filter",
+        description="Round 57 UK carried OA filter test",
+        year=2026,
+        data_year=2025,
+        data=UKYearData(person=person1, benunit=benunit1, household=tgt_carry_hh),
+        data_year_data=UKYearData(person=person1, benunit=benunit1, household=obs_hh),
+    )
+    sim_oa_carry = Simulation(
+        dataset=ds_carry_oa,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="oa_code", variable_value="S00135307"
+        ),
+    )
+    sim_oa_carry.ensure()
+    assert (
+        str(sim_oa_carry.output_dataset.data.household["oa_code"].iloc[0])
+        == "S00135307"
+    )
+
+    hh_lower = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": ["s00135307"],
+        }
+    )
+    ds_lower = PolicyEngineUKDataset(
+        name="r57_uk_lower_oa",
+        description="Round 57 UK lowercase OA filter test",
+        year=2026,
+        data=UKYearData(person=person1, benunit=benunit1, household=hh_lower),
+    )
+    sim_lower = Simulation(
+        dataset=ds_lower,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RegionGroupStrategy(
+            members=[
+                RowFilterStrategy(variable_name="region", variable_value="SCOTLAND")
+            ]
+        ),
+    )
+    sim_lower.ensure()
+    assert (
+        str(sim_lower.output_dataset.data.household["oa_code"].iloc[0]).upper()
+        == "S00135307"
+    )
+    assert float(sim_lower.output_dataset.data.person["income_tax"].iloc[0]) > 8_500.0
+
+    sim_lower_oa = Simulation(
+        dataset=ds_lower,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="oa_code", variable_value="S00135307"
+        ),
+    )
+    sim_lower_oa.ensure()
+    assert (
+        str(sim_lower_oa.output_dataset.data.household["oa_code"].iloc[0]).upper()
+        == "S00135307"
+    )

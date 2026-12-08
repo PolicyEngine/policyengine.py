@@ -226,33 +226,147 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         validate_policyengine_inputs(tables)
         if simulation.scoping_strategy is None:
             return tables
+        from policyengine.core.scoping_strategy import (
+            RegionGroupStrategy,
+            RowFilterStrategy,
+            scoping_requested_columns,
+        )
+        from policyengine.utils.entity_utils import filter_dataset_by_household_ids
+
+        if not isinstance(
+            simulation.scoping_strategy, (RowFilterStrategy, RegionGroupStrategy)
+        ):
+            return simulation.scoping_strategy.apply(
+                entity_data=tables,
+                group_entities=US_GROUP_ENTITIES,
+                year=dataset.year,
+            )
+
+        requested_cols = scoping_requested_columns(simulation.scoping_strategy)
         tables_for_scoping = tables
         hh_for_scoping = tables.get("household")
-        if (
-            hh_for_scoping is not None
-            and "block_geoid" in hh_for_scoping.columns
-            and len(hh_for_scoping) > 0
-        ):
+        if hh_for_scoping is not None and len(hh_for_scoping) > 0:
             import numpy as np
-            from microcosm.geo.countries.us import STATE_FIPS_TO_CODE
+            from microcosm.geo import GeographyConflictError
+            from microcosm.geo.countries.us import (
+                COUNTY_FLAG_CONDITIONS,
+                PLACE_FLAG_CONDITIONS,
+                STATE_FIPS_TO_CODE,
+                STATE_FLAG_CONDITIONS,
+            )
 
             from policyengine.geography import _get_country_resolver
 
-            bg_vals = np.array(
-                [
+            n_hh = len(hh_for_scoping)
+            if "block_geoid" in hh_for_scoping.columns:
+                raw_bg = hh_for_scoping["block_geoid"].to_numpy()
+                bg_list = [
                     ""
                     if pd.isna(v)
                     else (v.decode("utf-8") if isinstance(v, bytes) else str(v)).strip()
-                    for v in hh_for_scoping["block_geoid"].to_numpy().tolist()
-                ],
-                dtype=str,
+                    for v in raw_bg.tolist()
+                ]
+            else:
+                bg_list = [""] * n_hh
+
+            us_resolver = _get_country_resolver("us")
+            us_derived_cols = {
+                "block_geoid",
+                "state_fips",
+                "state_code",
+                "state_name",
+                "state_code_str",
+                "county_fips",
+                "county",
+                "county_str",
+                "tract_geoid",
+                "place_fips",
+                "cbsa_code",
+                "zcta",
+                "zip_code",
+                "congressional_district_geoid",
+                "sldu",
+                "sldl",
+                "puma",
+                "school_district",
+            }
+            need_geo_reconcile = any(b != "" for b in bg_list) or bool(
+                requested_cols & us_derived_cols
             )
-            if (bg_vals != "").any():
-                us_resolver = _get_country_resolver("us")
+            if need_geo_reconcile:
+                bg_vals = np.array(bg_list, dtype=str)
                 bg_attrs = us_resolver.lookup(bg_vals)
-                if bg_attrs.matched.any():
+                matched_mask = bg_attrs.matched.copy()
+                # For unmatched/legacy-only rows, resolve from legacy US geo columns
+                # when a requested scoping column is missing or derived.
+                if (not matched_mask.all()) and bool(requested_cols & us_derived_cols):
+                    us_constraint_cols = [
+                        c
+                        for c in (
+                            "state_fips",
+                            "state_code",
+                            "state_name",
+                            "state_code_str",
+                            "county_fips",
+                            "county",
+                            "county_str",
+                            "tract_geoid",
+                            "place_fips",
+                            "cbsa_code",
+                            "zcta",
+                            "zip_code",
+                            "three_digit_zip_code",
+                            "congressional_district_geoid",
+                            "sldu",
+                            "sldl",
+                            "puma",
+                            "school_district",
+                            *COUNTY_FLAG_CONDITIONS.keys(),
+                            *PLACE_FLAG_CONDITIONS.keys(),
+                            *STATE_FLAG_CONDITIONS.keys(),
+                        )
+                        if c in hh_for_scoping.columns
+                    ]
+                    if us_constraint_cols:
+                        filled_any = False
+                        for row_idx in range(n_hh):
+                            if matched_mask[row_idx]:
+                                continue
+                            row_c: dict[str, object] = {}
+                            for c in us_constraint_cols:
+                                raw_v = hh_for_scoping[c].iloc[row_idx]
+                                if pd.isna(raw_v):
+                                    continue
+                                if isinstance(raw_v, (bool, np.bool_)):
+                                    row_c[c] = bool(raw_v)
+                                elif isinstance(raw_v, (int, np.integer)):
+                                    if c == "state_fips" and int(raw_v) <= 0:
+                                        continue
+                                    row_c[c] = int(raw_v)
+                                else:
+                                    s_v = (
+                                        raw_v.decode("utf-8")
+                                        if isinstance(raw_v, bytes)
+                                        else str(raw_v)
+                                    ).strip()
+                                    if not s_v or s_v.upper() == "UNKNOWN":
+                                        continue
+                                    row_c[c] = s_v
+                            if row_c:
+                                try:
+                                    res = us_resolver.resolve(row_c)
+                                    if res.anchor:
+                                        bg_list[row_idx] = res.anchor
+                                        filled_any = True
+                                except GeographyConflictError:
+                                    pass
+                        if filled_any:
+                            bg_vals = np.array(bg_list, dtype=str)
+                            bg_attrs = us_resolver.lookup(bg_vals)
+                            matched_mask = bg_attrs.matched
+
+                if matched_mask.any():
                     hh_reconciled = hh_for_scoping.copy()
-                    matched_mask = bg_attrs.matched
                     sf_derived = np.array(
                         [
                             int(b[:2]) if m and len(b) >= 2 and b[:2].isdigit() else 0
@@ -281,7 +395,52 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                         ],
                         dtype=object,
                     )
+                    county_name_derived: Optional[np.ndarray] = None
+                    county_idx_derived: Optional[np.ndarray] = None
+                    if (
+                        "county" in hh_reconciled.columns
+                        or "county_str" in hh_reconciled.columns
+                        or "county" in requested_cols
+                        or "county_str" in requested_cols
+                    ):
+                        try:
+                            from policyengine_us.tools.geography.block_resolver import (
+                                _county_lookup_tables,
+                            )
+                            from policyengine_us.variables.household.demographic.geographic.county.county_enum import (
+                                County,
+                            )
+
+                            name_to_fips, _, idx_to_fips = _county_lookup_tables()
+                            fips_to_name = {v: k for k, v in name_to_fips.items()}
+                            fips_to_idx = {v: k for k, v in idx_to_fips.items()}
+                            unknown_idx = County._member_names_.index("UNKNOWN")
+                            county_name_derived = np.array(
+                                [
+                                    fips_to_name.get(cf, "UNKNOWN") if m else "UNKNOWN"
+                                    for m, cf in zip(
+                                        matched_mask.tolist(), cf_derived.tolist()
+                                    )
+                                ],
+                                dtype=object,
+                            )
+                            county_idx_derived = np.array(
+                                [
+                                    fips_to_idx.get(cf, unknown_idx)
+                                    if m
+                                    else unknown_idx
+                                    for m, cf in zip(
+                                        matched_mask.tolist(), cf_derived.tolist()
+                                    )
+                                ],
+                                dtype=np.int64,
+                            )
+                        except Exception:
+                            county_name_derived = None
+                            county_idx_derived = None
+
                     us_col_map: dict[str, np.ndarray] = {
+                        "block_geoid": bg_vals.astype(object),
                         "state_fips": sf_derived,
                         "state_code": st_code_derived,
                         "state_name": st_code_derived,
@@ -291,15 +450,26 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                         "place_fips": bg_attrs.place_fips.astype(object),
                         "cbsa_code": bg_attrs.cbsa_code.astype(object),
                         "zcta": bg_attrs.zcta.astype(object),
+                        "zip_code": bg_attrs.zcta.astype(object),
                         "congressional_district_geoid": bg_attrs.congressional_district_geoid,
                         "sldu": bg_attrs.sldu.astype(object),
                         "sldl": bg_attrs.sldl.astype(object),
                         "puma": bg_attrs.puma.astype(object),
                         "school_district": bg_attrs.school_district.astype(object),
                     }
-                    scope_var = getattr(
-                        simulation.scoping_strategy, "variable_name", None
-                    )
+                    if county_name_derived is not None:
+                        if (
+                            "county" in hh_reconciled.columns
+                            and pd.api.types.is_integer_dtype(
+                                hh_reconciled["county"].dtype
+                            )
+                            and county_idx_derived is not None
+                        ):
+                            us_col_map["county"] = county_idx_derived
+                        else:
+                            us_col_map["county"] = county_name_derived
+                        us_col_map["county_str"] = county_name_derived
+
                     for col_k, derived_arr in us_col_map.items():
                         if col_k in hh_reconciled.columns:
                             existing_vals = hh_reconciled[col_k].to_numpy()
@@ -315,16 +485,25 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                                     derived_arr,
                                     existing_vals.astype(object),
                                 )
-                        elif col_k == scope_var and matched_mask.all():
+                        elif col_k in requested_cols:
                             hh_reconciled[col_k] = derived_arr
                     tables_for_scoping = {
                         **tables,
                         "household": hh_reconciled,
                     }
-        return simulation.scoping_strategy.apply(
+
+        scoped_filtered = simulation.scoping_strategy.apply(
             entity_data=tables_for_scoping,
             group_entities=US_GROUP_ENTITIES,
             year=dataset.year,
+        )
+        keep_ids = set(
+            pd.DataFrame(scoped_filtered["household"])["household_id"].values
+        )
+        return filter_dataset_by_household_ids(
+            tables,
+            US_GROUP_ENTITIES,
+            keep_ids,
         )
 
     def _output_cache_identity(

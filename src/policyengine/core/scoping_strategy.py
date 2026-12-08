@@ -283,3 +283,19 @@ ScopingStrategy = Annotated[
     Union[RowFilterStrategy, WeightReplacementStrategy, RegionGroupStrategy],
     Discriminator("strategy_type"),
 ]
+
+
+def scoping_requested_columns(strategy: object) -> set[str]:
+    """Return every household variable name referenced by a scoping strategy."""
+    cols: set[str] = set()
+    var_name = getattr(strategy, "variable_name", None)
+    if isinstance(var_name, str) and var_name:
+        cols.add(var_name)
+    additional = getattr(strategy, "additional_filters", None)
+    if isinstance(additional, dict):
+        cols.update(str(k) for k in additional.keys() if k)
+    members = getattr(strategy, "members", None)
+    if isinstance(members, (list, tuple)):
+        for member in members:
+            cols.update(scoping_requested_columns(member))
+    return cols
