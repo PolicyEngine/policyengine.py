@@ -535,65 +535,7 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    from policyengine.tax_benefit_models.uk.datasets import (
-        _normalize_id_key,
-        _str_id_key,
-    )
-
-    def _match_id_positions(source_vals: list, target_vals: list) -> np.ndarray:
-        src_idx = pd.Index(source_vals)
-        positions = (
-            src_idx.get_indexer(target_vals).copy()
-            if src_idx.is_unique
-            else np.full(len(target_vals), -1, dtype=int)
-        )
-        if not (positions < 0).any():
-            return positions
-        used_src = set(positions[positions >= 0].tolist())
-        rem_src = [i for i in range(len(source_vals)) if i not in used_src]
-        rem_tgt = [j for j, p in enumerate(positions.tolist()) if p < 0]
-        if rem_src and rem_tgt:
-            src_str_by_key: dict[str, list[int]] = {}
-            for i in rem_src:
-                src_str_by_key.setdefault(_str_id_key(source_vals[i]), []).append(i)
-            tgt_raw_by_str: dict[str, set] = {}
-            for j in rem_tgt:
-                v = target_vals[j]
-                tgt_raw_by_str.setdefault(_str_id_key(v), set()).add(v)
-            for j in rem_tgt:
-                s_val = _str_id_key(target_vals[j])
-                cands = src_str_by_key.get(s_val)
-                if (
-                    cands
-                    and len(cands) == 1
-                    and len(tgt_raw_by_str.get(s_val, ())) == 1
-                ):
-                    positions[j] = cands[0]
-        if not (positions < 0).any():
-            return positions
-        used_src = set(positions[positions >= 0].tolist())
-        rem_src = [i for i in range(len(source_vals)) if i not in used_src]
-        rem_tgt = [j for j, p in enumerate(positions.tolist()) if p < 0]
-        if rem_src and rem_tgt:
-            src_norm_by_key: dict = {}
-            for i in rem_src:
-                src_norm_by_key.setdefault(
-                    _normalize_id_key(source_vals[i]), []
-                ).append(i)
-            tgt_raw_by_norm: dict = {}
-            for j in rem_tgt:
-                v = target_vals[j]
-                tgt_raw_by_norm.setdefault(_normalize_id_key(v), set()).add(v)
-            for j in rem_tgt:
-                n_val = _normalize_id_key(target_vals[j])
-                cands = src_norm_by_key.get(n_val)
-                if (
-                    cands
-                    and len(cands) == 1
-                    and len(tgt_raw_by_norm.get(n_val, ())) == 1
-                ):
-                    positions[j] = cands[0]
-        return positions
+    from policyengine.tax_benefit_models.uk.datasets import _match_id_positions
 
     for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
         table = pd.DataFrame(observed[entity])
@@ -630,8 +572,8 @@ def _match_records(
         sim_entity_ids = (
             pd.DataFrame(simulated[target_entity])[id_col].to_numpy().tolist()
         )
-        obs_pos = _match_id_positions(obs_entity_ids, obs_link)
-        sim_pos = _match_id_positions(sim_entity_ids, sim_link)
+        obs_pos = _match_id_positions(obs_entity_ids, obs_link, many_to_one=True)
+        sim_pos = _match_id_positions(sim_entity_ids, sim_link, many_to_one=True)
         same_links = (
             (obs_pos >= 0).all()
             and (sim_pos >= 0).all()

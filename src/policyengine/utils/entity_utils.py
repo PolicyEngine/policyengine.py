@@ -126,21 +126,49 @@ def filter_dataset_by_household_ids(
     person_data = pd.DataFrame(entity_data["person"])
     entity_rel = build_entity_relationships(person_data, group_entities)
 
-    # Keep persons whose household is selected, then collect the entity IDs
-    # those persons carry (household included, since it is a group entity).
-    person_mask = entity_rel["household_id"].isin(keep_household_ids)
-    filtered_rel = entity_rel[person_mask]
+    from policyengine.tax_benefit_models.uk.datasets import _match_id_positions
 
-    filtered_ids = {"person": set(filtered_rel["person_id"])}
-    for entity in group_entities:
-        filtered_ids[entity] = set(filtered_rel[f"{entity}_id"])
+    # Keep persons whose household is selected, matching foreign-key links with
+    # format-tolerant many-to-one matching (e.g. "2" vs "0002") when a household
+    # table is present.
+    hh_df = (
+        pd.DataFrame(entity_data["household"]) if "household" in entity_data else None
+    )
+    if hh_df is not None and "household_id" in hh_df.columns:
+        hh_table_ids = hh_df["household_id"].to_numpy()
+        kept_hh_pos = _match_id_positions(
+            hh_table_ids, list(keep_household_ids), many_to_one=True
+        )
+        kept_hh_idx_set = {int(p) for p in kept_hh_pos.tolist() if p >= 0}
+        p_hh_pos = _match_id_positions(
+            hh_table_ids, entity_rel["household_id"].to_numpy(), many_to_one=True
+        )
+        person_mask = pd.Series(
+            [int(p) in kept_hh_idx_set for p in p_hh_pos.tolist()],
+            index=entity_rel.index,
+        )
+    else:
+        keep_list = list(keep_household_ids)
+        p_hh_pos = _match_id_positions(
+            keep_list, entity_rel["household_id"].to_numpy(), many_to_one=True
+        )
+        person_mask = pd.Series(p_hh_pos >= 0, index=entity_rel.index)
+    filtered_rel = entity_rel[person_mask]
 
     result = {}
     for entity_name, mdf in entity_data.items():
         df = pd.DataFrame(mdf)
         id_col = f"{entity_name}_id"
-        if entity_name in filtered_ids and id_col in df.columns:
-            filtered_df = df[df[id_col].isin(filtered_ids[entity_name])]
+        if entity_name == "person":
+            filtered_df = df[person_mask.to_numpy()]
+        elif entity_name in group_entities and id_col in df.columns:
+            e_pos = _match_id_positions(
+                df[id_col].to_numpy(),
+                filtered_rel[f"{entity_name}_id"].to_numpy(),
+                many_to_one=True,
+            )
+            kept_idx = sorted({int(p) for p in e_pos.tolist() if p >= 0})
+            filtered_df = df.iloc[kept_idx]
         else:
             if entity_name != "person":
                 logger.warning(
