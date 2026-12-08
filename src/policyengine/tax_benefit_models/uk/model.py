@@ -287,6 +287,7 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 # scoped records by ID when the input is built.
                 data_year=dataset.data_year,
                 data_year_data=dataset.data_year_data,
+                metadata=dict(dataset.metadata),
             )
 
         policy = simulation.policy
@@ -454,11 +455,17 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
     # Copies: policyengine-uk encodes enum columns in place on the tables of a
     # multi-year dataset it is given (a single-year dataset is copied when
     # policyengine-uk projects it), which would change the caller's dataset.
+    sim_kwargs = {}
+    if "isa_income_contract" in dataset.metadata:
+        sim_kwargs["isa_income_contract"] = dict(
+            dataset.metadata["isa_income_contract"]
+        )
     simulated = UKSingleYearDataset(
         person=pd.DataFrame(dataset.data.person).copy(),
         benunit=pd.DataFrame(dataset.data.benunit).copy(),
         household=pd.DataFrame(dataset.data.household).copy(),
         fiscal_year=year,
+        **sim_kwargs,
     )
     if dataset.data_year is None or int(dataset.data_year) >= year:
         return simulated
@@ -490,7 +497,16 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
         observed_tables[entity] = observed_tables[entity].drop(
             columns=[column], errors="ignore"
         )
-    observed = UKSingleYearDataset(**observed_tables, fiscal_year=data_year)
+    obs_kwargs = {}
+    obs_isa_contract = dataset.metadata.get(
+        "data_year_isa_income_contract",
+        dataset.metadata.get("isa_income_contract"),
+    )
+    if obs_isa_contract is not None:
+        obs_kwargs["isa_income_contract"] = dict(obs_isa_contract)
+    observed = UKSingleYearDataset(
+        **observed_tables, fiscal_year=data_year, **obs_kwargs
+    )
     projected = extend_single_year_dataset(observed, system.parameters)
     if year not in projected.years:
         projected = extend_single_year_dataset(

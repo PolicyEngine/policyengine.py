@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any, Optional
 
@@ -27,6 +28,10 @@ DATA_YEAR_KEY = "data_year"
 #: Prefix of the HDF5 keys holding the data year's entity tables in a year
 #: file whose year comes after its data year.
 DATA_YEAR_TABLE_PREFIX = "data_year_"
+ISA_INCOME_CONTRACT_KEY = "isa_income_contract"
+DATA_YEAR_ISA_INCOME_CONTRACT_KEY = "data_year_isa_income_contract"
+ISA_INCOME_CONTRACT_FILE_KEY = "policyengine_uk_isa_income_contract"
+DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY = "policyengine_uk_data_year_isa_income_contract"
 
 
 class UKYearData(YearData):
@@ -156,6 +161,29 @@ class PolicyEngineUKDataset(Dataset):
                 _put_year_data(store, self.data_year_data, DATA_YEAR_TABLE_PREFIX)
             if RECORD_KEY in self.metadata:
                 write_record(store, self.metadata[RECORD_KEY])
+            if ISA_INCOME_CONTRACT_KEY in self.metadata:
+                store.put(
+                    ISA_INCOME_CONTRACT_FILE_KEY,
+                    pd.Series(
+                        [
+                            json.dumps(
+                                self.metadata[ISA_INCOME_CONTRACT_KEY], sort_keys=True
+                            )
+                        ]
+                    ),
+                )
+            if DATA_YEAR_ISA_INCOME_CONTRACT_KEY in self.metadata:
+                store.put(
+                    DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY,
+                    pd.Series(
+                        [
+                            json.dumps(
+                                self.metadata[DATA_YEAR_ISA_INCOME_CONTRACT_KEY],
+                                sort_keys=True,
+                            )
+                        ]
+                    ),
+                )
             # Written last: its presence marks a complete file.
             if self.data_year is not None:
                 store.put(DATA_YEAR_KEY, pd.Series([int(self.data_year)]))
@@ -174,6 +202,14 @@ class PolicyEngineUKDataset(Dataset):
             record = read_record(store)
             if record is not None:
                 self.metadata[RECORD_KEY] = record
+            if f"/{ISA_INCOME_CONTRACT_FILE_KEY}" in keys:
+                self.metadata[ISA_INCOME_CONTRACT_KEY] = json.loads(
+                    store[ISA_INCOME_CONTRACT_FILE_KEY].iloc[0]
+                )
+            if f"/{DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY}" in keys:
+                self.metadata[DATA_YEAR_ISA_INCOME_CONTRACT_KEY] = json.loads(
+                    store[DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY].iloc[0]
+                )
             self.data_year = (
                 int(store[DATA_YEAR_KEY].iloc[0])
                 if f"/{DATA_YEAR_KEY}" in keys
@@ -357,6 +393,18 @@ def create_datasets(
                         hh_df["oa_code"] = np.array(merged_oas, dtype=object)
                     else:
                         hh_df["oa_code"] = np.array(eff_oa_aligned, dtype=object)
+            uk_metadata: dict[str, Any] = {}
+            year_isa_contract = getattr(sim.dataset[year], "isa_income_contract", None)
+            if year_isa_contract is not None:
+                uk_metadata[ISA_INCOME_CONTRACT_KEY] = dict(year_isa_contract)
+            if int(year) > data_year:
+                data_year_isa_contract = getattr(
+                    sim.dataset[data_year], "isa_income_contract", None
+                )
+                if data_year_isa_contract is not None:
+                    uk_metadata[DATA_YEAR_ISA_INCOME_CONTRACT_KEY] = dict(
+                        data_year_isa_contract
+                    )
             uk_dataset = PolicyEngineUKDataset(
                 id=f"{dataset_stem}_year_{year}",
                 name=f"{dataset_stem}-year-{year}",
@@ -366,6 +414,7 @@ def create_datasets(
                 data=year_data,
                 data_year=data_year,
                 data_year_data=data_year_data if int(year) > data_year else None,
+                metadata=uk_metadata,
             )
             uk_dataset.save()
 

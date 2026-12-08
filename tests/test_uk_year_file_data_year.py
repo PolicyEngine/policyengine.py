@@ -634,3 +634,66 @@ def test_any_year_file_matches_the_direct_run(
     simulation = _run(created[f"random_uk_2024_{year}"])
 
     _assert_matches_direct(simulation, _direct(source), year)
+
+
+def test_round75_uk_isa_income_contract_preserved_across_create_and_load(tmp_path):
+    """Round 75 P0 #4: create_datasets + _policyengine_uk_input preserve isa_income_contract
+    so normalized UK savings interest is never double-subtracted by policyengine-uk.
+    """
+    from policyengine_uk import Microsimulation
+    from policyengine_uk.data import UKSingleYearDataset
+
+    person = pd.DataFrame(
+        {
+            "person_id": [1],
+            "person_benunit_id": [1],
+            "person_household_id": [1],
+            "age": [35],
+            "employment_income": [50_000.0],
+            "savings_interest_income": [5_000.0],
+            "individual_savings_account_interest_income": [2_000.0],
+        }
+    )
+    benunit = pd.DataFrame({"benunit_id": [1]})
+    household = pd.DataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "oa_code": ["E00000001"],
+            "council_tax": [0.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+        }
+    )
+    src_path = tmp_path / "isa_legacy_2025.h5"
+    UKSingleYearDataset(
+        person=person,
+        benunit=benunit,
+        household=household,
+        fiscal_year=2025,
+    ).save(str(src_path))
+
+    direct = Microsimulation(dataset=str(src_path))
+    created = create_datasets(
+        datasets=[str(src_path)],
+        years=[2025],
+        data_folder=str(tmp_path / "out"),
+        allow_unmanaged=True,
+    )
+    ds_mem = created["isa_legacy_2025_2025"]
+    ds_disk = load_datasets(
+        datasets=[str(src_path)],
+        years=[2025],
+        data_folder=str(tmp_path / "out"),
+    )["isa_legacy_2025_2025"]
+
+    for candidate in (ds_mem, ds_disk):
+        rebuilt = Microsimulation(dataset=_policyengine_uk_input(candidate))
+        assert float(
+            rebuilt.calculate("capital_income", 2025).iloc[0]
+        ) == pytest.approx(
+            float(direct.calculate("capital_income", 2025).iloc[0]), abs=1e-4
+        )
+        assert float(rebuilt.calculate("income_tax", 2025).iloc[0]) == pytest.approx(
+            float(direct.calculate("income_tax", 2025).iloc[0]), abs=1e-4
+        )
