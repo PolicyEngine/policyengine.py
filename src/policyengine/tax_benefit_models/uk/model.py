@@ -543,7 +543,12 @@ def _match_records(
                 f"The {data_year} {entity} table repeats {id_column} values, "
                 "so its records cannot be matched to the simulated year."
             )
-        positions = ids.get_indexer(pd.DataFrame(simulated[entity])[id_column])
+        sim_ids = pd.DataFrame(simulated[entity])[id_column]
+        positions = ids.get_indexer(sim_ids)
+        if (positions < 0).any():
+            str_ids = pd.Index(table[id_column].astype(str).to_numpy())
+            if str_ids.is_unique:
+                positions = str_ids.get_indexer(sim_ids.astype(str))
         missing = int((positions < 0).sum())
         if missing:
             raise ValueError(
@@ -558,6 +563,9 @@ def _match_records(
     for link in ("person_benunit_id", "person_household_id"):
         if not np.array_equal(
             matched["person"][link].to_numpy(), simulated_person[link].to_numpy()
+        ) and not np.array_equal(
+            matched["person"][link].astype(str).to_numpy(),
+            simulated_person[link].astype(str).to_numpy(),
         ):
             raise ValueError(
                 f"People belong to different units ({link}) in the {data_year} "

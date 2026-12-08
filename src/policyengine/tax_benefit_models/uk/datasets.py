@@ -319,6 +319,12 @@ def _year_file_records_data_year(path: Path) -> bool:
         return f"/{DATA_YEAR_KEY}" in store.keys()
 
 
+def _year_file_records_isa_income_contract(path: Path) -> bool:
+    """Return whether a UK file records its ISA income representation contract."""
+    with pd.HDFStore(path, mode="r") as store:
+        return f"/{ISA_INCOME_CONTRACT_FILE_KEY}" in store.keys()
+
+
 def create_datasets(
     datasets: Optional[list[str]] = None,
     years: list[int] = [2026, 2027, 2028, 2029, 2030],
@@ -393,6 +399,70 @@ def create_datasets(
                         hh_df["oa_code"] = np.array(merged_oas, dtype=object)
                     else:
                         hh_df["oa_code"] = np.array(eff_oa_aligned, dtype=object)
+            if (
+                int(year) > data_year
+                and any(data_year < int(y) < int(year) for y in sim.dataset.years)
+                and "individual_savings_account_interest_income"
+                in sim.tax_benefit_system.variables
+            ):
+                p_df = year_data.person
+                has_cur_isa = any(
+                    col in p_df.columns
+                    for col in (
+                        "individual_savings_account_interest_income",
+                        "non_cash_isa_cash_interest",
+                        "tax_free_savings_income",
+                    )
+                )
+                has_intervening_isa = any(
+                    any(
+                        col in sim.dataset[int(y)].person.columns
+                        for col in (
+                            "individual_savings_account_interest_income",
+                            "non_cash_isa_cash_interest",
+                            "tax_free_savings_income",
+                        )
+                    )
+                    for y in sim.dataset.years
+                    if data_year < int(y) < int(year)
+                )
+                if not has_cur_isa and has_intervening_isa and len(p_df) > 0:
+                    import numpy as np
+
+                    eff_isa = np.asarray(
+                        sim.calculate(
+                            "individual_savings_account_interest_income", int(year)
+                        ),
+                        dtype=float,
+                    )
+                    if len(eff_isa) == len(p_df):
+                        if (
+                            "person_id" in p_df.columns
+                            and "person_id" in sim.tax_benefit_system.variables
+                        ):
+                            sim_p_ids = np.asarray(
+                                sim.calculate("person_id", int(year))
+                            )
+                            if len(sim_p_ids) == len(eff_isa) and len(
+                                set(sim_p_ids.tolist())
+                            ) == len(sim_p_ids):
+                                isa_by_id = dict(
+                                    zip(sim_p_ids.tolist(), eff_isa.tolist())
+                                )
+                                isa_by_str = {str(k): v for k, v in isa_by_id.items()}
+                                eff_isa_aligned = [
+                                    isa_by_id.get(pid, isa_by_str.get(str(pid), 0.0))
+                                    for pid in p_df["person_id"].to_numpy().tolist()
+                                ]
+                                p_df["individual_savings_account_interest_income"] = (
+                                    np.asarray(eff_isa_aligned, dtype=float)
+                                )
+                            else:
+                                p_df["individual_savings_account_interest_income"] = (
+                                    eff_isa
+                                )
+                        else:
+                            p_df["individual_savings_account_interest_income"] = eff_isa
             uk_metadata: dict[str, Any] = {}
             year_isa_contract = getattr(sim.dataset[year], "isa_income_contract", None)
             if year_isa_contract is not None:
@@ -445,15 +515,14 @@ def load_datasets(
         dataset_stem = dataset_logical_name(resolved_dataset)
         for year in years:
             filepath = f"{data_folder}/{dataset_stem}_year_{year}.h5"
-            if Path(filepath).exists() and not _year_file_records_data_year(
-                Path(filepath)
+            if Path(filepath).exists() and (
+                not _year_file_records_data_year(Path(filepath))
+                or not _year_file_records_isa_income_contract(Path(filepath))
             ):
                 raise ValueError(
-                    f"UK year file {filepath} has no recorded data year, so it "
-                    "was written before policyengine.py kept the observed year "
-                    "its tables were projected from. policyengine-uk would "
-                    "take the projected tables as observed data and uprate the "
-                    "State Pension by CPI rather than the triple lock. "
+                    f"UK year file {filepath} has no recorded data year or ISA "
+                    "income representation contract, so it was written by an "
+                    "older policyengine.py cache format. "
                     "Regenerate it with ensure_datasets() or create_datasets()."
                 )
             # Constructing with a filepath loads the file.
@@ -500,9 +569,14 @@ def ensure_datasets(
         dataset_stem = dataset_logical_name(resolved_dataset)
         for year in years:
             filepath = Path(f"{data_folder}/{dataset_stem}_year_{year}.h5")
-            # A year file without a recorded data year would run as observed
-            # data, so it is regenerated rather than reused.
-            if not filepath.exists() or not _year_file_records_data_year(filepath):
+            # A year file without a recorded data year or ISA income contract
+            # would run with wrong pension projection or double-subtracted ISA,
+            # so it is regenerated rather than reused.
+            if (
+                not filepath.exists()
+                or not _year_file_records_data_year(filepath)
+                or not _year_file_records_isa_income_contract(filepath)
+            ):
                 all_exist = False
                 break
         if not all_exist:
