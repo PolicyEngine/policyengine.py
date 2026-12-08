@@ -1145,3 +1145,24 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
         year=2026,
     )
     assert matched_r85["household"]["household_id"].tolist() == ["1", "001", "2"]
+
+    # Round 86 #7: scoped simulated table ["0002"] matches observed ["1", "001", "2"]
+    # unambiguously because "2" is the sole observed record with normalized key 2.
+    scoped_sim = {
+        "person": pd.DataFrame(
+            {
+                "person_id": [33],
+                "person_benunit_id": [33],
+                "person_household_id": pd.Series(["0002"], dtype=object),
+            }
+        ),
+        "benunit": pd.DataFrame({"benunit_id": [33]}),
+        "household": pd.DataFrame({"household_id": pd.Series(["0002"], dtype=object)}),
+    }
+    matched_r86_scoped = _match_records(
+        _mk_r85_tbl(["1", "001", "2"]),
+        scoped_sim,
+        data_year=2024,
+        year=2026,
+    )
+    assert matched_r86_scoped["household"]["household_id"].tolist() == ["2"]
