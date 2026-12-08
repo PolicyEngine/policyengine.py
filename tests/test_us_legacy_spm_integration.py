@@ -628,18 +628,33 @@ def _use_cached_bundle(tmp_path, monkeypatch, artifacts):
 
 
 @pytest.fixture(
-    params=[("us_2024", "national"), ("us_2024_acs_local", "local_area")],
-    ids=["national", "local-area"],
+    params=[
+        (stored, suffix, stem)
+        for suffix, stem in (
+            ("us_2024", "national"),
+            ("us_2024_acs_local", "local_area"),
+        )
+        for stored in ("populace", "microcosm")
+    ],
+    ids=[
+        f"{pair}-stored-as-{stored}"
+        for pair in ("national", "local-area")
+        for stored in ("populace", "microcosm")
+    ],
 )
 def bundle_with_renamed_artifact(request, tmp_path, monkeypatch):
-    """Cache a synthetic artifact whose filename differs from its bundle key."""
-    suffix, stem = request.param
+    """Cache a synthetic artifact whose filename differs from its bundle key.
+
+    The bundle stores it under either spelling, so each test covers the
+    fallback from the other spelling in both directions.
+    """
+    stored, suffix, stem = request.param
     source = Path(_write_source(tmp_path / f"{stem}.h5"))
-    _use_cached_bundle(tmp_path, monkeypatch, {f"populace_{suffix}": source})
+    _use_cached_bundle(tmp_path, monkeypatch, {f"{stored}_{suffix}": source})
     return suffix, stem
 
 
-@pytest.mark.parametrize("operation", [create_datasets, load_datasets])
+@pytest.mark.parametrize("operation", [create_datasets, load_datasets, ensure_datasets])
 @pytest.mark.parametrize(
     "spelling",
     ["populace", "microcosm", None],
@@ -877,13 +892,22 @@ def test_a_managed_simulation_of_a_legacy_source_applies_the_declarations(
             tmp_path / f"{LIST_PIN.bundle_dataset}.csv"
         ),
     }
-    bundle = manifest.get_release_manifest("us")
-    # Use the original Build O identity, which still needs the independence list.
-    datasets = dict(bundle.datasets)
-    datasets[source_key] = datasets[source_key].model_copy(
-        update={"sha256": BUILD_O.source_sha256}
+    # Reference the synthetic files under the original Build O identity, which
+    # still needs the independence list, so the case doesn't depend on which
+    # keys the installed bundle publishes.
+    bundle = manifest.get_release_manifest("us").model_copy(
+        update={
+            "datasets": {
+                source_key: manifest.ArtifactPathReference(
+                    path=paths[source_key].name, sha256=BUILD_O.source_sha256
+                ),
+                LIST_PIN.bundle_dataset: manifest.ArtifactPathReference(
+                    path=paths[LIST_PIN.bundle_dataset].name, sha256=LIST_PIN.sha256
+                ),
+            },
+            "default_dataset": source_key,
+        }
     )
-    bundle = bundle.model_copy(update={"datasets": datasets})
     monkeypatch.setattr(
         dataset_materialization, "get_release_manifest", lambda _: bundle
     )

@@ -803,7 +803,8 @@ def load_datasets(
     lack when its register is the reason.
 
     Args:
-        datasets: List of HuggingFace dataset paths (used to derive file names)
+        datasets: US bundle selectors, including supported aliases, Hugging
+            Face references, or local source paths
         years: List of years to load data for
         data_folder: Directory containing the dataset files
 
@@ -1498,12 +1499,14 @@ def ensure_datasets(
     file is logged with the reason.
 
     Args:
-        datasets: List of HuggingFace dataset paths
+        datasets: US bundle selectors, including supported aliases, or Hugging
+            Face references. Local source paths require
+            ``allow_unmanaged=True``.
         years: List of years to load/create data for
         data_folder: Directory containing or to save the dataset files
 
     Returns:
-        Dictionary mapping dataset keys to PolicyEngineUSDataset objects
+        Datasets keyed by artifact filename stem and year.
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
 
