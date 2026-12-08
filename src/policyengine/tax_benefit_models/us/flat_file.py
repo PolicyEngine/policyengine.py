@@ -682,7 +682,7 @@ def _code_names(code: CodeType) -> Iterable[str]:
 class _LocalEnumSignature(NamedTuple):
     source: str
     name: str
-    members: tuple[tuple[str, object, object], ...]
+    members: tuple[tuple[str, str, object, object], ...]
     behaviour: tuple
 
 
@@ -702,11 +702,15 @@ _ENUM_BEHAVIOUR = (
 
 
 def _enum_behaviour(enum) -> tuple:
-    hooks = []
-    for name in _ENUM_BEHAVIOUR:
-        hook = inspect.getattr_static(enum, name, None)
-        hooks.append((name, getattr(hook, "__func__", hook)))
-    return type(enum), enum.__bases__, tuple(hooks)
+    # Keep each raw descriptor: a wrapper can expose the bundled function as
+    # its __func__ while binding a different one.
+    return (
+        type(enum),
+        enum.__bases__,
+        tuple(
+            (name, inspect.getattr_static(enum, name, None)) for name in _ENUM_BEHAVIOUR
+        ),
+    )
 
 
 class _FormulaSignature(NamedTuple):
@@ -744,7 +748,8 @@ def _local_enum_signature(formula, enum) -> Optional[_LocalEnumSignature]:
         source,
         enum.__qualname__,
         tuple(
-            (name, member.value, getattr(member, "index", None))
+            # Decoding and parameter lookups read the member's own name.
+            (name, member.name, member.value, getattr(member, "index", None))
             for name, member in enum.__members__.items()
         ),
         # A replacement can match the source, name and members, and even be

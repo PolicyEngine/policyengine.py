@@ -1400,6 +1400,51 @@ def test_foreign_provider_enum_cannot_claim_the_declaring_module(
     assert f"unaudited formula inputs: {name}" in caplog.text
 
 
+@pytest.mark.parametrize("change", ["redirecting_encoder", "swapped_names"])
+def test_lookalike_provider_enum_is_refused_on_every_binding(
+    provider_system, monkeypatch, caplog, change
+):
+    name = "ks_ccap_rate_group"
+    variable = provider_system.variables[name]
+    enum = variable.possible_values
+    lookalike = ModelEnum(
+        enum.__name__,
+        {member.name: member.value for member in enum},
+        module=enum.__module__,
+    )
+    if change == "redirecting_encoder":
+        # Exposes the bundled function as __func__ but binds another encoder.
+        def encode_as_default(cls, values):
+            return ModelEnum.encode.__func__(
+                cls, np.full(len(values), "GROUP_3", dtype=object)
+            )
+
+        class Redirect(classmethod):
+            def __get__(self, instance, owner=None):
+                return classmethod(encode_as_default).__get__(instance, owner)
+
+        monkeypatch.setattr(lookalike, "encode", Redirect(ModelEnum.encode.__func__))
+    else:
+        # Same keys, values and indices; decoding reads the swapped names.
+        first, second = lookalike.GROUP_1, lookalike.GROUP_2
+        monkeypatch.setattr(first, "_name_", "GROUP_2")
+        monkeypatch.setattr(second, "_name_", "GROUP_1")
+    formula = variable.get_formula()
+    declaring_class = formula.__globals__[formula.__code__.co_qualname.split(".")[0]]
+    monkeypatch.setattr(variable, "possible_values", lookalike)
+    monkeypatch.setattr(variable, "default_value", lookalike.GROUP_3)
+    monkeypatch.setitem(formula.__globals__, enum.__name__, lookalike)
+    monkeypatch.setattr(declaring_class, "possible_values", lookalike)
+
+    people = one_person_households([5]).assign(ks_ccap_rate_group="GROUP_1")
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="KS", tax_benefit_system=provider_system
+    )
+
+    assert name not in sim.get_input_variables()
+    assert f"unaudited formula inputs: {name}" in caplog.text
+
+
 def test_provider_enum_survives_generated_module_name_reuse(
     provider_system, monkeypatch
 ):
