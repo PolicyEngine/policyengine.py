@@ -535,7 +535,7 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    from policyengine.tax_benefit_models.uk.datasets import _match_id_positions
+    from policyengine.utils.entity_utils import _match_id_positions
 
     for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
         table = pd.DataFrame(observed[entity])

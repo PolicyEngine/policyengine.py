@@ -15,6 +15,11 @@ from policyengine.provenance.manifest import (
     get_release_manifest,
     resolve_dataset_reference,
 )
+from policyengine.utils.entity_utils import (
+    _match_id_positions,
+    _normalize_id_key,
+    _str_id_key,
+)
 
 #: HDF5 key holding the data year of a UK year file: the year of the observed
 #: data the file's tables were projected from (see
@@ -307,133 +312,6 @@ def _year_data_with_weights(year_dataset) -> UKYearData:
         benunit=MicroDataFrame(benunit_df, weights="benunit_weight"),
         household=MicroDataFrame(household_df, weights="household_weight"),
     )
-
-
-def _str_id_key(val: Any) -> str:
-    """Decode bytes/np.bytes_ to UTF-8 str for unmatched string-stage ID matching."""
-    if isinstance(val, (bytes, bytearray)):
-        return val.decode("utf-8", errors="replace")
-    try:
-        import numpy as np
-
-        if isinstance(val, np.bytes_):
-            return val.decode("utf-8", errors="replace")
-    except Exception:
-        pass
-    return str(val)
-
-
-def _normalize_id_key(val: Any) -> Any:
-    """Normalize numeric/string entity IDs so '001', '1', 1, and 1.0 match."""
-    if isinstance(val, (bytes, bytearray)):
-        val = val.decode("utf-8", errors="replace")
-    else:
-        try:
-            import numpy as np
-
-            if isinstance(val, np.bytes_):
-                val = val.decode("utf-8", errors="replace")
-        except Exception:
-            pass
-    if isinstance(val, str):
-        s = val.strip()
-        if s.isdigit():
-            return int(s)
-        try:
-            f = float(s)
-            if f.is_integer():
-                return int(f)
-        except ValueError:
-            pass
-        return s
-    if isinstance(val, int) and not isinstance(val, bool):
-        return val
-    if isinstance(val, float):
-        return int(val) if val.is_integer() else val
-    try:
-        return int(val)
-    except (TypeError, ValueError):
-        return str(val).strip()
-
-
-def _match_id_positions(source_ids: Any, target_ids: Any, *, many_to_one: bool = False):
-    """Match target IDs against source IDs: exact first, then unmatched str, then unmatched norm.
-
-    When ``many_to_one=True`` (e.g. matching person foreign keys to group IDs),
-    multiple target entries may map to the same source row as long as the
-    matched source key is unique among all source rows.
-    """
-    import numpy as np
-
-    src_list = (
-        list(source_ids)
-        if isinstance(source_ids, (list, tuple))
-        else np.asarray(source_ids).tolist()
-    )
-    tgt_list = (
-        list(target_ids)
-        if isinstance(target_ids, (list, tuple))
-        else np.asarray(target_ids).tolist()
-    )
-    src_idx = pd.Index(src_list)
-    positions = (
-        src_idx.get_indexer(tgt_list).copy()
-        if src_idx.is_unique
-        else np.full(len(tgt_list), -1, dtype=int)
-    )
-    if not (positions < 0).any():
-        return positions
-    if many_to_one:
-        rem_src = list(range(len(src_list)))
-    else:
-        used_src = set(positions[positions >= 0].tolist())
-        rem_src = [i for i in range(len(src_list)) if i not in used_src]
-    rem_tgt = [j for j, p in enumerate(positions.tolist()) if p < 0]
-    if rem_src and rem_tgt:
-        src_str_by_key: dict[str, list[int]] = {}
-        for i in rem_src:
-            src_str_by_key.setdefault(_str_id_key(src_list[i]), []).append(i)
-        tgt_raw_by_str: dict[str, set] = {}
-        if not many_to_one:
-            for j in rem_tgt:
-                v = tgt_list[j]
-                tgt_raw_by_str.setdefault(_str_id_key(v), set()).add(v)
-        for j in rem_tgt:
-            s_val = _str_id_key(tgt_list[j])
-            cands = src_str_by_key.get(s_val)
-            if (
-                cands
-                and len(cands) == 1
-                and (many_to_one or len(tgt_raw_by_str.get(s_val, ())) == 1)
-            ):
-                positions[j] = cands[0]
-    if not (positions < 0).any():
-        return positions
-    if many_to_one:
-        rem_src = list(range(len(src_list)))
-    else:
-        used_src = set(positions[positions >= 0].tolist())
-        rem_src = [i for i in range(len(src_list)) if i not in used_src]
-    rem_tgt = [j for j, p in enumerate(positions.tolist()) if p < 0]
-    if rem_src and rem_tgt:
-        src_norm_by_key: dict = {}
-        for i in rem_src:
-            src_norm_by_key.setdefault(_normalize_id_key(src_list[i]), []).append(i)
-        tgt_raw_by_norm: dict = {}
-        if not many_to_one:
-            for j in rem_tgt:
-                v = tgt_list[j]
-                tgt_raw_by_norm.setdefault(_normalize_id_key(v), set()).add(v)
-        for j in rem_tgt:
-            n_val = _normalize_id_key(tgt_list[j])
-            cands = src_norm_by_key.get(n_val)
-            if (
-                cands
-                and len(cands) == 1
-                and (many_to_one or len(tgt_raw_by_norm.get(n_val, ())) == 1)
-            ):
-                positions[j] = cands[0]
-    return positions
 
 
 def _year_file_records_data_year(path: Path) -> bool:
