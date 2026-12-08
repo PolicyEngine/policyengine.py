@@ -297,10 +297,12 @@ def test_us_dataset_loader_is_column_order_independent():
     from types import SimpleNamespace
 
     import pandas as pd
-    from policyengine_core.simulations import Simulation as CoreSim
-    from policyengine_us.system import system
+    from policyengine_us import Microsimulation
 
     from policyengine.tax_benefit_models.us.model import us_latest
+
+    class _EmptyMicrosimulation(Microsimulation):
+        default_dataset = None
 
     for order in (["block_geoid", "state_code"], ["state_code", "block_geoid"]):
         hh_cols = {"household_id": [1], "household_weight": [1.0]}
@@ -330,8 +332,8 @@ def test_us_dataset_loader_is_column_order_independent():
             year=2026,
             data=SimpleNamespace(entity_data=tables, **tables),
         )
-        sim = CoreSim(tax_benefit_system=system)
-        us_latest._build_simulation_from_dataset(sim, ds, system)
+        sim = _EmptyMicrosimulation(situation={}, default_input_period=2026)
+        us_latest._build_simulation_from_dataset(sim, ds, sim.tax_benefit_system)
         assert sim.calculate("state_code_str", 2026).tolist() == ["TX"]
         assert float(sim.calculate("state_income_tax", 2026)[0]) == pytest.approx(0.0)
 
@@ -342,12 +344,14 @@ def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
     from types import SimpleNamespace
 
     import pandas as pd
-    from policyengine_core.simulations import Simulation as CoreSim
-    from policyengine_us.system import system
+    from policyengine_us import Microsimulation
 
     from policyengine.tax_benefit_models.us.model import us_latest
 
-    def _run_mixed(hh_cols: dict) -> CoreSim:
+    class _EmptyMicrosimulation(Microsimulation):
+        default_dataset = None
+
+    def _run_mixed(hh_cols: dict) -> Microsimulation:
         n = len(next(iter(hh_cols.values())))
         ids = list(range(1, n + 1))
         person = pd.DataFrame(
@@ -376,8 +380,8 @@ def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
             year=2026,
             data=SimpleNamespace(entity_data=tables, **tables),
         )
-        sim = CoreSim(tax_benefit_system=system)
-        us_latest._build_simulation_from_dataset(sim, ds, system)
+        sim = _EmptyMicrosimulation(situation={}, default_input_period=2026)
+        us_latest._build_simulation_from_dataset(sim, ds, sim.tax_benefit_system)
         return sim
 
     # Mixed Dallas anchored block + unanchored NYC row preserves NYC ($1,715.49)
