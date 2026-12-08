@@ -316,10 +316,32 @@ def _year_data_with_weights(year_dataset) -> UKYearData:
     )
 
 
+def _str_id_key(val: Any) -> str:
+    """Decode bytes/np.bytes_ to UTF-8 str for unmatched string-stage ID matching."""
+    if isinstance(val, (bytes, bytearray)):
+        return val.decode("utf-8", errors="replace")
+    try:
+        import numpy as np
+
+        if isinstance(val, np.bytes_):
+            return val.decode("utf-8", errors="replace")
+    except Exception:
+        pass
+    return str(val)
+
+
 def _normalize_id_key(val: Any) -> Any:
     """Normalize numeric/string entity IDs so '001', '1', 1, and 1.0 match."""
-    if isinstance(val, bytes):
+    if isinstance(val, (bytes, bytearray)):
         val = val.decode("utf-8", errors="replace")
+    else:
+        try:
+            import numpy as np
+
+            if isinstance(val, np.bytes_):
+                val = val.decode("utf-8", errors="replace")
+        except Exception:
+            pass
     if isinstance(val, str):
         s = val.strip()
         if s.isdigit():
@@ -435,14 +457,16 @@ def create_datasets(
                                 rem_t = [j for j, p in enumerate(pos.tolist()) if p < 0]
                                 s_by_str: dict[str, list[int]] = {}
                                 for i in rem_s:
-                                    s_by_str.setdefault(str(src_list[i]), []).append(i)
+                                    s_by_str.setdefault(
+                                        _str_id_key(src_list[i]), []
+                                    ).append(i)
                                 t_raw_str: dict[str, set] = {}
                                 for j in rem_t:
-                                    t_raw_str.setdefault(str(tgt_list[j]), set()).add(
-                                        tgt_list[j]
-                                    )
+                                    t_raw_str.setdefault(
+                                        _str_id_key(tgt_list[j]), set()
+                                    ).add(tgt_list[j])
                                 for j in rem_t:
-                                    sv = str(tgt_list[j])
+                                    sv = _str_id_key(tgt_list[j])
                                     cands = s_by_str.get(sv)
                                     if (
                                         cands
@@ -499,9 +523,31 @@ def create_datasets(
                         hh_df["oa_code"] = np.array(merged_oas, dtype=object)
                     else:
                         hh_df["oa_code"] = np.array(eff_oa_aligned, dtype=object)
-            if int(year) > data_year and any(
-                data_year < int(y) < int(year) for y in sim.dataset.years
-            ):
+            intervening_years = (
+                [int(y) for y in sim.dataset.years if data_year < int(y) < int(year)]
+                if int(year) > data_year
+                else []
+            )
+            sidecar_years = [int(y) for y in sim.dataset.years if int(y) <= int(year)]
+            has_intervening_detail = any(
+                "non_cash_isa_cash_interest" in sim.dataset[y].person.columns
+                for y in intervening_years
+            )
+            has_intervening_isa_total = any(
+                any(
+                    col in sim.dataset[y].person.columns
+                    for col in (
+                        "individual_savings_account_interest_income",
+                        "tax_free_savings_income",
+                    )
+                )
+                for y in intervening_years
+            )
+            has_sidecar_isa = any(
+                getattr(sim.dataset[y], "_inherited_isa", None) is not None
+                for y in sidecar_years
+            )
+            if has_intervening_detail or has_intervening_isa_total or has_sidecar_isa:
                 p_df = year_data.person
                 if len(p_df) > 0:
                     import numpy as np
@@ -530,18 +576,8 @@ def create_datasets(
                             if sim_p_ids is not None and len(sim_p_ids) == len(
                                 eff_vals
                             ):
-                                src_p = [
-                                    v.decode("utf-8")
-                                    if isinstance(v, (bytes, np.bytes_))
-                                    else v
-                                    for v in sim_p_ids.tolist()
-                                ]
-                                tgt_p = [
-                                    v.decode("utf-8")
-                                    if isinstance(v, (bytes, np.bytes_))
-                                    else v
-                                    for v in p_df["person_id"].to_numpy().tolist()
-                                ]
+                                src_p = sim_p_ids.tolist()
+                                tgt_p = p_df["person_id"].to_numpy().tolist()
                                 src_idx_p = pd.Index(src_p)
                                 pos_p = (
                                     src_idx_p.get_indexer(tgt_p).copy()
@@ -560,14 +596,16 @@ def create_datasets(
                                     ]
                                     sp_str: dict[str, list[int]] = {}
                                     for i in rem_sp:
-                                        sp_str.setdefault(str(src_p[i]), []).append(i)
+                                        sp_str.setdefault(
+                                            _str_id_key(src_p[i]), []
+                                        ).append(i)
                                     tp_raw_str: dict[str, set] = {}
                                     for j in rem_tp:
-                                        tp_raw_str.setdefault(str(tgt_p[j]), set()).add(
-                                            tgt_p[j]
-                                        )
+                                        tp_raw_str.setdefault(
+                                            _str_id_key(tgt_p[j]), set()
+                                        ).add(tgt_p[j])
                                     for j in rem_tp:
-                                        sv = str(tgt_p[j])
+                                        sv = _str_id_key(tgt_p[j])
                                         cands = sp_str.get(sv)
                                         if (
                                             cands
@@ -611,15 +649,6 @@ def create_datasets(
                                     return
                         p_df[col_name] = eff_vals
 
-                    intervening_years = [
-                        int(y)
-                        for y in sim.dataset.years
-                        if data_year < int(y) < int(year)
-                    ]
-                    has_intervening_detail = any(
-                        "non_cash_isa_cash_interest" in sim.dataset[y].person.columns
-                        for y in intervening_years
-                    )
                     if (
                         "non_cash_isa_cash_interest" not in p_df.columns
                         and has_intervening_detail
@@ -635,17 +664,10 @@ def create_datasets(
                             "tax_free_savings_income",
                         )
                     )
-                    has_intervening_isa_total = any(
-                        any(
-                            col in sim.dataset[y].person.columns
-                            for col in (
-                                "individual_savings_account_interest_income",
-                                "tax_free_savings_income",
-                            )
-                        )
-                        for y in intervening_years
-                    )
-                    if (not has_cur_isa and has_intervening_isa_total) or (
+                    if (
+                        not has_cur_isa
+                        and (has_intervening_isa_total or has_sidecar_isa)
+                    ) or (
                         "individual_savings_account_interest_income" not in p_df.columns
                         and "tax_free_savings_income" not in p_df.columns
                         and has_intervening_isa_total

@@ -535,7 +535,10 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    from policyengine.tax_benefit_models.uk.datasets import _normalize_id_key
+    from policyengine.tax_benefit_models.uk.datasets import (
+        _normalize_id_key,
+        _str_id_key,
+    )
 
     def _match_id_positions(source_vals: list, target_vals: list) -> np.ndarray:
         src_idx = pd.Index(source_vals)
@@ -552,13 +555,13 @@ def _match_records(
         if rem_src and rem_tgt:
             src_str_by_key: dict[str, list[int]] = {}
             for i in rem_src:
-                src_str_by_key.setdefault(str(source_vals[i]), []).append(i)
+                src_str_by_key.setdefault(_str_id_key(source_vals[i]), []).append(i)
             tgt_raw_by_str: dict[str, set] = {}
             for j in rem_tgt:
                 v = target_vals[j]
-                tgt_raw_by_str.setdefault(str(v), set()).add(v)
+                tgt_raw_by_str.setdefault(_str_id_key(v), set()).add(v)
             for j in rem_tgt:
-                s_val = str(target_vals[j])
+                s_val = _str_id_key(target_vals[j])
                 cands = src_str_by_key.get(s_val)
                 if (
                     cands
