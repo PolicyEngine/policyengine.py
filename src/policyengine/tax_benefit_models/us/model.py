@@ -883,11 +883,15 @@ def _annual_data_dir(filepath, manifest, dataset_name: str) -> Path:
     recorded pins leave out (repository type, metadata digest), so any cache
     key is accepted; the release path must match. Earlier years are fetched
     into, and reused from, that folder. A file found elsewhere fetches them
-    into the default data folder. So does the entry spelled another way (in
-    another letter case on a case-insensitive volume, say), which only an
-    edited description gives: the loaders record the entry's own spelling.
-    That costs a fetch, never other bytes, since each fetched year is
-    checked against its pins.
+    into the default data folder instead, and so does the entry spelled
+    another way (in another letter case on a case-insensitive volume, say).
+    A respelled entry arises only from a file path the caller supplies, such
+    as an edited description, a ``load_long_term_datasets`` folder or
+    template, or a file path set by hand: the certified annual loaders record
+    the entry's own spelling. Falling back costs at most a fetch, never other
+    bytes, since each fetched year is checked against its pins. Either way,
+    offline, the run fails unless the default folder already holds those
+    years at their current cache entries.
     """
     if not filepath or dataset_name not in manifest.datasets:
         return DEFAULT_DATA_DIR

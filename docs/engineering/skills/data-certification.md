@@ -747,9 +747,12 @@ check misses costs a fetch, never other bytes, since a cached file is used only
 while its SHA-256 matches. `Simulation.run()` finds the data folder from the
 selected year's cache entry, the part of its path before
 `.annual-sources/<key>/<release path>`, with the release path matched exactly
-and any cache key accepted, and fetches earlier years there; a file found
-anywhere else, or the entry spelled another way in an edited description,
-fetches them into `./data`. A cached file is reused
+and any cache key accepted, and fetches earlier years there. A file found
+anywhere else fetches them into `./data` instead, and so does the entry spelled
+another way, which arises only from a file path the caller supplies, such as an
+edited description, a `load_long_term_datasets` folder or template, or a file
+path set by hand. Either way, offline, the run fails unless `./data` already
+holds those years at their current cache entries. A cached file is reused
 only while its SHA-256, and
 its metadata sidecar's SHA-256 when the manifest records one, match the
 manifest. Loading never rewrites annual native files, and annual families write
