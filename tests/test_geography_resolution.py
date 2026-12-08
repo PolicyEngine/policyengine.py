@@ -2099,3 +2099,40 @@ def test_us_round63_enum_scoping_regressions(monkeypatch):
 
             managed_ds, _ = scope_native_history(native_ds, strat)
             assert managed_ds.datasets[2026].household["household_id"].tolist() == [1]
+
+
+def test_us_round65_coarse_county_calculate_household():
+    """Round 65 P0 #8: pe.us.calculate_household keeps county-only CT 09001 coarse ($23,844 vs $27,132 explicit block)."""
+    pytest.importorskip("policyengine_us")
+    import policyengine_us
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from policyengine.tax_benefit_models.us.household import calculate_household
+
+    res_coarse = calculate_household(
+        year=2026,
+        people=[
+            {"age": 35, "employment_income": 10_000, "pre_subsidy_rent": 40_000},
+        ],
+        household={"county_fips": "09001", "bedrooms": 2},
+        spm_unit={"spm_unit_tenure_type": "RENTER"},
+        extra_variables=["housing_assistance"],
+    )
+    assert res_coarse["spm_unit"]["housing_assistance"] == pytest.approx(
+        23_844.0, abs=1.0
+    )
+
+    res_fine = calculate_household(
+        year=2026,
+        people=[
+            {"age": 35, "employment_income": 10_000, "pre_subsidy_rent": 40_000},
+        ],
+        household={"block_geoid": "090010101011000", "bedrooms": 2},
+        spm_unit={"spm_unit_tenure_type": "RENTER"},
+        extra_variables=["housing_assistance"],
+    )
+    assert res_fine["spm_unit"]["housing_assistance"] == pytest.approx(
+        27_132.0, abs=1.0
+    )

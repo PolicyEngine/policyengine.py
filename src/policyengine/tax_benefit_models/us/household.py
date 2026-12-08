@@ -438,12 +438,52 @@ def calculate_household(
     )
 
     us_supports_anchor = bool(getattr(us_system, "_us_geography_spine", False))
+    _coarse_us_geo_keys = frozenset(
+        {
+            "state_fips",
+            "state_code",
+            "state_name",
+            "state_code_str",
+            "county_fips",
+            "county",
+            "county_str",
+        }
+    )
+    us_geo_vars = (
+        frozenset(
+            getattr(
+                __import__(
+                    "policyengine_us.tools.geography.block_resolver",
+                    fromlist=["GEOGRAPHY_CONSTRAINT_VARIABLES"],
+                ),
+                "GEOGRAPHY_CONSTRAINT_VARIABLES",
+                (),
+            )
+        )
+        if us_supports_anchor
+        else frozenset()
+    )
+    has_non_coarse_geo_axis = any(
+        v in us_geo_vars and v not in _coarse_us_geo_keys for v in axis_vars
+    )
+    coarse_proto_indices: set[int] = set()
     resolved_geographies: list[dict[str, Any] | None] = []
-    for hh_group in groups["household"]:
+    for hh_idx, hh_group in enumerate(groups["household"]):
         members = hh_group["members"]
+        raw_hh_inputs = _group_inputs(hh_group)
+        if us_supports_anchor and not has_non_coarse_geo_axis:
+            supplied_geo_keys = {
+                k
+                for k, v in raw_hh_inputs.items()
+                if k in us_geo_vars
+                and v is not None
+                and not (isinstance(v, str) and v.strip().upper() in ("", "UNKNOWN"))
+            }
+            if not supplied_geo_keys or supplied_geo_keys <= _coarse_us_geo_keys:
+                coarse_proto_indices.add(hh_idx)
         normalized_hh, resolved_geo = resolve_household_geography(
             "us",
-            _group_inputs(hh_group),
+            raw_hh_inputs,
             axis_variables=axis_vars,
             model_supports_anchor=us_supports_anchor,
         )
@@ -484,6 +524,22 @@ def calculate_household(
         reform=reform_dict,
         spm=spm_config,
     )
+    if coarse_proto_indices and us_supports_anchor:
+        n_proto = len(groups["household"])
+        n_sim_hh = simulation.household.count
+        copies = max(1, n_sim_hh // n_proto) if n_proto else 1
+        coarse_sim_indices = {
+            c * n_proto + idx
+            for c in range(copies)
+            for idx in coarse_proto_indices
+            if c * n_proto + idx < n_sim_hh
+        }
+        existing_coarse = {
+            k: set(v)
+            for k, v in (getattr(simulation, "_coarse_geo_slots", None) or {}).items()
+        }
+        existing_coarse.setdefault(str(year), set()).update(coarse_sim_indices)
+        simulation._coarse_geo_slots = existing_coarse
 
     result = HouseholdResult()
     for entity, columns in output_columns.items():
