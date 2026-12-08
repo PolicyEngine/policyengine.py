@@ -997,3 +997,68 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
     ) == pytest.approx(
         float(direct_scot_pad.calculate("income_tax", 2026).iloc[0]), abs=1e-2
     )
+
+    # Round 81 P1 #4 & #5: Wrapper Simulation.run() handles both int->str ("1") Scotland
+    # scoping and int->zero-padded ("001") household_id/person_id transitions cleanly.
+    from policyengine.core import Simulation as WrapperSimulation
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+    from policyengine.tax_benefit_models.uk.model import PolicyEngineUKLatest
+
+    # P1 #4: int 1 (2024 Scottish OA) -> str "1" (2026 blank OA) scoped to SCOTLAND.
+    src_scope_r81 = tmp_path / "scot_scope_mixed.h5"
+    UKMultiYearDataset(
+        datasets=[
+            _yr_scot(2024, 1, "S00135307"),
+            _yr_scot(2026, "1", ""),
+        ]
+    ).save(str(src_scope_r81))
+    out_scope_r81 = tmp_path / "out_scope_r81"
+    create_datasets(
+        datasets=[str(src_scope_r81)],
+        years=[2026],
+        data_folder=str(out_scope_r81),
+        allow_unmanaged=True,
+    )
+    ds_scope_r81 = load_datasets(
+        datasets=[str(src_scope_r81)], years=[2026], data_folder=str(out_scope_r81)
+    )["scot_scope_mixed_2026"]
+    wrapper_sim_scope = WrapperSimulation(
+        dataset=ds_scope_r81,
+        tax_benefit_model_version=PolicyEngineUKLatest(),
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    wrapper_sim_scope.run()
+    assert len(wrapper_sim_scope.output_dataset.data.household) == 1
+    assert float(
+        wrapper_sim_scope.output_dataset.data.person["income_tax"].iloc[0]
+    ) == pytest.approx(8_982.05, abs=1.0)
+
+    # P1 #5: int 1 (2024 London, 2025 Scotland) -> zero-padded "001" (2026 blank OA) runs cleanly.
+    src_pad_run = tmp_path / "scot_pad_run.h5"
+    UKMultiYearDataset(
+        datasets=[
+            _yr_scot(2024, 1, "E00000001"),
+            _yr_scot(2025, 1, "S00135307"),
+            _yr_scot(2026, "001", ""),
+        ]
+    ).save(str(src_pad_run))
+    out_pad_run = tmp_path / "out_pad_run"
+    create_datasets(
+        datasets=[str(src_pad_run)],
+        years=[2026],
+        data_folder=str(out_pad_run),
+        allow_unmanaged=True,
+    )
+    ds_pad_run = load_datasets(
+        datasets=[str(src_pad_run)], years=[2026], data_folder=str(out_pad_run)
+    )["scot_pad_run_2026"]
+    wrapper_sim_pad = WrapperSimulation(
+        dataset=ds_pad_run,
+        tax_benefit_model_version=PolicyEngineUKLatest(),
+    )
+    wrapper_sim_pad.run()
+    assert float(
+        wrapper_sim_pad.output_dataset.data.person["income_tax"].iloc[0]
+    ) == pytest.approx(8_982.05, abs=1.0)

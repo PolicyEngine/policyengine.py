@@ -549,6 +549,16 @@ def _match_records(
             str_ids = pd.Index(table[id_column].astype(str).to_numpy())
             if str_ids.is_unique:
                 positions = str_ids.get_indexer(sim_ids.astype(str))
+        if (positions < 0).any():
+            from policyengine.tax_benefit_models.uk.datasets import _normalize_id_key
+
+            norm_ids = pd.Index(
+                [_normalize_id_key(v) for v in table[id_column].to_numpy().tolist()]
+            )
+            if norm_ids.is_unique:
+                positions = norm_ids.get_indexer(
+                    [_normalize_id_key(v) for v in sim_ids.to_numpy().tolist()]
+                )
         missing = int((positions < 0).sum())
         if missing:
             raise ValueError(
@@ -560,12 +570,19 @@ def _match_records(
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
     simulated_person = pd.DataFrame(simulated["person"])
+    from policyengine.tax_benefit_models.uk.datasets import _normalize_id_key
+
     for link in ("person_benunit_id", "person_household_id"):
-        if not np.array_equal(
-            matched["person"][link].to_numpy(), simulated_person[link].to_numpy()
-        ) and not np.array_equal(
-            matched["person"][link].astype(str).to_numpy(),
-            simulated_person[link].astype(str).to_numpy(),
+        obs_link = matched["person"][link]
+        sim_link = simulated_person[link]
+        if (
+            not np.array_equal(obs_link.to_numpy(), sim_link.to_numpy())
+            and not np.array_equal(
+                obs_link.astype(str).to_numpy(),
+                sim_link.astype(str).to_numpy(),
+            )
+            and [_normalize_id_key(v) for v in obs_link.to_numpy().tolist()]
+            != [_normalize_id_key(v) for v in sim_link.to_numpy().tolist()]
         ):
             raise ValueError(
                 f"People belong to different units ({link}) in the {data_year} "
