@@ -747,3 +747,162 @@ def test_uk_model_passthrough_uses_reconciled_oa_geography(monkeypatch):
     assert str(out_hh["oa_code"].iloc[0]) == "S00135307"
     assert str(out_hh["region"].iloc[0]) == "SCOTLAND"
     assert float(scoped_sim.output_dataset.data.person["income_tax"].iloc[0]) > 8_500.0
+
+    # Round 56 #2: UK regional scoping carries observed-year OAs when target-year oa_code is blank.
+    obs_hh = MicroDataFrame(
+        {
+            "household_id": [1, 2],
+            "household_weight": [1.0, 1.0],
+            "council_tax": [2_000.0, 2_000.0],
+            "rent": [0.0, 0.0],
+            "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+            "oa_code": ["S00135307", "E00000001"],
+            "region": ["LONDON", "SCOTLAND"],
+        }
+    )
+    tgt_hh = MicroDataFrame(
+        {
+            "household_id": [1, 2],
+            "household_weight": [1.0, 1.0],
+            "council_tax": [2_000.0, 2_000.0],
+            "rent": [0.0, 0.0],
+            "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+            "oa_code": ["", ""],
+            "region": ["LONDON", "SCOTLAND"],
+        }
+    )
+    ds_carried = PolicyEngineUKDataset(
+        name="r56_uk_carried_oa",
+        description="Round 56 carried OA scoping test",
+        year=2026,
+        data_year=2025,
+        data=UKYearData(person=person2, benunit=benunit2, household=tgt_hh),
+        data_year_data=UKYearData(person=person2, benunit=benunit2, household=obs_hh),
+    )
+    scoped_carried = Simulation(
+        dataset=ds_carried,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    scoped_carried.ensure()
+    assert len(scoped_carried.output_dataset.data.household) == 1
+    assert (
+        str(scoped_carried.output_dataset.data.household["oa_code"].iloc[0])
+        == "S00135307"
+    )
+    assert (
+        float(scoped_carried.output_dataset.data.person["income_tax"].iloc[0]) > 8_500.0
+    )
+
+    # Round 56 #3: Historical 2022 UK scope uses legacy Carlisle code E07000028 (abolished 2023),
+    # not successor Cumberland E06000063.
+    hh_2022 = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": ["E00096975"],
+            "local_authority_code": ["E07000028"],
+        }
+    )
+    ds_2022 = PolicyEngineUKDataset(
+        name="r56_uk_2022_carlisle",
+        description="Round 56 historical UK authority scoping test",
+        year=2022,
+        data=UKYearData(person=person, benunit=benunit, household=hh_2022),
+    )
+    scoped_2022 = Simulation(
+        dataset=ds_2022,
+        tax_benefit_model_version=uk_latest,
+        extra_variables={"household": ["local_authority_code"]},
+        scoping_strategy=RowFilterStrategy(
+            variable_name="local_authority_code", variable_value="E07000028"
+        ),
+    )
+    scoped_2022.ensure()
+    assert (
+        str(scoped_2022.output_dataset.data.household["local_authority_code"].iloc[0])
+        == "E07000028"
+    )
+
+
+def test_us_scoping_reconciles_block_geoid_before_row_filter(monkeypatch):
+    """Round 56 #1: US state scoping reconciles block_geoid before filtering on state_fips."""
+    pytest.importorskip("policyengine_us")
+    import policyengine_us
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from microdf import MicroDataFrame
+
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+    from policyengine.tax_benefit_models.us import PolicyEngineUSDataset, USYearData
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    monkeypatch.setattr(
+        type(us_latest), "require_data_certification", lambda self, *a, **kw: None
+    )
+
+    ids = [1, 2]
+    weights = [1.0, 1.0]
+    person = MicroDataFrame(
+        {
+            "person_id": ids,
+            "person_weight": weights,
+            "age": [35.0, 35.0],
+            "employment_income": [60_000.0, 60_000.0],
+            "person_household_id": ids,
+            "person_spm_unit_id": ids,
+            "person_family_id": ids,
+            "person_tax_unit_id": ids,
+            "person_marital_unit_id": ids,
+        }
+    )
+    household = MicroDataFrame(
+        {
+            "household_id": ids,
+            "household_weight": weights,
+            "block_geoid": ["481130005021008", "360610001001001"],
+            "state_fips": [36, 48],
+        }
+    )
+    ds = PolicyEngineUSDataset(
+        name="r56_us_scoping_test",
+        description="Round 56 US block scoping test",
+        year=2026,
+        data=USYearData(
+            person=person,
+            household=household,
+            spm_unit=MicroDataFrame({"spm_unit_id": ids, "spm_unit_weight": weights}),
+            family=MicroDataFrame({"family_id": ids, "family_weight": weights}),
+            tax_unit=MicroDataFrame({"tax_unit_id": ids, "tax_unit_weight": weights}),
+            marital_unit=MicroDataFrame(
+                {"marital_unit_id": ids, "marital_unit_weight": weights}
+            ),
+        ),
+    )
+    sim_ny = Simulation(
+        dataset=ds,
+        tax_benefit_model_version=us_latest,
+        extra_variables={"household": ["state_fips", "state_code", "block_geoid"]},
+        scoping_strategy=RowFilterStrategy(
+            variable_name="state_fips", variable_value=36
+        ),
+    )
+    sim_ny.ensure()
+    assert len(sim_ny.output_dataset.data.household) == 1
+    assert int(sim_ny.output_dataset.data.household["household_id"].iloc[0]) == 2
+    assert (
+        str(sim_ny.output_dataset.data.household["block_geoid"].iloc[0])
+        == "360610001001001"
+    )
+    assert int(sim_ny.output_dataset.data.household["state_fips"].iloc[0]) == 36
+    assert (
+        float(sim_ny.output_dataset.data.tax_unit["state_income_tax"].iloc[0]) > 2_000.0
+    )

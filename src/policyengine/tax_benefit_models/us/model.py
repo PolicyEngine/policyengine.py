@@ -226,8 +226,105 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         validate_policyengine_inputs(tables)
         if simulation.scoping_strategy is None:
             return tables
+        tables_for_scoping = tables
+        hh_for_scoping = tables.get("household")
+        if (
+            hh_for_scoping is not None
+            and "block_geoid" in hh_for_scoping.columns
+            and len(hh_for_scoping) > 0
+        ):
+            import numpy as np
+            from microcosm.geo.countries.us import STATE_FIPS_TO_CODE
+
+            from policyengine.geography import _get_country_resolver
+
+            bg_vals = np.array(
+                [
+                    ""
+                    if pd.isna(v)
+                    else (v.decode("utf-8") if isinstance(v, bytes) else str(v)).strip()
+                    for v in hh_for_scoping["block_geoid"].to_numpy().tolist()
+                ],
+                dtype=str,
+            )
+            if (bg_vals != "").any():
+                us_resolver = _get_country_resolver("us")
+                bg_attrs = us_resolver.lookup(bg_vals)
+                if bg_attrs.matched.any():
+                    hh_reconciled = hh_for_scoping.copy()
+                    matched_mask = bg_attrs.matched
+                    sf_derived = np.array(
+                        [
+                            int(b[:2]) if m and len(b) >= 2 and b[:2].isdigit() else 0
+                            for m, b in zip(matched_mask.tolist(), bg_vals.tolist())
+                        ],
+                        dtype=np.int64,
+                    )
+                    st_code_derived = np.array(
+                        [
+                            STATE_FIPS_TO_CODE.get(int(s), "") if m else ""
+                            for m, s in zip(matched_mask.tolist(), sf_derived.tolist())
+                        ],
+                        dtype=object,
+                    )
+                    cf_derived = np.array(
+                        [
+                            b[:5] if m and len(b) >= 5 else ""
+                            for m, b in zip(matched_mask.tolist(), bg_vals.tolist())
+                        ],
+                        dtype=object,
+                    )
+                    tract_derived = np.array(
+                        [
+                            b[:11] if m and len(b) >= 11 else ""
+                            for m, b in zip(matched_mask.tolist(), bg_vals.tolist())
+                        ],
+                        dtype=object,
+                    )
+                    us_col_map: dict[str, np.ndarray] = {
+                        "state_fips": sf_derived,
+                        "state_code": st_code_derived,
+                        "state_name": st_code_derived,
+                        "state_code_str": st_code_derived,
+                        "county_fips": cf_derived,
+                        "tract_geoid": tract_derived,
+                        "place_fips": bg_attrs.place_fips.astype(object),
+                        "cbsa_code": bg_attrs.cbsa_code.astype(object),
+                        "zcta": bg_attrs.zcta.astype(object),
+                        "congressional_district_geoid": bg_attrs.congressional_district_geoid,
+                        "sldu": bg_attrs.sldu.astype(object),
+                        "sldl": bg_attrs.sldl.astype(object),
+                        "puma": bg_attrs.puma.astype(object),
+                        "school_district": bg_attrs.school_district.astype(object),
+                    }
+                    scope_var = getattr(
+                        simulation.scoping_strategy, "variable_name", None
+                    )
+                    for col_k, derived_arr in us_col_map.items():
+                        if col_k in hh_reconciled.columns:
+                            existing_vals = hh_reconciled[col_k].to_numpy()
+                            if np.issubdtype(derived_arr.dtype, np.integer):
+                                hh_reconciled[col_k] = np.where(
+                                    matched_mask,
+                                    derived_arr,
+                                    existing_vals,
+                                )
+                            else:
+                                hh_reconciled[col_k] = np.where(
+                                    matched_mask,
+                                    derived_arr,
+                                    existing_vals.astype(object),
+                                )
+                        elif col_k == scope_var and matched_mask.all():
+                            hh_reconciled[col_k] = derived_arr
+                    tables_for_scoping = {
+                        **tables,
+                        "household": hh_reconciled,
+                    }
         return simulation.scoping_strategy.apply(
-            entity_data=tables, group_entities=US_GROUP_ENTITIES, year=dataset.year
+            entity_data=tables_for_scoping,
+            group_entities=US_GROUP_ENTITIES,
+            year=dataset.year,
         )
 
     def _output_cache_identity(

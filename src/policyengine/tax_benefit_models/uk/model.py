@@ -193,46 +193,187 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
         if simulation.scoping_strategy:
             entity_data_for_scoping = dataset.data.entity_data
             hh_for_scoping = entity_data_for_scoping.get("household")
-            if (
-                hh_for_scoping is not None
-                and "oa_code" in hh_for_scoping.columns
-                and len(hh_for_scoping) > 0
-            ):
+            if hh_for_scoping is not None and len(hh_for_scoping) > 0:
+                from microcosm.geo import GeographyConflictError
+                from microcosm.geo.countries.uk import (
+                    UK_LEGACY_LOCAL_AUTHORITY_ABOLITION_YEAR,
+                )
+
                 from policyengine.geography import _get_country_resolver
 
-                oa_vals = np.array(
-                    [
-                        ""
-                        if pd.isna(v)
-                        else (
-                            v.decode("utf-8") if isinstance(v, bytes) else str(v)
-                        ).strip()
-                        for v in hh_for_scoping["oa_code"].to_numpy().tolist()
-                    ],
-                    dtype=str,
-                )
+                def _clean_oa_col(df_hh: pd.DataFrame) -> list[str]:
+                    if "oa_code" not in df_hh.columns:
+                        return [""] * len(df_hh)
+                    out_oas: list[str] = []
+                    for v in df_hh["oa_code"].to_numpy().tolist():
+                        if pd.isna(v):
+                            out_oas.append("")
+                        else:
+                            s = (
+                                v.decode("utf-8") if isinstance(v, bytes) else str(v)
+                            ).strip()
+                            out_oas.append("" if s.upper() == "UNKNOWN" else s)
+                    return out_oas
+
+                oa_list = _clean_oa_col(hh_for_scoping)
+                # Carry observed-year OAs into target-year rows whose oa_code is blank,
+                # matching policyengine-uk's multi-year dataset carry semantics.
+                if (
+                    any(o == "" for o in oa_list)
+                    and dataset.data_year is not None
+                    and int(dataset.data_year) != int(dataset.year)
+                    and dataset.data_year_data is not None
+                ):
+                    obs_hh = pd.DataFrame(dataset.data_year_data.household)
+                    if (
+                        "oa_code" in obs_hh.columns
+                        and "household_id" in obs_hh.columns
+                        and "household_id" in hh_for_scoping.columns
+                    ):
+                        obs_by_id = obs_hh.set_index("household_id", drop=False)
+                        sim_ids = hh_for_scoping["household_id"].to_numpy().tolist()
+                        obs_oas = _clean_oa_col(obs_hh)
+                        obs_oa_map = dict(
+                            zip(obs_hh["household_id"].to_numpy().tolist(), obs_oas)
+                        )
+                        uk_resolver_carry = _get_country_resolver("uk")
+                        legacy_cols_check = [
+                            c
+                            for c in (
+                                "region",
+                                "country",
+                                "local_authority",
+                                "local_authority_code",
+                                "la_code_oa",
+                                "constituency_code",
+                                "constituency_code_oa",
+                                "region_code",
+                                "region_code_oa",
+                                "brma",
+                                "itl1_code",
+                                "itl2_code",
+                                "itl3_code",
+                            )
+                            if c in hh_for_scoping.columns
+                        ]
+                        for row_idx, hh_id in enumerate(sim_ids):
+                            if oa_list[row_idx]:
+                                continue
+                            obs_oa = obs_oa_map.get(hh_id, "")
+                            if not obs_oa:
+                                continue
+                            # Check whether target-year legacy columns moved away
+                            # from obs_oa (excluding values repeated unchanged from
+                            # the observed year, which are stale mirrored metadata).
+                            moved = False
+                            obs_row = (
+                                obs_by_id.loc[hh_id]
+                                if hh_id in obs_by_id.index
+                                else None
+                            )
+                            for c in legacy_cols_check:
+                                cur_v = hh_for_scoping[c].iloc[row_idx]
+                                if pd.isna(cur_v):
+                                    continue
+                                cur_s = (
+                                    cur_v.decode("utf-8")
+                                    if isinstance(cur_v, bytes)
+                                    else str(cur_v)
+                                ).strip()
+                                if not cur_s or cur_s.upper() == "UNKNOWN":
+                                    continue
+                                if obs_row is not None and c in obs_hh.columns:
+                                    obs_v = obs_row[c]
+                                    if not pd.isna(obs_v):
+                                        obs_s = (
+                                            obs_v.decode("utf-8")
+                                            if isinstance(obs_v, bytes)
+                                            else str(obs_v)
+                                        ).strip()
+                                        if cur_s.upper() == obs_s.upper():
+                                            continue
+                                try:
+                                    uk_resolver_carry.resolve(
+                                        {"oa_code": obs_oa, c: cur_s}
+                                    )
+                                except GeographyConflictError:
+                                    moved = True
+                                    break
+                            if not moved:
+                                oa_list[row_idx] = obs_oa
+
+                oa_vals = np.array(oa_list, dtype=str)
                 if (oa_vals != "").any():
                     uk_resolver = _get_country_resolver("uk")
                     oa_attrs = uk_resolver.lookup(oa_vals)
                     if oa_attrs.matched.any():
                         hh_reconciled = hh_for_scoping.copy()
+                        sim_year = int(dataset.year)
+                        if (
+                            oa_attrs.legacy_local_authority_code is not None
+                            and oa_attrs.legacy_local_authority is not None
+                        ):
+                            la_code_yr = np.array(
+                                [
+                                    leg_cd
+                                    if (
+                                        leg_cd
+                                        and sim_year
+                                        < UK_LEGACY_LOCAL_AUTHORITY_ABOLITION_YEAR.get(
+                                            leg_nm, 2023
+                                        )
+                                    )
+                                    else cur_cd
+                                    for cur_cd, leg_cd, leg_nm in zip(
+                                        oa_attrs.local_authority_code.tolist(),
+                                        oa_attrs.legacy_local_authority_code.tolist(),
+                                        oa_attrs.legacy_local_authority.tolist(),
+                                    )
+                                ],
+                                dtype=object,
+                            )
+                            la_name_yr = np.array(
+                                [
+                                    leg_nm
+                                    if (
+                                        leg_nm
+                                        and sim_year
+                                        < UK_LEGACY_LOCAL_AUTHORITY_ABOLITION_YEAR.get(
+                                            leg_nm, 2023
+                                        )
+                                    )
+                                    else cur_nm
+                                    for cur_nm, leg_nm in zip(
+                                        oa_attrs.local_authority.tolist(),
+                                        oa_attrs.legacy_local_authority.tolist(),
+                                    )
+                                ],
+                                dtype=object,
+                            )
+                        else:
+                            la_code_yr = oa_attrs.local_authority_code.astype(object)
+                            la_name_yr = oa_attrs.local_authority.astype(object)
                         oa_col_map = {
-                            "region": oa_attrs.region,
-                            "country": oa_attrs.country,
-                            "local_authority": oa_attrs.local_authority,
-                            "local_authority_code": oa_attrs.local_authority_code,
-                            "la_code_oa": oa_attrs.local_authority_code,
-                            "constituency_code": oa_attrs.constituency_code,
-                            "constituency_code_oa": oa_attrs.constituency_code,
-                            "region_code": oa_attrs.region_code,
-                            "region_code_oa": oa_attrs.region_code,
-                            "lsoa_code": oa_attrs.lsoa_code,
-                            "msoa_code": oa_attrs.msoa_code,
-                            "ward_code": oa_attrs.ward_code,
-                            "itl1_code": oa_attrs.itl1_code,
-                            "itl2_code": oa_attrs.itl2_code,
-                            "itl3_code": oa_attrs.itl3_code,
-                            "brma": oa_attrs.brma,
+                            "region": oa_attrs.region.astype(object),
+                            "country": oa_attrs.country.astype(object),
+                            "local_authority": la_name_yr,
+                            "local_authority_code": la_code_yr,
+                            "la_code_oa": la_code_yr,
+                            "constituency_code": oa_attrs.constituency_code.astype(
+                                object
+                            ),
+                            "constituency_code_oa": oa_attrs.constituency_code.astype(
+                                object
+                            ),
+                            "region_code": oa_attrs.region_code.astype(object),
+                            "region_code_oa": oa_attrs.region_code.astype(object),
+                            "lsoa_code": oa_attrs.lsoa_code.astype(object),
+                            "msoa_code": oa_attrs.msoa_code.astype(object),
+                            "ward_code": oa_attrs.ward_code.astype(object),
+                            "itl1_code": oa_attrs.itl1_code.astype(object),
+                            "itl2_code": oa_attrs.itl2_code.astype(object),
+                            "itl3_code": oa_attrs.itl3_code.astype(object),
+                            "brma": oa_attrs.brma.astype(object),
                         }
                         matched_mask = oa_attrs.matched
                         scope_var = getattr(
@@ -245,11 +386,11 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                                 )
                                 hh_reconciled[col_k] = np.where(
                                     matched_mask,
-                                    derived_arr.astype(object),
+                                    derived_arr,
                                     existing_vals,
                                 )
                             elif col_k == scope_var and matched_mask.all():
-                                hh_reconciled[col_k] = derived_arr.astype(object)
+                                hh_reconciled[col_k] = derived_arr
                         entity_data_for_scoping = {
                             **entity_data_for_scoping,
                             "household": hh_reconciled,
