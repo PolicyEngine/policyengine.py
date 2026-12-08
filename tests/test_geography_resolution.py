@@ -1535,8 +1535,18 @@ def test_us_round58_wrapper_and_managed_scoping_regressions(monkeypatch):
 
 def test_round59_us_and_uk_scoping_regressions(monkeypatch):
     """Round 59 P0 #3/#4 and P1 #1/#2 wrapper scoping regression tests."""
+    import importlib.metadata
+
     pytest.importorskip("policyengine_us")
     pytest.importorskip("policyengine_uk")
+    orig_version = importlib.metadata.version
+
+    def _patched_version(pkg: str) -> str:
+        if pkg == "policyengine-uk":
+            return "2.179.2"
+        return orig_version(pkg)
+
+    monkeypatch.setattr(importlib.metadata, "version", _patched_version)
     import pandas as pd
     from microdf import MicroDataFrame
     from policyengine_us.data.dataset_schema import (
@@ -1743,3 +1753,105 @@ def test_round59_us_and_uk_scoping_regressions(monkeypatch):
     )
     sim_uk_partial.ensure()
     assert sim_uk_partial.output_dataset.data.household["household_id"].tolist() == [1]
+
+    # Round 60 P1 #3: Column order [household_id, state_name=7, state_code_str=""] keeps DC (FIPS 11).
+    hist_dc = USMultiYearDataset(
+        datasets=[
+            USSingleYearDataset(
+                time_period=2025,
+                person=pd.DataFrame(
+                    {
+                        "person_id": [1],
+                        "person_household_id": [1],
+                        "person_tax_unit_id": [1],
+                        "person_family_id": [1],
+                        "person_spm_unit_id": [1],
+                        "person_marital_unit_id": [1],
+                        "age": [35],
+                    }
+                ),
+                household=pd.DataFrame(
+                    {
+                        "household_id": [1],
+                        "household_weight": [1.0],
+                        "state_name": [7],
+                        "state_code_str": [""],
+                    }
+                ),
+                spm_unit=pd.DataFrame({"spm_unit_id": [1]}),
+                family=pd.DataFrame({"family_id": [1]}),
+                tax_unit=pd.DataFrame({"tax_unit_id": [1]}),
+                marital_unit=pd.DataFrame({"marital_unit_id": [1]}),
+            ),
+            _native_yr(2026, [1, 2], [0, 6]),
+        ]
+    )
+    scoped_dc, _ = scope_native_history(
+        hist_dc, RowFilterStrategy(variable_name="state_fips", variable_value=11)
+    )
+    assert scoped_dc[2025].household["household_id"].tolist() == [1]
+    assert scoped_dc[2026].household["household_id"].tolist() == [1]
+
+    # Round 60 P1 #4: Integral float county_fips=[18097.0, 18089.0] matches county_fips="18097".
+    hist_float_cf = USMultiYearDataset(
+        datasets=[
+            USSingleYearDataset(
+                time_period=2026,
+                person=pd.DataFrame(
+                    {
+                        "person_id": [1, 2],
+                        "person_household_id": [1, 2],
+                        "person_tax_unit_id": [1, 2],
+                        "person_family_id": [1, 2],
+                        "person_spm_unit_id": [1, 2],
+                        "person_marital_unit_id": [1, 2],
+                        "age": [35, 35],
+                    }
+                ),
+                household=pd.DataFrame(
+                    {
+                        "household_id": [1, 2],
+                        "household_weight": [1.0, 1.0],
+                        "state_fips": [18, 18],
+                        "county_fips": [18097.0, 18089.0],
+                    }
+                ),
+                spm_unit=pd.DataFrame({"spm_unit_id": [1, 2]}),
+                family=pd.DataFrame({"family_id": [1, 2]}),
+                tax_unit=pd.DataFrame({"tax_unit_id": [1, 2]}),
+                marital_unit=pd.DataFrame({"marital_unit_id": [1, 2]}),
+            )
+        ]
+    )
+    scoped_cf, _ = scope_native_history(
+        hist_float_cf,
+        RowFilterStrategy(variable_name="county_fips", variable_value="18097"),
+    )
+    assert scoped_cf[2026].household["household_id"].tolist() == [1]
+
+    # Round 60 P1 #5: Legacy UK aliases la_code and region_name scope to SCOTLAND (not LONDON).
+    hh_legacy_la = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "la_code": ["S12000036"],
+        }
+    )
+    ds_legacy_la = PolicyEngineUKDataset(
+        name="r60_uk_legacy_la_code",
+        description="Round 60 UK legacy la_code scoping",
+        year=2026,
+        data=UKYearData(person=person1, benunit=benunit1, household=hh_legacy_la),
+    )
+    sim_legacy_la = Simulation(
+        dataset=ds_legacy_la,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    sim_legacy_la.ensure()
+    assert sim_legacy_la.output_dataset.data.household["household_id"].tolist() == [1]
