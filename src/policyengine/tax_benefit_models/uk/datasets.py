@@ -311,13 +311,59 @@ def create_datasets(
         data_year = int(min(sim.dataset.years))
         data_year_data = _year_data_with_weights(sim.dataset[data_year])
         for year in years:
+            year_data = _year_data_with_weights(sim.dataset[year])
+            if (
+                int(year) > data_year
+                and any(data_year < int(y) < int(year) for y in sim.dataset.years)
+                and "oa_code" in sim.tax_benefit_system.variables
+            ):
+                import numpy as np
+
+                eff_oa = np.asarray(sim.calculate("oa_code", int(year)), dtype=str)
+                hh_df = year_data.household
+                if len(eff_oa) == len(hh_df) and len(eff_oa) > 0:
+                    if (
+                        "household_id" in hh_df.columns
+                        and "household_id" in sim.tax_benefit_system.variables
+                    ):
+                        sim_hh_ids = np.asarray(
+                            sim.calculate("household_id", int(year))
+                        )
+                        if len(sim_hh_ids) == len(eff_oa) and len(
+                            set(sim_hh_ids.tolist())
+                        ) == len(sim_hh_ids):
+                            oa_by_id = dict(zip(sim_hh_ids.tolist(), eff_oa.tolist()))
+                            eff_oa_aligned = [
+                                oa_by_id.get(hid, "")
+                                for hid in hh_df["household_id"].to_numpy().tolist()
+                            ]
+                        else:
+                            eff_oa_aligned = eff_oa.tolist()
+                    else:
+                        eff_oa_aligned = eff_oa.tolist()
+                    if "oa_code" in hh_df.columns:
+                        existing_oas = [
+                            ""
+                            if pd.isna(v)
+                            else (
+                                v.decode("utf-8") if isinstance(v, bytes) else str(v)
+                            ).strip()
+                            for v in hh_df["oa_code"].to_numpy().tolist()
+                        ]
+                        merged_oas = [
+                            (cur.upper() if cur and cur.upper() != "UNKNOWN" else eff)
+                            for cur, eff in zip(existing_oas, eff_oa_aligned)
+                        ]
+                        hh_df["oa_code"] = np.array(merged_oas, dtype=object)
+                    else:
+                        hh_df["oa_code"] = np.array(eff_oa_aligned, dtype=object)
             uk_dataset = PolicyEngineUKDataset(
                 id=f"{dataset_stem}_year_{year}",
                 name=f"{dataset_stem}-year-{year}",
                 description=f"UK Dataset for year {year} based on {dataset_stem}",
                 filepath=f"{data_folder}/{dataset_stem}_year_{year}.h5",
                 year=int(year),
-                data=_year_data_with_weights(sim.dataset[year]),
+                data=year_data,
                 data_year=data_year,
                 data_year_data=data_year_data if int(year) > data_year else None,
             )

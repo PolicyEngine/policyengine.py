@@ -463,6 +463,18 @@ def calculate_household(
         if us_supports_anchor
         else frozenset()
     )
+    is_coarse_us_geo_fn = (
+        getattr(
+            __import__(
+                "policyengine_us.tools.geography.block_resolver",
+                fromlist=["is_coarse_us_geo_constraints"],
+            ),
+            "is_coarse_us_geo_constraints",
+            None,
+        )
+        if us_supports_anchor
+        else None
+    )
     has_non_coarse_geo_axis = any(
         v in us_geo_vars and v not in _coarse_us_geo_keys for v in axis_vars
     )
@@ -472,15 +484,21 @@ def calculate_household(
         members = hh_group["members"]
         raw_hh_inputs = _group_inputs(hh_group)
         if us_supports_anchor and not has_non_coarse_geo_axis:
-            supplied_geo_keys = {
-                k
-                for k, v in raw_hh_inputs.items()
-                if k in us_geo_vars
-                and v is not None
-                and not (isinstance(v, str) and v.strip().upper() in ("", "UNKNOWN"))
-            }
-            if not supplied_geo_keys or supplied_geo_keys <= _coarse_us_geo_keys:
-                coarse_proto_indices.add(hh_idx)
+            if is_coarse_us_geo_fn is not None:
+                if is_coarse_us_geo_fn(raw_hh_inputs):
+                    coarse_proto_indices.add(hh_idx)
+            else:
+                supplied_geo_keys = {
+                    k
+                    for k, v in raw_hh_inputs.items()
+                    if k in us_geo_vars
+                    and v is not None
+                    and not (
+                        isinstance(v, str) and v.strip().upper() in ("", "UNKNOWN")
+                    )
+                }
+                if not supplied_geo_keys or supplied_geo_keys <= _coarse_us_geo_keys:
+                    coarse_proto_indices.add(hh_idx)
         normalized_hh, resolved_geo = resolve_household_geography(
             "us",
             raw_hh_inputs,

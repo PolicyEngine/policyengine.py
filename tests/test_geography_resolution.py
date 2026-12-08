@@ -2136,3 +2136,141 @@ def test_us_round65_coarse_county_calculate_household():
     assert res_fine["spm_unit"]["housing_assistance"] == pytest.approx(
         27_132.0, abs=1.0
     )
+
+
+def test_round66_us_sentinel_precision_and_uk_intervening_move(monkeypatch, tmp_path):
+    """Round 66 P0 #4b (US sentinel precision) and P0 #8 (UK intervening-year move in create_datasets)."""
+    import pandas as pd
+
+    pytest.importorskip("policyengine_us")
+    import policyengine_us
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from policyengine.tax_benefit_models.us.household import calculate_household
+
+    # P0 #4b: Sentinel non-coarse keys (zip_code="UNKNOWN", cbsa_code="00000") keep CT county-only coarse ($23,844).
+    for extra in ({"zip_code": "UNKNOWN"}, {"cbsa_code": "00000"}):
+        res_sent = calculate_household(
+            year=2026,
+            people=[
+                {"age": 35, "employment_income": 10_000, "pre_subsidy_rent": 40_000},
+            ],
+            household={"county_fips": "09001", "bedrooms": 2, **extra},
+            spm_unit={"spm_unit_tenure_type": "RENTER"},
+            extra_variables=["housing_assistance"],
+        )
+        assert res_sent["spm_unit"]["housing_assistance"] == pytest.approx(
+            23_844.0, abs=1.0
+        )
+
+    # P0 #8: UK create_datasets preserves intervening 2025 OA move when 2026 OA is blank.
+    pytest.importorskip("policyengine_uk")
+    import policyengine_uk
+    from policyengine_uk.data.dataset_schema import (
+        UKMultiYearDataset,
+        UKSingleYearDataset,
+    )
+
+    if "oa_code" not in policyengine_uk.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-uk with OA geography spine")
+
+    from types import SimpleNamespace
+
+    from policyengine.core import RowFilterStrategy, Simulation
+
+    try:
+        from policyengine.tax_benefit_models.uk import datasets as uk_datasets_mod
+        from policyengine.tax_benefit_models.uk.model import uk_latest
+    except ValueError:
+        import sys
+
+        from policyengine.provenance import manifest as manifest_mod
+        from policyengine.tax_benefit_models.common import (
+            model_version as model_version_mod,
+        )
+
+        monkeypatch.setattr(
+            manifest_mod,
+            "certify_data_release_compatibility",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            model_version_mod,
+            "certify_data_release_compatibility",
+            lambda *a, **kw: None,
+        )
+        for mod_name in list(sys.modules):
+            if mod_name.startswith("policyengine.tax_benefit_models.uk"):
+                sys.modules.pop(mod_name, None)
+        from policyengine.tax_benefit_models.uk import datasets as uk_datasets_mod
+        from policyengine.tax_benefit_models.uk.model import uk_latest
+
+    def _mk_uk(year: int, oas: list[str]) -> UKSingleYearDataset:
+        return UKSingleYearDataset(
+            fiscal_year=year,
+            person=pd.DataFrame(
+                {
+                    "person_id": [1, 2],
+                    "person_benunit_id": [1, 2],
+                    "person_household_id": [1, 2],
+                    "age": [35, 35],
+                    "employment_income": [30_000.0, 30_000.0],
+                }
+            ),
+            benunit=pd.DataFrame({"benunit_id": [1, 2]}),
+            household=pd.DataFrame(
+                {
+                    "household_id": [1, 2],
+                    "household_weight": [1.0, 1.0],
+                    "council_tax": [1_500.0, 1_500.0],
+                    "rent": [0.0, 0.0],
+                    "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+                    "oa_code": oas,
+                }
+            ),
+        )
+
+    multi_ds = UKMultiYearDataset(
+        datasets=[
+            _mk_uk(2024, ["E00000001", "S00141165"]),
+            _mk_uk(2025, ["S00141165", "E00000001"]),
+            _mk_uk(2026, ["", ""]),
+        ]
+    )
+    orig_ms = policyengine_uk.Microsimulation
+    with monkeypatch.context() as m:
+        m.setattr(
+            uk_datasets_mod,
+            "materialize_dataset",
+            lambda *a, **kw: SimpleNamespace(name="r66_swap", path="in_memory"),
+        )
+        m.setattr(
+            policyengine_uk,
+            "Microsimulation",
+            lambda dataset=None, **kw: orig_ms(dataset=multi_ds, **kw),
+        )
+        m.setattr(
+            uk_datasets_mod.PolicyEngineUKDataset,
+            "save",
+            lambda self: None,
+        )
+
+        exported = uk_datasets_mod.create_datasets(
+            datasets=["r66_swap"],
+            years=[2026],
+            data_folder=str(tmp_path),
+        )
+    ds_2026 = exported["r66_swap_2026"]
+    assert ds_2026.data.household["oa_code"].tolist() == ["S00141165", "E00000001"]
+
+    sim_scoped = Simulation(
+        dataset=ds_2026,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    sim_scoped.ensure()
+    assert sim_scoped.output_dataset.data.household["household_id"].tolist() == [1]
