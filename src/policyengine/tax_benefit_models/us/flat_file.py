@@ -1,11 +1,10 @@
 """Validate person-level flat files and run them through the bundled US model."""
 
-import ast
 import logging
+from collections.abc import Iterable
 from enum import Enum
-from inspect import getsource
 from numbers import Number
-from textwrap import dedent
+from types import CodeType, FunctionType
 from typing import Optional, Union
 
 import numpy as np
@@ -17,6 +16,10 @@ from policyengine.tax_benefit_models.common.model_version import (
     build_runtime_dataset_provenance,
 )
 
+from ._state_classification import (
+    STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES,
+    STATE_ASSIGNMENT_OVERRIDES,
+)
 from .model import us_latest
 from .spm import SPMSelection, resolve_spm_selection
 
@@ -109,8 +112,8 @@ LOCAL_GEOGRAPHY = (
     "zip_code",
     "zip_code_payment_standard",
 )
-# These geography and program lookups always use the active model's rules.
-# State assignment additionally clears direct state reads from the active registry.
+# These geography and program lookups always use the active model's rules,
+# including when households run in their recorded states.
 DERIVED_FROM_STATE = frozenset(
     {
         "chip_federal_share",
@@ -135,23 +138,6 @@ DERIVED_FROM_STATE = frozenset(
         "taxsim_state",
     }
 )
-STATE_IDENTIFIERS = frozenset(
-    {
-        *STATE_LABELS,
-        "spm_unit_state_fips",
-        "state_fips",
-        "state_group",
-        "state_group_str",
-        "tax_unit_state",
-    }
-)
-KEPT_PROVIDER_RATE_INPUTS = {
-    "il_ccap_county_group",  # Illinois provider county can differ from household county.
-    "ks_ccap_rate_group",  # Kansas provider group can differ from the household's.
-    "or_erdc_provider_area",  # Oregon records the provider's rate area.
-    "sd_cca_region",  # South Dakota provider region can differ from residence.
-    "wa_wccc_center_region",  # Washington records the center's rate region.
-}
 COUNTY_FIPS_LENGTH = 5
 GEOID_LENGTHS = {
     "block_geoid": 15,
@@ -180,6 +166,13 @@ ETERNITY = "ETERNITY"
 ANNUAL_INPUTS = {"age", *LOCATION_LABELS, *RECORDED_LOCATIONS}
 POSTAL_BY_FIPS = {fips: postal for postal, fips in US_STATE_FIPS.items()}
 LISTED_COLUMNS = 10
+PRE_RESPONSE_INPUTS = {
+    "employment_income": "employment_income_before_lsr",
+    "self_employment_income": "self_employment_income_before_lsr",
+    "sstb_self_employment_income": "sstb_self_employment_income_before_lsr",
+    "weekly_hours_worked": "weekly_hours_worked_before_lsr",
+    "long_term_capital_gains": "long_term_capital_gains_before_response",
+}
 
 
 def _variable_of(column: str) -> str:
@@ -280,9 +273,9 @@ def _with_periods(
     return people.iloc[:, positions].set_axis(headers, axis="columns")
 
 
-def _require_replayable_periods(frame: pd.DataFrame, variables) -> None:
+def _require_replayable_periods(columns: Iterable[str], variables) -> None:
     """Reject retained inputs whose periods cannot be used and replayed."""
-    for column in frame:
+    for column in columns:
         name, separator, suffix = column.partition("__")
         variable = variables.get(name)
         if not separator or variable is None or name in ID_VARIABLES:
@@ -303,6 +296,57 @@ def _require_replayable_periods(frame: pd.DataFrame, variables) -> None:
             raise ValueError(
                 f"{column} needs a {variable.definition_period} period for replay."
             )
+        if variable.definition_period == periods.YEAR and period != period.this_year:
+            raise ValueError(f"{column} needs a calendar-year period.")
+
+
+def _require_recognized_roles(frame: pd.DataFrame, system) -> None:
+    """Validate each effective role column using the loader's precedence."""
+    for entity in system.group_entities:
+        column = f"{system.person_entity.key}_{entity.key}_role__{ETERNITY}"
+        if column not in frame:
+            column = "role"
+        if column not in frame:
+            continue
+
+        values = np.asarray(frame[column].values)
+        roles = entity.flattened_roles
+        keys = {role.key for role in roles}
+        if values.dtype.kind in "iu":
+            # Core indexes the flattened roles with a native integer array.
+            valid = ((values >= -len(roles)) & (values < len(roles))).all()
+        else:
+            valid = all(isinstance(value, str) and value in keys for value in values)
+        if not valid:
+            raise ValueError(
+                f"{column} has an unrecognized {entity.key} role. "
+                f"Use a role key ({', '.join(sorted(keys))}) or a valid integer index."
+            )
+
+
+def _with_pre_response_inputs(frame: pd.DataFrame, variables) -> pd.DataFrame:
+    """Normalize US constructor migrations before Core branches the baseline."""
+    renamed = {}
+    duplicates = []
+    source_columns = [
+        column for column in frame if _variable_of(column) in PRE_RESPONSE_INPUTS
+    ]
+    if not source_columns:
+        return frame
+    _require_replayable_periods(source_columns, variables)
+    for source in source_columns:
+        name, _, period = source.partition("__")
+        canonical_name = PRE_RESPONSE_INPUTS[name]
+        if canonical_name not in variables:
+            raise ValueError(f"{source} requires {canonical_name} in the US registry.")
+        canonical = f"{canonical_name}__{period}"
+        if canonical not in frame:
+            renamed[source] = canonical
+        elif frame[source].astype(object).equals(frame[canonical].astype(object)):
+            duplicates.append(source)
+        else:
+            raise ValueError(f"{source} and {canonical} disagree. Supply one input.")
+    return frame.drop(columns=duplicates).rename(columns=renamed)
 
 
 def _without_unknown_columns(
@@ -409,11 +453,15 @@ def _with_person_level_ids(
         name, alias = f"{group}_id", f"person_{group}_id"
         dtype = variables[name].dtype
         ids = _read_ids(frame, name, year, dtype)
-        aliases = _read_ids(frame, alias, year, dtype)
+        aliases = (
+            _read_ids(frame, alias, year, variables[alias].dtype)
+            if alias in variables
+            else None
+        )
         if ids is None and aliases is None:
             raise ValueError(f"The file has no {name}. Give every person a {name}.")
         if ids is None:
-            ids = aliases
+            ids = _id_values(aliases, _id_columns(frame, alias, year)[0], dtype)
         membership = _in_file_order(ids)
         if aliases is not None and not np.array_equal(
             _in_file_order(aliases), membership
@@ -611,26 +659,61 @@ def _input_years(frame: pd.DataFrame, year: int) -> set[int]:
     return years
 
 
-def _formula_reads_state(formula, identifiers: frozenset[str]) -> bool:
-    """Find direct state reads such as person.household("state_code", period)."""
-    try:
-        tree = ast.parse(dedent(getsource(formula)))
-    except (OSError, SyntaxError, TypeError):
-        # An interactive or generated formula may have no inspectable source.
-        code = getattr(formula, "__code__", None)
-        return code is not None and not identifiers.isdisjoint(code.co_consts)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            arguments = [
-                *node.args[:1],
-                *(kw.value for kw in node.keywords if kw.arg == "variable_name"),
-            ]
-            if any(
-                isinstance(argument, ast.Constant) and argument.value in identifiers
-                for argument in arguments
-            ):
-                return True
-    return False
+def _code_names(code: CodeType) -> Iterable[str]:
+    yield from code.co_names
+    for constant in code.co_consts:
+        if isinstance(constant, CodeType):
+            yield from _code_names(constant)
+
+
+def _same_bundled_formula(formula, bundled) -> bool:
+    if formula is bundled:
+        return True
+    # Core reuses compiled variable code across systems, but executes it
+    # in separate modules. Require the original code and its bindings.
+    return (
+        isinstance(formula, FunctionType)
+        and isinstance(bundled, FunctionType)
+        and formula.__code__ is bundled.__code__
+        and formula.__closure__ is bundled.__closure__
+        and formula.__defaults__ is bundled.__defaults__
+        and formula.__kwdefaults__ is bundled.__kwdefaults__
+        and formula.__builtins__ is bundled.__builtins__
+        and all(
+            formula.__globals__.get(name) is bundled.__globals__.get(name)
+            for name in _code_names(bundled.__code__)
+        )
+    )
+
+
+def _can_keep_in_assigned_state(name: str, variables) -> bool:
+    from policyengine_us.system import system
+
+    variable = variables.get(name)
+    if variable is None:
+        return False
+    if variable.is_input_variable():
+        return True
+    if name not in STATE_ASSIGNMENT_OVERRIDES:
+        return False
+
+    bundled = system.variables.get(name)
+    if bundled is None:
+        return False
+    return (
+        variable.adds == bundled.adds
+        and variable.subtracts == bundled.subtracts
+        and variable.defined_for == bundled.defined_for
+        and variable.formulas.keys() == bundled.formulas.keys()
+        and all(
+            _same_bundled_formula(formula, bundled.formulas[date])
+            for date, formula in variable.formulas.items()
+        )
+        and all(
+            dependency in variables and variables[dependency].is_input_variable()
+            for dependency in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.get(name, ())
+        )
+    )
 
 
 def _state_derived_columns(frame: pd.DataFrame, variables, assigned: bool) -> list[str]:
@@ -638,32 +721,14 @@ def _state_derived_columns(frame: pd.DataFrame, variables, assigned: bool) -> li
 
     derived = DERIVED_FROM_STATE.union(STATES)
     if assigned:
-        identifiers = STATE_IDENTIFIERS.union(STATES)
-        supplied = {_variable_of(column) for column in frame}
-        candidates = supplied.intersection(variables).difference(
-            derived, KEPT_PROVIDER_RATE_INPUTS
-        )
+        derived = derived.union(STATE_LABELS, LOCAL_GEOGRAPHY)
+        supplied = {_variable_of(column) for column in frame}.intersection(variables)
         derived |= {
             name
-            for name in candidates
-            if any(
-                _formula_reads_state(formula, identifiers)
-                for formula in variables[name].formulas.values()
-            )
+            for name in supplied - derived
+            if not _can_keep_in_assigned_state(name, variables)
         }
     return [column for column in frame if _variable_of(column) in derived]
-
-
-def _in_state(frame: pd.DataFrame, fips: int, years: set[int]) -> pd.DataFrame:
-    """Move every household to one state, in every year the file holds."""
-    frame = frame.drop(
-        columns=[
-            column
-            for column in frame.columns
-            if _variable_of(column) in {*STATE_LABELS, *LOCAL_GEOGRAPHY}
-        ]
-    )
-    return frame.assign(**{f"state_fips__{year}": fips for year in sorted(years)})
 
 
 def _named_state(name: str, values: pd.Series) -> pd.Series:
@@ -734,18 +799,23 @@ def prepare_flat_file(
 
     Each row needs age and numeric household, tax unit, SPM unit, family and
     marital unit IDs. Person IDs are optional. Undated columns use `year`,
-    and permanent model inputs use `ETERNITY`. Supply monthly inputs one
-    column per month. Identical dated role columns are combined. String
-    inputs are converted to text before group agreement is checked. ID
-    references must fit the model storage type exactly. A Medicaid claimant
-    ID of zero means no known claimant.
+    and permanent model inputs use `ETERNITY`. Use one calendar year per
+    annual input column and one month per monthly input column. Identical
+    dated role columns are combined and unrecognized roles are refused.
+    Membership aliases are validated in their own model dtype and recoded
+    to group positions. Ages must be finite in model storage. ID references
+    must fit their model storage type exactly. A Medicaid claimant ID of
+    zero means no known claimant. Earnings, weekly hours and long-term
+    capital gains are normalized to their pre-response inputs. Values
+    supplied under both names for the same period must agree.
 
     With recorded geography, give each household a fixed `state_fips` and
     optionally `county_fips` and other location codes. Pass a postal or FIPS
     code as `state` to assign every household to that state and clear their
     recorded locations. Both modes clear stored state flags and designated
-    state lookups. State assignment also clears supplied values for formulas
-    that read a state identifier directly, except provider rate inputs.
+    state lookups. State assignment also clears residence inputs and
+    formula overrides outside the audited set. It retains pure inputs
+    outside those geography and state rules.
     """
     from policyengine_us.system import system
 
@@ -765,13 +835,25 @@ def _prepare_flat_file(
     }
     frame = _without_unknown_columns(people, variables, group_roles)
     frame = _with_periods(frame, year, variables, group_roles)
+    frame = _with_pre_response_inputs(frame, variables)
+    _require_recognized_roles(frame, system)
     years = _input_years(frame, year)
     if fips is not None:
-        frame = _in_state(frame, fips, years)
+        unsafe_structure = sorted(
+            name
+            for name in ID_VARIABLES | {"state_fips"}
+            if not _can_keep_in_assigned_state(name, variables)
+        )
+        if unsafe_structure:
+            raise ValueError(
+                "State assignment requires audited structural inputs. "
+                f"Remove the formula changes for {', '.join(unsafe_structure)}."
+            )
+        frame = frame.assign(**{f"state_fips__{y}": fips for y in sorted(years)})
     dropped = _state_derived_columns(frame, variables, assigned=fips is not None)
     if dropped:
         logging.warning(
-            "The run ignores supplied state-derived inputs: %s.",
+            "The run ignores supplied state-derived or unaudited formula inputs: %s.",
             ", ".join(sorted({_variable_of(column) for column in dropped})),
         )
         frame = frame.drop(columns=dropped)
@@ -783,8 +865,13 @@ def _prepare_flat_file(
         )
     for column in _columns_of(frame, "age"):
         ages = pd.to_numeric(frame[column], errors="coerce")
-        if not np.isfinite(ages).fillna(False).all():
-            raise ValueError(f"{column} needs a finite age for every person.")
+        if np.isrealobj(ages) and np.isfinite(ages).fillna(False).all():
+            with np.errstate(over="ignore", invalid="ignore"):
+                if np.isfinite(ages.to_numpy(dtype=variables["age"].dtype)).all():
+                    continue
+        raise ValueError(
+            f"{column} needs a finite age in model storage for every person."
+        )
     if fips is None:
         frame = _with_recorded_geography(frame, year, years)
         _warn_unknown_county_fips(frame)
@@ -823,7 +910,9 @@ def flat_file_microsimulation(
     base US registry. Register custom input variables on an explicit system
     before calling this helper. Extra arguments go to the US Microsimulation
     constructor. A supplied `reform` is applied once, and `sim.baseline`
-    retains the starting system's policy and the same resolved SPM selection.
+    retains the starting system's policy, the same normalized inputs and
+    the same resolved SPM selection. State assignment refuses a reform
+    that makes a retained input an unaudited formula override.
 
     After state assignment, pass `spm={"geography_kind": "national"}` to
     calculate national SPM thresholds. The simulation's `policyengine_bundle`
@@ -857,16 +946,32 @@ def flat_file_microsimulation(
             # The county formula otherwise reuses the most recent cached county.
             self.get_holder("county")._do_not_store = True
 
-    active_system = kwargs.get("tax_benefit_system")
+    starting_system = kwargs.get("tax_benefit_system")
+    if starting_system is None:
+        starting_system = system
     fips = None if state is None else _state_fips(state)
-    prepared = _prepare_flat_file(
-        people, year, fips, system if active_system is None else active_system
-    )
+    prepared = _prepare_flat_file(people, year, fips, starting_system)
     microsim = FlatFileMicrosimulation(
         dataset=Dataset.from_dataframe(prepared, year),
         spm=resolve_spm_selection(spm),
         **kwargs,
     )
+    if fips is not None:
+        # Inspect the policy Core actually built, including formula changes
+        # from the caller's reform and the US constructor's structural reforms.
+        names = {_variable_of(column) for column in prepared}
+        effective_variables = microsim.tax_benefit_system.variables
+        unsafe = sorted(
+            name
+            for name in names.intersection(starting_system.variables)
+            if not _can_keep_in_assigned_state(name, effective_variables)
+        )
+        if unsafe:
+            raise ValueError(
+                "State assignment cannot keep inputs with unaudited formulas "
+                f"under the run's policy: {', '.join(unsafe)}. Remove the "
+                "supplied overrides or run in recorded states."
+            )
     microsim.policyengine_bundle = dict(us_latest.release_bundle)
     microsim.policyengine_bundle.update(
         build_runtime_dataset_provenance(

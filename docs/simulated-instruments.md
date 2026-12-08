@@ -30,16 +30,18 @@ for state in US_STATE_FIPS:
 
 Pass `reform=` to run a reform in every state, and read the baseline arm from `sim.baseline`. The helper applies the reform once. Both arms use the same resolved SPM selection, and the baseline uses the starting policy, including any changes on an explicit `tax_benefit_system`.
 
+Preparation moves employment income, self-employment income, SSTB self-employment income, weekly hours and long-term capital gains into the model's pre-response inputs so both arms start with the same values. Supply either name for each period, or identical values under both names.
+
 To run each household in the state your file records, leave `state` out. The file then needs `state_fips`.
 
 ## What your file needs
 
-The file holds one row per person. Name a column after a PolicyEngine variable, or `variable__period` to date it. Undated columns use `year`, and permanent model inputs use `ETERNITY`. Use calendar years for age, IDs and the geography fields the helper validates. Use one `variable__YYYY-MM` column per month for monthly inputs such as `snap`. Group membership and roles stay fixed across periods. The loader reads `person_{group}_role` columns and uses a bare `role` column for groups without their own roles. Preparation combines identical dated role columns.
+The file holds one row per person. Name a column after a PolicyEngine variable, or `variable__period` to date it. Undated columns use `year`, and permanent model inputs use `ETERNITY`. Use one calendar year per annual input column and one `variable__YYYY-MM` column per month for monthly inputs such as `snap`. Group membership and roles stay fixed across periods. The loader reads `person_{group}_role` columns and uses a bare `role` column for groups without their own roles. Preparation combines identical dated role columns and refuses unrecognized roles.
 
 | Column | Needed | Notes |
 | --- | --- | --- |
 | `household_id`, `tax_unit_id`, `spm_unit_id`, `family_id`, `marital_unit_id` | Yes | Put each on every person's row. Use whole-number IDs that identify each group across the file and that the model can store exactly. |
-| `age` | Yes | Supply a finite age for each person in the requested year or an earlier year. |
+| `age` | Yes | Supply a real age that remains finite in model storage for each person in the requested year or an earlier year. |
 | `state_fips` | Unless you pass `state` | Give each household a recorded state for the requested year or an earlier year. If you supply several years, the state and other recorded geography must agree across them. |
 | `person_id` | No | Give each person a unique whole-number ID. The helper numbers the rows if you leave it out. |
 | `household_weight` | No | Every household weighs 1 without it. Supply it to call `subsample`, which needs input weights. |
@@ -57,6 +59,8 @@ for column in ["tax_unit_id", "spm_unit_id", "family_id", "marital_unit_id"]:
 
 Keep a mapping to the original IDs if you use them to join results. Update any input that references a renumbered ID, such as `medicaid_claiming_tax_unit_id` when you renumber tax units. Give a claimable tax unit a positive ID. Use `0` for a person with no known claiming tax unit.
 
+Household subsampling can remove a linked claiming tax unit and change Medicaid household construction. Keep linked households together when those relationships matter to your analysis.
+
 Inspect prepared inputs with `pe.us.prepare_flat_file(people, year=2024, state="MS")`. Preparation uses the base US variable registry unless you pass an explicit `tax_benefit_system` to `pe.us.flat_file_microsimulation`. The helper logs and drops columns for variables absent from that registry, including variables that only `reform=` adds.
 
 `prepare_flat_file` refuses files with these problems.
@@ -65,7 +69,7 @@ Inspect prepared inputs with `pe.us.prepare_flat_file(people, year=2024, state="
 - Blank, Boolean, text, fractional or unstorable IDs, repeated person IDs, negative Medicaid claimant IDs, or conflicting ID or role columns.
 - Groups that span more than one group required to contain them, such as a tax unit split across two SPM units.
 - Rows in one group that disagree on a group-level input such as `household_weight`.
-- Duplicate inputs for the same variable and model period, or a span that Core would store under a unit different from the variable's definition period.
+- Duplicate inputs for the same variable and model period, conflicting values for a pre-response input pair, or inputs outside their required period.
 - Missing or unrecognised Boolean values. Use `True`, `False`, `1` or `0`. For categorical inputs, give a model enum name such as `GROUP_1` or an in-range integer in an integer-typed column. The helper refuses Python enum members.
 - County, tract, block or congressional district codes whose state prefix disagrees with the recorded state, or changes between years in recorded location inputs such as county FIPS or ZIP code.
 - `state_code`, `state_code_str`, `state_name`, `county` or `county_str` when running with recorded states. Use `state_fips` and `county_fips` for recorded geography.
@@ -84,13 +88,15 @@ people["state_tax"] = sim.calculate("state_income_tax", 2024, map_to="person").v
 
 `map_to="person"` repeats a group's value on each member's row, so a sum across rows counts it once per member. `sim.calculate("household_id", 2024)` returns the household IDs you supplied. Each ID column uses its own model storage type. For example, `family_id` uses 32-bit floating-point storage, which can represent every integer through 16,777,216 and only some larger integers. Use the `ngroup()` recipe if your IDs exceed the exact range of their storage type.
 
+Preparation recodes membership aliases such as `person_family_id` to zero-based group positions in order of first appearance. If an alias is the only column identifying a group, its labels must also fit the group ID's storage type.
+
 ## What a state change clears
 
 Passing `state` sets `state_fips` in every covered year for every household, including those already in the assigned state. It removes state labels, county, ZIP code, congressional district, tract and other local geography. It also removes residence flags such as `is_rural`, `in_la` and `pa_philadelphia_wage_tax_resident`, and location-based program inputs such as ACA rating areas, SNAP utility regions, child-care eligibility areas based on household residence, HUD rent lookups and `md_applicable_local_tax_rate`.
 
-In either mode, the helper clears and logs supplied state-derived inputs such as `state_group`, the state SNAP utility allowance flag, state school meal and Medicaid classifications, and the SNAP ABAWD state timing flags. When assigning a state, it also clears supplied values for variables whose formulas read a state identifier directly, with exceptions for provider rate inputs. The active model calculates the cleared values using each household's state.
+In either mode, the helper clears and logs supplied state-derived inputs such as `state_group`, the state SNAP utility allowance flag, state school meal and Medicaid classifications, and the SNAP ABAWD state timing flags. State assignment also clears and logs formula-backed overrides outside the audited bundled set. The model calculates the cleared values under the assigned state's rules. This includes supplied outcomes such as `snap` and overrides of custom formulas on an explicit system. State assignment refuses a reform that makes a retained input an unaudited formula override. Omit that input, or use recorded states.
 
-When you assign a state, the helper also warns which retained columns come from the model's `gov` modules. These can include take-up flags, child-care provider rate areas and supplied outcomes. Retained values can override formulas in the assigned state. Supplied random draws that are independent of state stay fixed across runs.
+When you assign a state, the helper also warns which retained columns come from the model's `gov` modules. These can include take-up flags and the audited child-care provider rate areas. The provider areas describe the provider's location even when the model uses household geography as their default. Pure inputs can stay fixed across runs, including take-up flags and employer-specific rate overrides.
 
 Rules that read the county enum use the state's first county alphabetically when a county is missing. In Minnesota that is Aitkin County. County-based SPM thresholds require a five-digit `county_fips` for each measured household. State assignment clears `county_fips`. Pass `spm={"geography_kind": "national"}` for SPM thresholds and outcomes that depend on them after assignment.
 
@@ -100,5 +106,6 @@ Rules that read the county enum use the state's first county alphabetically when
 - **Years before your inputs.** Calculate outcomes for years the file describes. When a simulation reads a year before the relevant inputs, values can fall back to model defaults, including California and age 40.
 - **Medicaid dollars.** The Medicaid cost model divides each state’s spending using enrollment weights and cost indices in the file. A reformed run uses the baseline arm’s allocation denominator. A small sample can therefore produce very large amounts per person. `healthcare_benefit_value` includes those Medicaid amounts. Use `is_medicaid_eligible` to measure eligibility.
 - **Deciles.** Income deciles rank households within your file.
-- **Minors on their own.** The SPM calculation needs someone aged 18 or over in each SPM unit, or someone aged 15 to 17 with `is_household_head`, `is_household_spouse` or `is_spm_independent_minor_role` set. These inputs use `__ETERNITY`. Keep columns with this suffix when you filter `sim.to_input_dataframe()` to one year. If your file supplies `is_spm_independent_minor_role`, copy it from your source to the new flat file as `is_spm_independent_minor_role__ETERNITY`. The default export omits it.
+- **Rebuilding a file from export.** Keep columns with the `__ETERNITY` suffix when you filter `sim.to_input_dataframe()` to one year. When rebuilding from the default export, retain source-supplied formula-backed overrides, including supplied `person_id` and `snap`, and structural role columns.
+- **Minors on their own.** The SPM calculation needs someone aged 18 or over in each SPM unit, or someone aged 15 to 17 with `is_household_head`, `is_household_spouse` or `is_spm_independent_minor_role` set. These inputs use `__ETERNITY`. If your file supplies `is_spm_independent_minor_role`, copy it from your source to the new flat file as `is_spm_independent_minor_role__ETERNITY`.
 - **Changing state after the build.** Build a fresh simulation with `state=` to compare another state. On the root simulation, `sim.set_input("state_fips", ...)` can leave stored geography and previously calculated dependent values in place.

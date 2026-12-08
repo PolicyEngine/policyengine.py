@@ -1,0 +1,253 @@
+"""Check the state-assignment classification against the bundled US model."""
+
+import ast
+import dis
+from hashlib import sha256
+from importlib import import_module
+from pathlib import Path
+from types import CodeType, FunctionType, ModuleType
+
+import pytest
+
+pytest.importorskip("policyengine_us")
+
+from policyengine_us.model_api import STATES  # noqa: E402
+from policyengine_us.system import COUNTRY_DIR, system  # noqa: E402
+
+from policyengine.tax_benefit_models.us._state_classification import (  # noqa: E402
+    STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES,
+    STATE_ASSIGNMENT_OVERRIDES,
+    STATE_ASSIGNMENT_PROVIDER_INPUTS,
+)
+
+# Source declaration inventories from policyengine-us 2.2.2. Record the
+# sorted variable-name digests rather than duplicating thousands of names.
+_VARIABLE_DECLARATIONS = (
+    5158,
+    "6383fd95fa37ca5f70145b599c39ae99444edde2bac8f12d3c502d25e2402c52",
+)
+_REFORM_ONLY_DECLARATIONS = (
+    184,
+    "b0c184fe4085a3ca1c6759e3e9cf8e2a00fc35d7526da0c18f8f91b5b0a365c0",
+)
+
+# Class factories are outside the source class declarations.
+_STATE_FLAGS = frozenset(
+    """
+    AK AL AR AZ CA CO CT DC DE FL GA HI IA ID IL IN KS KY LA MA MD ME MI
+    MN MO MS MT NC ND NE NH NJ NM NV NY OH OK OR PA PR RI SC SD TN TX UT
+    VA VI VT WA WI WV WY
+    """.split()
+)
+_MFS_FORMULAS = {
+    f"{state}_{component}"
+    for state in ("ar", "de", "ia", "ky", "ms", "mt")
+    for component in ("standard_deduction", "itemized_deductions", "taxable_income")
+} | {"ar_agi", "dc_taxable_income", "de_agi", "ia_agi"}
+_SPM_FORMULAS = {
+    "is_spm_independent_minor_role",
+    "spm_measurement_adults",
+    "spm_measurement_children",
+    "spm_unit_geographic_adjustment",
+    "spm_unit_reference_spm_threshold",
+    "spm_unit_spm_threshold",
+    "spm_unit_spm_threshold_housing_portion",
+    "spm_unit_unadjusted_spm_threshold",
+}
+_STATE_IDENTIFIERS = set(_STATE_FLAGS) | {
+    "spm_unit_state_fips",
+    "state_code",
+    "state_code_str",
+    "state_fips",
+    "state_group",
+    "state_group_str",
+    "state_name",
+    "tax_unit_state",
+}
+
+
+def _declared_formulas(path):
+    names = set()
+    for file in path.rglob("*.py"):
+        if path.name == "variables" and file.name == "__init__.py":
+            continue
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.ClassDef) or not any(
+                isinstance(base, ast.Name) and base.id == "Variable"
+                for base in node.bases
+            ):
+                continue
+            for statement in node.body:
+                if isinstance(statement, ast.FunctionDef) and (
+                    statement.name.startswith("formula")
+                ):
+                    names.add(node.name)
+                if isinstance(statement, ast.Assign) and any(
+                    isinstance(target, ast.Name)
+                    and (
+                        target.id.startswith("formula")
+                        or target.id in {"adds", "subtracts"}
+                    )
+                    for target in statement.targets
+                ):
+                    if not (
+                        isinstance(statement.value, ast.Constant)
+                        and statement.value.value is None
+                    ):
+                        names.add(node.name)
+    return names
+
+
+def _name_digest(names):
+    return len(names), sha256("\n".join(sorted(names)).encode()).hexdigest()
+
+
+def test_bundled_formula_inventory_is_classified():
+    declared = _declared_formulas(COUNTRY_DIR / "variables")
+    reform_only = _declared_formulas(COUNTRY_DIR / "reforms") - declared
+    generated = _STATE_FLAGS | _MFS_FORMULAS | _SPM_FORMULAS
+    live = {
+        name
+        for name, variable in system.variables.items()
+        if not variable.is_input_variable()
+    }
+
+    assert not live - declared - reform_only - generated, (
+        "Classify newly registered formula variables before updating the model pin",
+        sorted(live - declared - reform_only - generated),
+    )
+    assert set(STATES) == _STATE_FLAGS
+    assert generated <= live
+    assert _name_digest(declared) == _VARIABLE_DECLARATIONS
+    assert _name_digest(reform_only) == _REFORM_ONLY_DECLARATIONS
+
+
+def _audit_module(name):
+    return name.split(".", 1)[0] in {"policyengine_us", "spm_calculator"}
+
+
+def _formula_references(formula):
+    """Collect potential references through functions supplied by the model.
+
+    A literal matching a registered variable is conservatively treated as a
+    read. Follow model-defined helpers without calling them or evaluating a
+    formula. Nested code shares the outer function's module globals.
+    """
+    strings = set()
+    helpers = set()
+    seen_functions = set()
+    seen_modules = set()
+
+    def visit(value, names):
+        if isinstance(value, str):
+            strings.add(value)
+        elif isinstance(value, (tuple, list, set, frozenset)):
+            for item in value:
+                visit(item, names)
+        elif isinstance(value, dict):
+            for item in (*value.keys(), *value.values()):
+                visit(item, names)
+        elif isinstance(value, ModuleType) and _audit_module(value.__name__):
+            if (value, names) in seen_modules:
+                return
+            seen_modules.add((value, names))
+            for name in names:
+                visit(vars(value).get(name), names)
+        elif isinstance(value, FunctionType) and (
+            _audit_module(value.__module__)
+            or Path(value.__code__.co_filename).is_relative_to(COUNTRY_DIR)
+        ):
+            visit_function(value)
+
+    def visit_code(code, globals_):
+        for constant in code.co_consts:
+            if isinstance(constant, CodeType):
+                visit_code(constant, globals_)
+            else:
+                visit(constant, code.co_names)
+        for name in code.co_names:
+            if name in globals_:
+                visit(globals_[name], code.co_names)
+        for instruction in dis.get_instructions(code):
+            if instruction.opname == "IMPORT_NAME" and _audit_module(
+                instruction.argval
+            ):
+                visit(import_module(instruction.argval), code.co_names)
+
+    def visit_function(function):
+        if function in seen_functions:
+            return
+        seen_functions.add(function)
+        if function is not formula:
+            helpers.add(function.__name__)
+        visit_code(function.__code__, function.__globals__)
+        visit(function.__defaults__, function.__code__.co_names)
+        visit(function.__kwdefaults__, function.__code__.co_names)
+        for cell in function.__closure__ or ():
+            visit(cell.cell_contents, function.__code__.co_names)
+
+    visit_function(formula)
+    return strings, helpers
+
+
+def _variable_references(variable):
+    references = {variable.defined_for}
+    for terms in (variable.adds, variable.subtracts):
+        if isinstance(terms, str):
+            references.add(terms)
+        elif terms is not None:
+            references.update(terms)
+    for formula in variable.formulas.values():
+        references.update(_formula_references(formula)[0])
+    return references & system.variables.keys()
+
+
+def _transitive_references(name):
+    collected = set()
+    pending = [name]
+    while pending:
+        references = _variable_references(system.variables[pending.pop()])
+        pending.extend(references - collected - _STATE_IDENTIFIERS)
+        collected.update(references)
+    return collected
+
+
+def test_state_assignment_overrides_are_audited_transitively():
+    assert STATE_ASSIGNMENT_OVERRIDES.keys() == (
+        STATE_ASSIGNMENT_PROVIDER_INPUTS.keys()
+        | STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.keys()
+    )
+    for name, known_inputs in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.items():
+        dependencies = _transitive_references(name)
+        assert not dependencies & _STATE_IDENTIFIERS, (name, dependencies)
+        assert dependencies == known_inputs, (name, dependencies)
+        assert all(
+            system.variables[dependency].is_input_variable()
+            for dependency in dependencies
+        )
+
+    # Explicit provider values describe the care location even when the
+    # fallback formula uses the assigned household's state or county.
+    assert STATE_ASSIGNMENT_PROVIDER_INPUTS.keys() == {
+        "il_ccap_county_group",
+        "ks_ccap_rate_group",
+        "or_erdc_provider_area",
+        "sd_cca_region",
+        "wa_wccc_center_region",
+    }
+    assert system.variables["or_erdc_provider_area"].is_input_variable()
+    for name in STATE_ASSIGNMENT_PROVIDER_INPUTS.keys() - {"or_erdc_provider_area"}:
+        assert _transitive_references(name) & _STATE_IDENTIFIERS
+
+
+def test_state_audit_follows_model_helpers_and_variable_dependencies():
+    rate = system.variables["employer_state_unemployment_tax_default_rate"]
+    helper_names = set()
+    for formula in rate.formulas.values():
+        helper_names.update(_formula_references(formula)[1])
+    assert "select_state_unemployment_tax_parameter" in helper_names
+    assert "state_code_str" in _transitive_references(rate.name)
+    assert "state_code_str" in _transitive_references(
+        "employer_total_state_unemployment_tax"
+    )
+    assert rate.name not in STATE_ASSIGNMENT_OVERRIDES

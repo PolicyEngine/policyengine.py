@@ -1,7 +1,6 @@
 """A researcher's flat file runs through the pinned US model, state by state."""
 
 import logging
-import re
 from inspect import getsource
 
 import numpy as np
@@ -16,7 +15,7 @@ from policyengine_core import periods  # noqa: E402
 from policyengine_core.data import Dataset  # noqa: E402
 from policyengine_core.model_api import Variable  # noqa: E402
 from policyengine_us import Microsimulation  # noqa: E402
-from policyengine_us.entities import Person  # noqa: E402
+from policyengine_us.entities import Person, TaxUnit  # noqa: E402
 from policyengine_us.model_api import STATES  # noqa: E402
 from policyengine_us.system import CountryTaxBenefitSystem  # noqa: E402
 from policyengine_us.system import system as us_system  # noqa: E402
@@ -28,6 +27,8 @@ import policyengine as pe  # noqa: E402
 from policyengine.countries.us.data import US_STATE_FIPS  # noqa: E402
 from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
     DERIVED_FROM_STATE,
+    ENTITY_ID_REFERENCES,
+    ID_VARIABLES,
     LOCAL_GEOGRAPHY,
     STATE_LABELS,
     _county_text,
@@ -113,6 +114,14 @@ class TestPreparedColumns:
             2,
         ]
         assert prepared[f"household_id__{YEAR}"].tolist() == [9, 9, 3, 3, 3, 3, 7]
+
+    def test_family_membership_labels_use_the_alias_dtype(self):
+        people = in_state(survey()).assign(
+            person_family_id=[16_777_217, 16_777_217, 19, 19, 19, 19, 4]
+        )
+        prepared = prepare_flat_file(people, year=YEAR)
+        assert prepared[f"family_id__{YEAR}"].tolist() == people.family_id.tolist()
+        assert prepared[f"person_family_id__{YEAR}"].tolist() == [0, 0, 1, 1, 1, 1, 2]
 
     def test_whole_number_float_ids_keep_their_values(self):
         people = in_state(survey()).astype({"household_id": float})
@@ -244,6 +253,17 @@ class TestRefusals:
         with pytest.raises(ValueError, match="family_id.*16[, _]?777[, _]?216.*ngroup"):
             prepare_flat_file(people, year=YEAR)
 
+    def test_family_membership_labels_must_fit_the_alias_dtype(self):
+        people = in_state(one_person_households([30])).assign(person_family_id=2**31)
+        with pytest.raises(ValueError, match="person_family_id.*int32"):
+            prepare_flat_file(people, year=YEAR)
+
+    def test_alias_only_family_ids_must_also_fit_the_group_dtype(self):
+        people = in_state(one_person_households([30])).drop(columns="family_id")
+        people = people.assign(person_family_id=16_777_217)
+        with pytest.raises(ValueError, match="person_family_id.*float32"):
+            prepare_flat_file(people, year=YEAR)
+
     @pytest.mark.parametrize("dtype", [float, object])
     def test_fractional_ids_name_their_column(self, dtype):
         ids = pd.Series([1, 1, 2.5, 2.5, 2.5, 2.5, 3], dtype=dtype)
@@ -301,6 +321,12 @@ class TestRefusals:
         people = in_state(survey()).astype({"age": "Int64"})
         people.loc[0, "age"] = pd.NA
         with pytest.raises(ValueError, match="finite age"):
+            prepare_flat_file(people, year=YEAR)
+
+    @pytest.mark.parametrize("age", [1e100, -1e100, 40 + 1j])
+    def test_ages_must_stay_real_and_finite_in_model_storage(self, age):
+        people = in_state(one_person_households([age]))
+        with pytest.raises(ValueError, match="age__2024.*finite age in model storage"):
             prepare_flat_file(people, year=YEAR)
 
     def test_no_state(self):
@@ -489,35 +515,6 @@ class TestMovingToAState:
         assert "snap_state_using_standard_utility_allowance" in caplog.text
 
 
-def test_assignment_clears_every_direct_state_lookup_in_the_us_registry():
-    state_identifiers = (
-        "state_code",
-        "state_code_str",
-        "state_fips",
-        "state_name",
-        "state_group",
-        "state_group_str",
-        "spm_unit_state_fips",
-        "tax_unit_state",
-        *STATES,
-    )
-    identifiers = "|".join(state_identifiers)
-    state_read = re.compile(rf"""\(\s*["'](?:{identifiers})["']\s*,""")
-    period_suffix = {periods.MONTH: f"{YEAR}-01", periods.YEAR: str(YEAR)}
-    stale = {
-        f"{name}__{period_suffix[variable.definition_period]}": "stale input"
-        for name, variable in us_system.variables.items()
-        if name != "ks_ccap_rate_group"
-        and any(
-            state_read.search(getsource(formula))
-            for formula in variable.formulas.values()
-        )
-    }
-    assert {f"PR__{YEAR}", f"VI__{YEAR}", f"snap_fpg__{YEAR}-01"} <= stale.keys()
-    prepared = prepare_flat_file(survey().assign(**stale), year=YEAR, state="MS")
-    assert set(prepared).isdisjoint(stale)
-
-
 def test_assignment_classifies_pure_geography_and_local_tax_inputs():
     residence = {
         "block_geoid",
@@ -644,9 +641,9 @@ def test_recorded_location_must_stay_fixed(column, older, newer):
 )
 def test_a_snap_span_is_refused_during_preparation(span):
     column = f"snap__{span}"
-    people = one_person_households([40]).assign(**{column: 120})
+    people = in_state(one_person_households([40])).assign(**{column: 120})
     with pytest.raises(ValueError, match=f"{column} needs one column per month"):
-        pe.us.prepare_flat_file(people, year=YEAR, state="MS")
+        pe.us.prepare_flat_file(people, year=YEAR)
 
 
 def test_an_annual_input_cannot_be_loaded_under_a_month_key():
@@ -659,21 +656,35 @@ def test_an_annual_input_cannot_be_loaded_under_a_month_key():
         prepare_flat_file(people, year=YEAR)
 
 
+@pytest.mark.parametrize("span", ["year:2024-02", "year:2024:2", "month:2024-01:12"])
+def test_annual_spans_are_refused_during_preparation(span):
+    column = f"household_weight__{span}"
+    people = in_state(one_person_households([40])).assign(**{column: 120})
+    with pytest.raises(ValueError, match=f"{column} needs a calendar-year period"):
+        prepare_flat_file(people, year=YEAR)
+
+
 def test_monthly_snap_inputs_survive_export_and_weighted_subsampling():
     monthly_snap = {"2024-01": [120, 240], "2024-02": [125, 245]}
     receives_snap = {"2024-01": [True, False], "2024-02": [False, True]}
-    people = one_person_households([30, 40]).assign(
+    people = in_state(one_person_households([30, 40])).assign(
         household_weight=[100, 200],
+        person_id=[101, 102],
         **{f"snap__{period}": amounts for period, amounts in monthly_snap.items()},
         **{
             f"receives_snap__{period}": flags for period, flags in receives_snap.items()
         },
     )
-    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR)
 
     def assert_monthly_inputs(household_ids):
         exported = sim.to_input_dataframe()
+        assert f"person_id__{YEAR}" not in exported
+        assert sim.calculate("person_id", YEAR).tolist() == [
+            101 + household_id for household_id in household_ids
+        ]
         for period, amounts in monthly_snap.items():
+            assert f"snap__{period}" not in exported
             assert sim.calculate("snap", period).tolist() == [
                 amounts[household_id] for household_id in household_ids
             ]
@@ -688,6 +699,16 @@ def test_monthly_snap_inputs_survive_export_and_weighted_subsampling():
     sim.subsample(n=1, seed=1, time_period=YEAR)
     assert sim.calculate("household_weight", YEAR).tolist() == [300]
     assert_monthly_inputs(sim.calculate("household_id", YEAR).tolist())
+
+
+def test_state_assignment_drops_snap_amounts_and_keeps_stored_receipt_flags(caplog):
+    people = in_state(one_person_households([40])).assign(
+        **{"snap__2024-01": 120, "receives_snap__2024-01": True}
+    )
+    prepared = prepare_flat_file(people, year=YEAR, state="MS")
+    assert "snap__2024-01" not in prepared
+    assert prepared["receives_snap__2024-01"].tolist() == [True]
+    assert "unaudited formula inputs: snap" in caplog.text
 
 
 def test_boolean_text_preserves_household_head_and_spm_threshold():
@@ -817,6 +838,16 @@ def test_other_entity_id_references_also_have_to_fit_the_model(name, reference):
     people = in_state(one_person_households([30])).assign(**{column: reference})
     with pytest.raises(ValueError, match=column):
         prepare_flat_file(people, year=YEAR)
+
+
+def test_the_us_registry_classifies_every_id_named_variable():
+    id_names = {
+        name
+        for name in us_system.variables
+        if "id" in name.split("_") or name == "taxsim_taxsimid"
+    }
+    assert ID_VARIABLES.isdisjoint(ENTITY_ID_REFERENCES)
+    assert id_names == ID_VARIABLES | ENTITY_ID_REFERENCES
 
 
 @pytest.mark.parametrize("zip_codes", [[77002, 77002.0], [77002.0, 77002]])
@@ -1016,6 +1047,34 @@ def test_a_state_move_keeps_philadelphia_workplace_wages_at_the_nonresident_rate
     variable = "local_income_tax_before_refundable_credits"
     assert resident.calculate(variable, YEAR).tolist() == pytest.approx([375])
     assert moved.calculate(variable, YEAR).tolist() == pytest.approx([344])
+
+
+def test_state_assignment_recalculates_helper_selected_unemployment_tax_rates(caplog):
+    default = "employer_state_unemployment_tax_default_rate"
+    rate = "employer_state_unemployment_tax_rate"
+    tax = "employer_total_state_unemployment_tax"
+    override = "employer_state_unemployment_tax_rate_override"
+    people = in_state(one_person_households([30, 40])).assign(
+        employer_total_taxable_earnings_for_state_unemployment_tax=10_000,
+        **{override: [-1, 0.02]},
+    )
+    original = pe.us.flat_file_microsimulation(people, year=YEAR)
+    clean = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+    old_rates = original.calculate(default, YEAR).values
+    moved = pe.us.flat_file_microsimulation(
+        people.assign(**{default: old_rates}), year=YEAR, state="MS"
+    )
+
+    assert old_rates.tolist() == pytest.approx([0.034, 0.034])
+    assert moved.calculate(default, YEAR).tolist() == pytest.approx([0.01, 0.01])
+    assert moved.calculate(override, YEAR).tolist() == pytest.approx([-1, 0.02])
+    assert clean.calculate(rate, YEAR).tolist() == pytest.approx([0.01, 0.02])
+    assert clean.calculate(tax, YEAR).tolist() == pytest.approx([100, 200])
+    for name in (rate, tax):
+        assert moved.calculate(name, YEAR).tolist() == pytest.approx(
+            clean.calculate(name, YEAR).tolist()
+        )
+    assert default in caplog.text
 
 
 def test_stale_geography_changes_nothing_after_a_move():
@@ -1323,6 +1382,95 @@ def test_explicit_system_reform_uses_its_policy_for_both_arms_after_subsampling(
     assert_arms(1)
 
 
+PRE_RESPONSE_INPUT_CASES = [
+    ("employment_income", "employment_income_before_lsr", "employment_income"),
+    (
+        "self_employment_income",
+        "self_employment_income_before_lsr",
+        "self_employment_income",
+    ),
+    (
+        "sstb_self_employment_income",
+        "sstb_self_employment_income_before_lsr",
+        "self_employment_income",
+    ),
+    ("weekly_hours_worked", "weekly_hours_worked_before_lsr", None),
+    (
+        "long_term_capital_gains",
+        "long_term_capital_gains_before_response",
+        "long_term_capital_gains",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "canonical", "uprating"), PRE_RESPONSE_INPUT_CASES)
+def test_response_inputs_match_in_both_arms_after_uprating_and_subsampling(
+    source, canonical, uprating
+):
+    current = np.array([20, 40]) if uprating is None else np.array([20_000, 40_000])
+    amounts = {2023: current / 2, 2024: current, 2026: current * 2}
+    people = one_person_households([30, 40]).assign(
+        household_weight=[100, 200],
+        **{f"{source}__{year}": values for year, values in amounts.items()},
+    )
+    reform = {"gov.irs.deductions.standard.amount.SINGLE": {"2024-01-01": 1234}}
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="NV", reform=reform)
+    projected = current
+    if uprating is not None:
+        soi = sim.tax_benefit_system.parameters.calibration.gov.irs.soi
+        index = getattr(soi, uprating)
+        projected = current * (index("2025-01-01") / index("2024-01-01"))
+    if source == "employment_income":
+        assert round(projected[0]) == 20_987
+
+    def assert_input_parity(household_ids):
+        for year, values in {2025: projected, **amounts}.items():
+            for arm in (sim, sim.baseline):
+                for name in (source, canonical):
+                    np.testing.assert_allclose(
+                        arm.calculate(name, year).values,
+                        values[household_ids],
+                        rtol=1e-6,
+                    )
+
+    assert_input_parity([0, 1])
+    sim.subsample(n=1, seed=1, time_period=YEAR)
+    assert sim.calculate("household_weight", YEAR).tolist() == [300]
+    assert_input_parity(sim.calculate("household_id", YEAR).values.astype(int))
+
+
+@pytest.mark.parametrize(
+    ("source", "canonical"),
+    [(source, canonical) for source, canonical, _ in PRE_RESPONSE_INPUT_CASES],
+)
+def test_identical_pre_response_inputs_coalesce_by_period(source, canonical):
+    people = one_person_households([30, 40]).assign(
+        **{
+            source: [20, 40],
+            f"{canonical}__year:{YEAR}": [20.0, 40.0],
+            f"{source}__{YEAR - 1}": [10, 30],
+        }
+    )
+    prepared = prepare_flat_file(people, year=YEAR, state="NV")
+    assert not any(column.startswith(f"{source}__") for column in prepared)
+    assert prepared[f"{canonical}__{YEAR}"].tolist() == [20, 40]
+    assert prepared[f"{canonical}__{YEAR - 1}"].tolist() == [10, 30]
+
+
+@pytest.mark.parametrize(
+    ("source", "canonical"),
+    [(source, canonical) for source, canonical, _ in PRE_RESPONSE_INPUT_CASES],
+)
+def test_conflicting_pre_response_inputs_are_refused(source, canonical):
+    supplied = f"{source}__{YEAR - 1}"
+    pre_response = f"{canonical}__{YEAR - 1}"
+    people = one_person_households([30, 40]).assign(
+        **{supplied: [20, 40], pre_response: [20, 30]}
+    )
+    with pytest.raises(ValueError, match=f"{supplied} and {pre_response} disagree"):
+        prepare_flat_file(people, year=YEAR, state="NV")
+
+
 def test_subsampling_a_flat_file_keeps_its_reform_baseline():
     # Core's subsample draws by input weight, so the file supplies one.
     people = one_person_households([30, 40]).assign(household_weight=[100, 200])
@@ -1357,16 +1505,32 @@ def test_subsampling_keeps_geography_overridden_after_loading(
 
 
 @pytest.mark.parametrize("column", ["person_tax_unit_role__2024", "role"])
-def test_the_loader_reads_role_columns(column):
-    people = one_person_households([30, 40]).assign(**{column: ["member", "invalid"]})
+@pytest.mark.parametrize("role", ["member", 0])
+def test_recognized_role_assignments_survive_weighted_subsampling(column, role):
+    people = one_person_households([30, 40]).assign(
+        household_weight=[100, 200], **{column: role}
+    )
     sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
-    roles = sim.populations["tax_unit"].members_role
-    assert [getattr(role, "key", None) for role in roles] == ["member", None]
+    assert [role.key for role in sim.populations["tax_unit"].members_role] == [
+        "member",
+        "member",
+    ]
+    sim.subsample(n=1, seed=1, time_period=YEAR)
+    assert sim.calculate("household_weight", YEAR).tolist() == [300]
+    assert [role.key for role in sim.populations["tax_unit"].members_role] == ["member"]
+
+
+@pytest.mark.parametrize("column", ["person_tax_unit_role__2024", "role"])
+@pytest.mark.parametrize("roles", [["member", "invalid"], ["member", None], [0, 1]])
+def test_unrecognized_role_assignments_are_refused_in_preparation(column, roles):
+    people = one_person_households([30, 40]).assign(**{column: roles})
+    with pytest.raises(ValueError, match=f"{column.split('__')[0]}.*unrecognized"):
+        prepare_flat_file(people, year=YEAR, state="MS")
 
 
 @pytest.mark.parametrize("dtype", [object, "string"])
 def test_identical_dated_role_columns_coalesce(dtype):
-    roles = ["member", "invalid"]
+    roles = ["member", "member"]
     people = one_person_households([30, 40]).assign(
         person_tax_unit_role__2024=pd.Series(roles, dtype=object),
         person_tax_unit_role__2025=pd.Series(roles, dtype=dtype),
@@ -1394,15 +1558,38 @@ class research_payment(Variable):
     definition_period = periods.YEAR
 
 
-def test_assignment_clears_a_custom_formula_reading_a_territory_flag():
-    class research_territory_payment(Variable):
-        value_type = int
-        entity = Person
-        label = "Research territory payment"
-        definition_period = periods.YEAR
+def _alias_territory_payment(person, period, parameters):
+    state_variable = "PR"
+    return person.household(state_variable, period) * 100
 
-        def formula(person, period, parameters):
-            return person.household(variable_name="PR", period=period) * 100
+
+def _unavailable_territory_payment():
+    namespace = {}
+    code = compile(
+        "def make_formula(state_variable):\n"
+        "    def formula(person, period, parameters):\n"
+        "        def read_state():\n"
+        "            return person.household(state_variable, period)\n"
+        "        return read_state() * 100\n"
+        "    return formula\n",
+        "<generated territory formula>",
+        "exec",
+    )
+    exec(code, namespace)
+    formula = namespace["make_formula"]("PR")
+    with pytest.raises(OSError):
+        getsource(formula)
+    return formula
+
+
+@pytest.mark.parametrize("source", ["alias", "unavailable"])
+def test_assignment_clears_an_unaudited_custom_formula(source, caplog):
+    class research_territory_payment(research_payment):
+        formula = (
+            _alias_territory_payment
+            if source == "alias"
+            else _unavailable_territory_payment()
+        )
 
     system = CountryTaxBenefitSystem()
     system.add_variable(research_territory_payment)
@@ -1418,6 +1605,63 @@ def test_assignment_clears_a_custom_formula_reading_a_territory_flag():
 
     assert recorded.calculate("research_territory_payment", YEAR).tolist() == [100]
     assert assigned.calculate("research_territory_payment", YEAR).tolist() == [0]
+    assert "unaudited formula inputs: research_territory_payment" in caplog.text
+
+
+@pytest.mark.parametrize("explicit_system", [False, True])
+def test_state_assignment_checks_replacements_of_audited_formulas(explicit_system):
+    class tax_unit_household_id(Variable):
+        value_type = float
+        entity = TaxUnit
+        label = "Tax unit household ID"
+        definition_period = periods.YEAR
+
+        def formula(tax_unit, period, parameters):
+            territory = "PR"
+            state = tax_unit.members.household(territory, period)
+            return tax_unit.value_from_first_person(state) * 100
+
+    people = one_person_households([40]).assign(tax_unit_household_id=100)
+    options = {"year": YEAR, "state": "MS"}
+    if explicit_system:
+        system = CountryTaxBenefitSystem()
+        system.update_variable(tax_unit_household_id)
+        sim = pe.us.flat_file_microsimulation(
+            people, tax_benefit_system=system, **options
+        )
+        assert sim.calculate("tax_unit_household_id", YEAR).tolist() == [0]
+        return
+
+    calls = []
+
+    class ReplaceHouseholdId:
+        @staticmethod
+        def apply(system):
+            calls.append(1)
+            system.update_variable(tax_unit_household_id)
+
+    with pytest.raises(ValueError, match="unaudited formulas.*tax_unit_household_id"):
+        pe.us.flat_file_microsimulation(people, reform=ReplaceHouseholdId, **options)
+    assert calls == [1]
+
+
+def test_state_assignment_refuses_unaudited_structural_formulas():
+    class person_id(Variable):
+        value_type = int
+        entity = Person
+        label = "Person ID"
+        definition_period = periods.YEAR
+
+        def formula(person, period, parameters):
+            return person.household("state_fips", period)
+
+    system = CountryTaxBenefitSystem()
+    system.update_variable(person_id)
+    people = one_person_households([40]).assign(person_id=501)
+    with pytest.raises(ValueError, match="audited structural inputs.*person_id"):
+        pe.us.flat_file_microsimulation(
+            people, year=YEAR, state="MS", tax_benefit_system=system
+        )
 
 
 def test_the_loader_logs_a_column_that_only_the_reform_registers(caplog):
