@@ -1,5 +1,6 @@
 """Validate person-level flat files and run them through the bundled US model."""
 
+import inspect
 import logging
 from collections.abc import Iterable
 from enum import Enum
@@ -682,6 +683,30 @@ class _LocalEnumSignature(NamedTuple):
     source: str
     name: str
     members: tuple[tuple[str, object, object], ...]
+    behaviour: tuple
+
+
+# Core's encoder and lookup, and the hooks that create, initialise, compare
+# and find members. Core recreates a variable file's local enum in each
+# registry, but every copy shares these objects with the bundled class.
+_ENUM_BEHAVIOUR = (
+    "encode",
+    "_get_sorted_lookup_arrays",
+    "__new__",
+    "_new_member_",
+    "__init__",
+    "__eq__",
+    "__hash__",
+    "_missing_",
+)
+
+
+def _enum_behaviour(enum) -> tuple:
+    hooks = []
+    for name in _ENUM_BEHAVIOUR:
+        hook = inspect.getattr_static(enum, name, None)
+        hooks.append((name, getattr(hook, "__func__", hook)))
+    return type(enum), enum.__bases__, tuple(hooks)
 
 
 class _FormulaSignature(NamedTuple):
@@ -722,6 +747,9 @@ def _local_enum_signature(formula, enum) -> Optional[_LocalEnumSignature]:
             (name, member.value, getattr(member, "index", None))
             for name, member in enum.__members__.items()
         ),
+        # A replacement can match the source, name and members, and even be
+        # installed on the declaring class, while encoding values its own way.
+        _enum_behaviour(enum),
     )
 
 

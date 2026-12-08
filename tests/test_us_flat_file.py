@@ -1360,8 +1360,9 @@ def test_explicit_system_checks_local_provider_enum_binding(
     assert f"unaudited formula inputs: {name}" in caplog.text
 
 
+@pytest.mark.parametrize("on_declaring_class", [False, True])
 def test_foreign_provider_enum_cannot_claim_the_declaring_module(
-    provider_system, monkeypatch, caplog
+    provider_system, monkeypatch, caplog, on_declaring_class
 ):
     name = "ks_ccap_rate_group"
     variable = provider_system.variables[name]
@@ -1380,7 +1381,15 @@ def test_foreign_provider_enum_cannot_claim_the_declaring_module(
     monkeypatch.setattr(foreign_enum, "encode", classmethod(encode_as_default))
     monkeypatch.setattr(variable, "possible_values", foreign_enum)
     monkeypatch.setattr(variable, "default_value", foreign_enum.GROUP_3)
-    monkeypatch.setitem(variable.get_formula().__globals__, enum.__name__, foreign_enum)
+    formula = variable.get_formula()
+    monkeypatch.setitem(formula.__globals__, enum.__name__, foreign_enum)
+    if on_declaring_class:
+        # The replacement then has the declaring class's source, name,
+        # members and enum attribute; only its encoder differs.
+        declaring_class = formula.__globals__[
+            formula.__code__.co_qualname.split(".")[0]
+        ]
+        monkeypatch.setattr(declaring_class, "possible_values", foreign_enum)
 
     people = one_person_households([5]).assign(ks_ccap_rate_group="GROUP_1")
     sim = pe.us.flat_file_microsimulation(
