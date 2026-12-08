@@ -410,13 +410,12 @@ def test_divide_leaves_out_the_share_of_a_member_with_no_target_link():
     assert mapped["value"].tolist() == [50.0]
 
 
-def _one_tax_unit(households, values: dict, weights=None, as_object=False) -> dict:
+def _one_tax_unit(households, values: dict, weights=None) -> dict:
     """Tables for tax unit 7, whose members link to ``households``.
 
     ``values`` maps a column name to the tax unit's amount, kept as given so
     integer, Decimal and other dtypes reach map_to_entity unchanged; Decimal
-    amounts, and every amount when ``as_object`` is set, sit in object
-    columns. A household link of None leaves that member without a household.
+    amounts sit in object columns. A household link of None leaves that member without a household.
     """
     person = pd.DataFrame(
         {
@@ -430,7 +429,7 @@ def _one_tax_unit(households, values: dict, weights=None, as_object=False) -> di
     for column, amount in values.items():
         tax_unit[column] = pd.Series(
             [amount],
-            dtype=object if as_object or isinstance(amount, Decimal) else None,
+            dtype=object if isinstance(amount, Decimal) else None,
         )
     linked = sorted({h for h in households if h is not None})
     household = pd.DataFrame({"household_id": linked, "household_weight": 1.0})
@@ -476,6 +475,7 @@ def test_divide_keeps_decimal_amounts_when_a_member_has_no_target():
     data = _one_tax_unit([1, None], {"value": Decimal("100.00")})
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     assert mapped["value"].tolist() == [Decimal("50.00")]
+    assert isinstance(mapped["value"].iat[0], Decimal)
 
 
 def test_divide_counts_members_not_their_weights():
@@ -539,6 +539,7 @@ def test_divide_gives_nothing_from_a_source_with_no_id():
         }
         mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
         assert mapped["value"].tolist() == [expected]
+        assert isinstance(mapped["value"].iat[0], type(expected))
 
 
 def test_divide_keeps_large_target_ids_distinct_with_a_memberless_source():

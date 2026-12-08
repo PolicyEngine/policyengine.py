@@ -122,12 +122,10 @@ def map_to_entity(
             - For person → group: 'sum' (aggregate), 'first' (take first value)
             - For group → person: 'project' (broadcast), 'divide' (split equally)
             - For group → group: 'sum', 'first', 'project', 'divide'
-              'divide' splits each source value equally among its members and
-              gives each member's share to that member's target group. In exact
-              arithmetic this matches group → person 'divide' followed by
-              person → group 'sum'. Totals can differ by the order in which
-              shares add, and can round or overflow. Members with no target
-              link count but pass their share to no target.
+              'divide' divides each source value by its member count and
+              sums the resulting shares by target group. Members with no
+              target link count but pass their share to no target. Totals
+              can round or overflow.
 
     Returns:
         MicroDataFrame: The mapped data at the target entity level
