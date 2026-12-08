@@ -427,9 +427,12 @@ def _expand_us_short_county(
         return constraints
     suf_i = int(s)
     from microcosm.geo.countries.us import (
+        CT_PLANNING_REGION_TO_LEGACY_COUNTY_FIPS,
         OUTLYING_TERRITORY_COUNTY_FIPS,
         STATE_CODE_TO_FIPS,
         STATE_FULL_NAME_TO_FIPS,
+        _known_zcta_set,
+        _unpopulated_zcta_jurisdictions,
         load_us_spine,
     )
 
@@ -471,7 +474,9 @@ def _expand_us_short_county(
 
     # 2. Otherwise check sibling constraints (e.g. in_nyc=True or cross-state ZIP).
     other = {k: v for k, v in constraints.items() if k != "county_fips"}
-    if not other:
+    if not other or not any(
+        not (isinstance(v, bool) and v is False) for v in other.values()
+    ):
         return constraints
     import numpy as np
 
@@ -482,18 +487,54 @@ def _expand_us_short_county(
         for cf_i in cf_vals.tolist()
         if cf_i >= 1000 and int(cf_i) % 1000 == suf_i
     }
-    for tcf in OUTLYING_TERRITORY_COUNTY_FIPS:
-        ti = int(tcf)
+    for extra_cf in (
+        *CT_PLANNING_REGION_TO_LEGACY_COUNTY_FIPS.keys(),
+        *OUTLYING_TERRITORY_COUNTY_FIPS,
+    ):
+        ti = int(extra_cf)
         if ti % 1000 == suf_i:
             cand_set.add(ti // 1000)
     cand_states = sorted(cand_set)
+    matches: list[tuple[int, str]] = []
     for sf_cand in cand_states:
         cf_cand = f"{sf_cand:02d}{suf_i:03d}"
         try:
             resolver.resolve({**other, "county_fips": cf_cand})
-            return {**constraints, "county_fips": cf_cand}
+            matches.append((sf_cand, cf_cand))
         except GeographyConflictError:
             continue
+    if len(matches) == 1:
+        return {**constraints, "county_fips": matches[0][1]}
+    if len(matches) > 1:
+        known_zctas = _known_zcta_set(getattr(resolver, "_spine_path", None))
+        unpop_zctas = _unpopulated_zcta_jurisdictions(
+            getattr(resolver, "_spine_path", None)
+        )
+        has_exact = bool(
+            other.get("zcta") is not None and str(other.get("zcta")).strip()
+        )
+        zip_is_prefix = False
+        raw_z = other.get("zip_code")
+        if raw_z is not None and not isinstance(raw_z, bool):
+            zs = str(raw_z).strip()
+            if zs.isascii() and zs.isdigit():
+                zi = int(zs)
+                if zi in known_zctas or zi in unpop_zctas:
+                    has_exact = True
+                elif 1 <= zi <= 99950:
+                    zip_is_prefix = True
+        has_zip3 = bool(
+            other.get("three_digit_zip_code") is not None
+            and str(other.get("three_digit_zip_code")).strip()
+        )
+        if (has_zip3 and not has_exact) or (zip_is_prefix and not has_exact):
+            raise GeographyConflictError(
+                f"Ambiguous 3-digit ZIP prefix constraints with short "
+                f"county_fips={s!r} span multiple states "
+                f"({', '.join(cf_m for _, cf_m in matches)}); supply "
+                "state_code or 5-digit county_fips."
+            )
+        return {**constraints, "county_fips": matches[0][1]}
     return constraints
 
 
@@ -531,13 +572,22 @@ def resolve_household_geography(
     constraints = _decode_country_enum_constraints(
         country, {k: household[k] for k in geo_keys}
     )
+    expanded_short_cf: str | None = None
     if country.lower() == "us" and "county_fips" in constraints:
+        orig_cf = constraints.get("county_fips")
         constraints = _expand_us_short_county(constraints, resolver)
+        if constraints.get("county_fips") != orig_cf:
+            expanded_short_cf = str(constraints["county_fips"])
     resolved = resolver.resolve(constraints)
 
     out = dict(household)
     if resolved.is_passthrough or not model_supports_anchor:
-        # Preserve passthrough territory fields or pre-spine model inputs.
+        # Preserve passthrough territory fields or pre-spine model inputs,
+        # forwarding the validated 5-digit county_fips when expanded from a short suffix.
+        if expanded_short_cf is not None:
+            out["county_fips"] = str(
+                resolved.attributes.get("county_fips") or expanded_short_cf
+            )
         return out, resolved
 
     country_norm = country.lower()

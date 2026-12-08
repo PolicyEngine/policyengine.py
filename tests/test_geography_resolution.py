@@ -488,3 +488,27 @@ def test_us_short_county_fips_with_state_resolves_in_wrapper():
     assert res_hh is not None
     assert res_hh.attributes["county_fips"] == "36061"
     assert norm["block_geoid"].startswith("36061")
+
+
+def test_us_round49_short_county_ambiguity_ct_and_forwarding():
+    """Round 49 #1-#3: ambiguous ZIP3+suffix rejects, CT planning region suffix resolves, pre-spine forwards 5-digit FIPS."""
+    # #1: ZIP3 028 spans MA 25005 and RI 44005 -> ambiguous, must reject.
+    with pytest.raises(GeographyConflictError):
+        resolve_geography("us", {"three_digit_zip_code": "028", "county_fips": "005"})
+
+    # #2: ZIP3 063 + CT planning-region short suffix '130' -> 09130 (legacy 09011).
+    res_ct = resolve_geography(
+        "us", {"three_digit_zip_code": "063", "county_fips": "130"}
+    )
+    assert res_ct.anchor == "090116501001003"
+    assert res_ct.attributes["county_fips"] == "09011"
+
+    # #3: Pre-spine model_supports_anchor=False forwards validated 5-digit county_fips.
+    norm_legacy, res_legacy = resolve_household_geography(
+        "us",
+        {"state_code": "NY", "county_fips": "061", "bedrooms": 2},
+        model_supports_anchor=False,
+    )
+    assert res_legacy is not None
+    assert res_legacy.attributes["county_fips"] == "36061"
+    assert norm_legacy["county_fips"] == "36061"
