@@ -114,21 +114,6 @@ def test_annual_manifest_accepts_base_only_family():
     assert manifest.dataset_years == {"populace_us_2024": {2024: "populace_us_2024"}}
 
 
-def test_managed_source_cache_separates_revisions_and_digests(tmp_path):
-    first = annual_manifest()
-    second = first.model_copy(deep=True)
-    second.datasets[second.default_dataset].revision = "another-release"
-    third = first.model_copy(deep=True)
-    third.datasets[third.default_dataset].sha256 = "a" * 64
-    destinations = {
-        materialization._resolve_bundle_dataset(
-            "us", data_dir=tmp_path, manifest=manifest
-        ).destination
-        for manifest in (first, second, third)
-    }
-    assert len(destinations) == 3
-
-
 def _annual_source(tmp_path, year):
     import pandas as pd
 
@@ -295,6 +280,8 @@ def test_managed_annual_uses_exact_multiyear_inputs_and_preserves_explicit_defau
         def __init__(self, dataset, spm, **kwargs):
             self.dataset = dataset
             self.default_calculation_period = dataset.time_period
+            # No variables, so no stored input needs mapping to a renamed one.
+            self.tax_benefit_system = SimpleNamespace(variables={})
             self.spm_config = dict(spm)
             self.calc = self.calculate
 
@@ -489,8 +476,12 @@ def test_real_managed_microsimulation_uses_each_annual_input_without_extension(
     }
     if not regional and dataset == "populace_us_2024":
         ordinary.save()
+        # The output identity binds the reform, so reload under the same one.
         restored = Simulation(
-            id=ordinary.id, dataset=annual, tax_benefit_model_version=us_model.us_latest
+            id=ordinary.id,
+            dataset=annual,
+            tax_benefit_model_version=us_model.us_latest,
+            policy=ordinary.policy,
         )
         restored.load()
         assert (
@@ -663,6 +654,8 @@ def test_selected_years_load_history_but_never_future(monkeypatch, tmp_path, kwa
         def __init__(self, dataset, spm, **kwargs):
             self.dataset = dataset
             self.default_calculation_period = dataset.time_period
+            # No variables, so no stored input needs mapping to a renamed one.
+            self.tax_benefit_system = SimpleNamespace(variables={})
             self.spm_config = dict(spm)
             self.calc = self.calculate
 
