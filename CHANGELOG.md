@@ -1,3 +1,12 @@
+## [6.23.1] - 2026-12-08
+
+### Fixed
+
+- Assign quantile groups using exact cumulative weights derived from the stored binary floating-point values. Household grouping uses the finite survey weight and household size factors before their product is rounded for reporting. Tie blocks ending at a cutoff stay in that group, and cumulative weight sums cannot overflow during group assignment. Computed grouping requires a positive total effective weight across all rows and, when finite rankings exist, across the finite rankings. For households, these checks use the rounded product. Decile impact means handle extreme finite weights and incomes, and out-of-range counts and changes raise errors. Intra-decile proportions use exact weight sums when floating-point sums risk overflow or a category with positive weight has a computed share below the smallest normal float. Income changes that overflow to negative infinity count toward the share losing more than 5%.
+- Keep maintenance-script imports from changing `sys.path` or `os.environ` after PolicyEngine loads, preserving the test suite's installed metadata lookup. Bundle commands select their own checkout's helpers and runtime, restore temporary import settings, and let the certification snapshot subprocess load the country models. The import guard also checks that `certify_data_release.py` leaves the interpreter unchanged when it first loads PolicyEngine with country imports enabled.
+- Group-to-group `map_to_entity(how="divide")` divides each source value by its member count and sums the resulting shares by target group. Target totals can round or overflow. A $100 tax unit whose two members share one household now contributes $100 to that household instead of $50.
+
+
 ## [6.23.0] - 2026-12-07
 
 ### Removed
