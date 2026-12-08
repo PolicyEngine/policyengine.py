@@ -4,13 +4,16 @@ import ast
 import dis
 from hashlib import sha256
 from importlib import import_module
+from inspect import getsource
 from pathlib import Path
+from textwrap import dedent
 from types import CodeType, FunctionType, ModuleType
 
 import pytest
 
 pytest.importorskip("policyengine_us")
 
+from policyengine_core import periods  # noqa: E402
 from policyengine_us.model_api import STATES  # noqa: E402
 from policyengine_us.system import COUNTRY_DIR, system  # noqa: E402
 
@@ -22,6 +25,7 @@ from policyengine.tax_benefit_models.us._state_classification import (  # noqa: 
 
 # Source declaration inventories from policyengine-us 2.2.2. Record the
 # sorted variable-name digests rather than duplicating thousands of names.
+# Formula bodies and effective dates can change without changing either digest.
 _VARIABLE_DECLARATIONS = (
     5158,
     "6383fd95fa37ca5f70145b599c39ae99444edde2bac8f12d3c502d25e2402c52",
@@ -132,6 +136,8 @@ def _formula_references(formula):
     A literal matching a registered variable is conservatively treated as a
     read. Follow model-defined helpers without calling them or evaluating a
     formula. Nested code shares the outer function's module globals.
+    Relative local imports and dynamically constructed references can escape
+    this static trace.
     """
     strings = set()
     helpers = set()
@@ -217,14 +223,15 @@ def test_state_assignment_overrides_are_audited_transitively():
         STATE_ASSIGNMENT_PROVIDER_INPUTS.keys()
         | STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.keys()
     )
-    for name, known_inputs in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.items():
+    for name, direct_inputs in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.items():
+        assert _variable_references(system.variables[name]) == direct_inputs
         dependencies = _transitive_references(name)
         assert not dependencies & _STATE_IDENTIFIERS, (name, dependencies)
-        assert dependencies == known_inputs, (name, dependencies)
-        assert all(
-            system.variables[dependency].is_input_variable()
-            for dependency in dependencies
-        )
+        leaves = dependencies - STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.keys()
+        for dependency in leaves:
+            variable = system.variables[dependency]
+            assert variable.is_input_variable(), (name, dependency)
+            assert variable.defined_for is None, (name, dependency)
 
     # Explicit provider values describe the care location even when the
     # fallback formula uses the assigned household's state or county.
@@ -238,6 +245,63 @@ def test_state_assignment_overrides_are_audited_transitively():
     assert system.variables["or_erdc_provider_area"].is_input_variable()
     for name in STATE_ASSIGNMENT_PROVIDER_INPUTS.keys() - {"or_erdc_provider_area"}:
         assert _transitive_references(name) & _STATE_IDENTIFIERS
+
+
+def test_observed_totals_match_their_audited_fixed_definitions():
+    from policyengine.tax_benefit_models.us._state_classification import (
+        STATE_ASSIGNMENT_OBSERVED_ADDS,
+    )
+
+    for name, (_, adds) in STATE_ASSIGNMENT_OBSERVED_ADDS.items():
+        variable = system.variables[name]
+        assert variable.adds == list(adds), name
+        assert variable.subtracts is variable.defined_for is variable.end is None, name
+        assert variable.definition_period == periods.YEAR, name
+        assert not variable.formulas, name
+
+    care = system.variables["care_expenses"]
+    assert care.adds is care.subtracts is care.defined_for is care.end is None
+    assert care.definition_period == periods.YEAR
+    assert tuple(care.formulas) == ("0001-01-01",)
+    actual = dedent(getsource(care.get_formula()))
+    expected = """\
+def formula(person, period, parameters):
+    return person("pre_subsidy_care_expenses", period)
+"""
+    assert ast.dump(ast.parse(actual)) == ast.dump(ast.parse(expected))
+
+
+def test_snap_source_list_fixed_observed_totals_are_audited():
+    def observed_sum(name):
+        variable = system.variables[name]
+        if variable.defined_for is not None or variable.formulas:
+            return None
+        if variable.is_input_variable():
+            return set()
+        if any(
+            terms is not None and not isinstance(terms, list)
+            for terms in (variable.adds, variable.subtracts)
+        ):
+            return None
+        totals = {name}
+        for component in (variable.adds or []) + (variable.subtracts or []):
+            nested = observed_sum(component)
+            if nested is None:
+                return None
+            totals.update(nested)
+        return totals
+
+    sources = system.parameters.gov.usda.snap.income.sources
+    parameters = (sources.earned, sources.unearned, sources.unearned_spm_unit)
+    observed = set().union(
+        *(
+            observed_sum(name) or set()
+            for parameter in parameters
+            for name in parameter("2024-01-01")
+        )
+    )
+    assert {"social_security", "pension_income", "interest_income"} <= observed
+    assert observed <= STATE_ASSIGNMENT_OVERRIDES.keys()
 
 
 def test_state_audit_follows_model_helpers_and_variable_dependencies():

@@ -1,11 +1,13 @@
 """Validate person-level flat files and run them through the bundled US model."""
 
 import logging
+import sys
 from collections.abc import Iterable
 from enum import Enum
+from functools import cache
 from numbers import Number
-from types import CodeType, FunctionType
-from typing import Optional, Union
+from types import CodeType, FunctionType, MappingProxyType
+from typing import NamedTuple, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -666,51 +668,164 @@ def _code_names(code: CodeType) -> Iterable[str]:
             yield from _code_names(constant)
 
 
-def _same_bundled_formula(formula, bundled) -> bool:
-    if formula is bundled:
-        return True
-    # Core reuses compiled variable code across systems, but executes it
-    # in separate modules. Require the original code and its bindings.
-    return (
+class _LocalEnumSignature(NamedTuple):
+    source: str
+    name: str
+    members: tuple[tuple[str, object], ...]
+
+
+class _FormulaSignature(NamedTuple):
+    code: CodeType
+    closure: object
+    defaults: object
+    kwdefaults: object
+    builtins: object
+    bindings: tuple[tuple[str, object], ...]
+
+
+class _OverrideSignature(NamedTuple):
+    definition: tuple
+    formulas: tuple[tuple[object, _FormulaSignature], ...]
+
+
+def _local_enum_signature(formula, enum) -> Optional[_LocalEnumSignature]:
+    if not isinstance(enum, type) or not issubclass(enum, Enum):
+        return None
+    module = sys.modules.get(enum.__module__)
+    source = formula.__code__.co_filename
+    if (
+        module is None
+        or vars(module) is not formula.__globals__
+        or getattr(module, "__file__", None) != source
+    ):
+        return None
+    return _LocalEnumSignature(
+        source,
+        enum.__qualname__,
+        tuple((name, member.value) for name, member in enum.__members__.items()),
+    )
+
+
+def _formula_signature(formula, possible_values) -> _FormulaSignature:
+    local_enum = _local_enum_signature(formula, possible_values)
+    bindings = []
+    for name in dict.fromkeys(_code_names(formula.__code__)):
+        binding = formula.__globals__.get(name)
+        if local_enum is not None and binding is possible_values:
+            binding = local_enum
+        bindings.append((name, binding))
+    return _FormulaSignature(
+        formula.__code__,
+        formula.__closure__,
+        formula.__defaults__,
+        formula.__kwdefaults__,
+        formula.__builtins__,
+        tuple(bindings),
+    )
+
+
+def _same_bundled_formula(formula, bundled: _FormulaSignature, possible_values) -> bool:
+    # Core shares compiled code across registries. It executes each variable
+    # file in a separate module, recreating its local enum classes.
+    if not (
         isinstance(formula, FunctionType)
-        and isinstance(bundled, FunctionType)
-        and formula.__code__ is bundled.__code__
-        and formula.__closure__ is bundled.__closure__
-        and formula.__defaults__ is bundled.__defaults__
-        and formula.__kwdefaults__ is bundled.__kwdefaults__
-        and formula.__builtins__ is bundled.__builtins__
-        and all(
-            formula.__globals__.get(name) is bundled.__globals__.get(name)
-            for name in _code_names(bundled.__code__)
-        )
+        and formula.__code__ is bundled.code
+        and formula.__closure__ is bundled.closure
+        and formula.__defaults__ is bundled.defaults
+        and formula.__kwdefaults__ is bundled.kwdefaults
+        and formula.__builtins__ is bundled.builtins
+    ):
+        return False
+    for name, expected in bundled.bindings:
+        actual = formula.__globals__.get(name)
+        if isinstance(expected, _LocalEnumSignature):
+            if actual is not possible_values or (
+                _local_enum_signature(formula, actual) != expected
+            ):
+                return False
+        elif actual is not expected:
+            return False
+    return True
+
+
+def _override_definition(variable) -> tuple:
+    # Copy the declarative terms out of the registry so later mutations of
+    # a variable or its lists cannot change the trusted definition.
+    adds, subtracts = (
+        (type(terms), tuple(terms) if isinstance(terms, list) else terms)
+        for terms in (variable.adds, variable.subtracts)
+    )
+    return (
+        adds,
+        subtracts,
+        variable.defined_for,
+        variable.end,
+        variable.definition_period,
+    )
+
+
+@cache
+def _bundled_override_signatures():
+    from policyengine_us.system import CountryTaxBenefitSystem
+
+    # Build independently of the exported US registry, which callers can
+    # modify before preparation or even before the first flat-file call.
+    variables = CountryTaxBenefitSystem().variables
+    return MappingProxyType(
+        {
+            name: _OverrideSignature(
+                _override_definition(variable),
+                tuple(
+                    (
+                        date,
+                        _formula_signature(
+                            formula, getattr(variable, "possible_values", None)
+                        ),
+                    )
+                    for date, formula in variable.formulas.items()
+                ),
+            )
+            for name in STATE_ASSIGNMENT_OVERRIDES
+            if (variable := variables.get(name)) is not None
+        }
     )
 
 
 def _can_keep_in_assigned_state(name: str, variables) -> bool:
-    from policyengine_us.system import system
-
     variable = variables.get(name)
     if variable is None:
         return False
     if variable.is_input_variable():
         return True
-    if name not in STATE_ASSIGNMENT_OVERRIDES:
-        return False
+    return _matches_bundled_override(name, variables)
 
-    bundled = system.variables.get(name)
+
+def _matches_bundled_override(name: str, variables) -> bool:
+    variable = variables.get(name)
+    if variable is None or name not in STATE_ASSIGNMENT_OVERRIDES:
+        return False
+    bundled = _bundled_override_signatures().get(name)
     if bundled is None:
         return False
     return (
-        variable.adds == bundled.adds
-        and variable.subtracts == bundled.subtracts
-        and variable.defined_for == bundled.defined_for
-        and variable.formulas.keys() == bundled.formulas.keys()
+        _override_definition(variable) == bundled.definition
+        and len(variable.formulas) == len(bundled.formulas)
         and all(
-            _same_bundled_formula(formula, bundled.formulas[date])
-            for date, formula in variable.formulas.items()
+            _same_bundled_formula(
+                variable.formulas.get(date),
+                formula,
+                getattr(variable, "possible_values", None),
+            )
+            for date, formula in bundled.formulas
         )
         and all(
-            dependency in variables and variables[dependency].is_input_variable()
+            (
+                _matches_bundled_override(dependency, variables)
+                if dependency in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES
+                else dependency in variables
+                and variables[dependency].is_input_variable()
+                and variables[dependency].defined_for is None
+            )
             for dependency in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.get(name, ())
         )
     )
@@ -814,8 +929,9 @@ def prepare_flat_file(
     code as `state` to assign every household to that state and clear their
     recorded locations. Both modes clear stored state flags and designated
     state lookups. State assignment also clears residence inputs and
-    formula overrides outside the audited set. It retains pure inputs
-    outside those geography and state rules.
+    formula overrides outside the audited set. The audited set includes
+    reported income totals and child-care provider areas. Pure inputs
+    outside those geography and state rules also stay fixed.
     """
     from policyengine_us.system import system
 
@@ -911,8 +1027,10 @@ def flat_file_microsimulation(
     before calling this helper. Extra arguments go to the US Microsimulation
     constructor. A supplied `reform` is applied once, and `sim.baseline`
     retains the starting system's policy, the same normalized inputs and
-    the same resolved SPM selection. State assignment refuses a reform
-    that makes a retained input an unaudited formula override.
+    the same resolved SPM selection. State assignment checks any audited
+    overrides on the explicit and effective systems against independent
+    bundled definitions. It refuses a run if the effective policy makes a
+    retained override unaudited, including through changed dependencies.
 
     After state assignment, pass `spm={"geography_kind": "national"}` to
     calculate national SPM thresholds. The simulation's `policyengine_bundle`
@@ -956,6 +1074,9 @@ def flat_file_microsimulation(
         spm=resolve_spm_selection(spm),
         **kwargs,
     )
+    # The US constructor appends pre-response names that Core may already
+    # have recorded while loading the flat file.
+    microsim.input_variables = list(dict.fromkeys(microsim.input_variables))
     if fips is not None:
         # Inspect the policy Core actually built, including formula changes
         # from the caller's reform and the US constructor's structural reforms.

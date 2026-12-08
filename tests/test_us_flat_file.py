@@ -13,6 +13,7 @@ pytest.importorskip("policyengine_us")
 
 from policyengine_core import periods  # noqa: E402
 from policyengine_core.data import Dataset  # noqa: E402
+from policyengine_core.model_api import Enum as ModelEnum  # noqa: E402
 from policyengine_core.model_api import Variable  # noqa: E402
 from policyengine_us import Microsimulation  # noqa: E402
 from policyengine_us.entities import Person, TaxUnit  # noqa: E402
@@ -1292,6 +1293,66 @@ def test_assignment_retains_supplied_provider_geography(name, period, value):
     assert prepared[column].eq(value).all()
 
 
+@pytest.fixture(scope="module")
+def provider_system():
+    return CountryTaxBenefitSystem()
+
+
+@pytest.mark.parametrize(
+    "state, name, period, value, fallback",
+    [
+        ("IL", "il_ccap_county_group", "2024-06", "GROUP_1A", "GROUP_2"),
+        ("KS", "ks_ccap_rate_group", "2024", "GROUP_1", "GROUP_3"),
+        ("OR", "or_erdc_provider_area", "2024-06", "AREA_A", "AREA_C"),
+        ("SD", "sd_cca_region", "2024-06", "URBAN", "RURAL"),
+        ("WA", "wa_wccc_center_region", "2024-06", "REGION_3", "REGION_1"),
+    ],
+    ids=["Illinois", "Kansas", "Oregon", "South Dakota", "Washington"],
+)
+def test_explicit_system_retains_provider_geography(
+    state, name, period, value, fallback, provider_system
+):
+    people = in_state(one_person_households([5]))
+    options = {"year": YEAR, "state": state, "tax_benefit_system": provider_system}
+    residence_only = pe.us.flat_file_microsimulation(people, **options)
+    with_provider = pe.us.flat_file_microsimulation(
+        people.assign(**{f"{name}__{period}": value}), **options
+    )
+
+    assert residence_only.calculate(name, period).tolist() == [fallback]
+    assert with_provider.calculate(name, period).tolist() == [value]
+
+
+@pytest.mark.parametrize("change", ["foreign_enum", "possible_values", "member_value"])
+def test_explicit_system_checks_local_provider_enum_binding(
+    change, provider_system, monkeypatch, caplog
+):
+    name = "ks_ccap_rate_group"
+    variable = provider_system.variables[name]
+    enum = variable.possible_values
+    if change in {"foreign_enum", "possible_values"}:
+        foreign_enum = ModelEnum(
+            enum.__name__,
+            {member.name: member.value for member in enum},
+            module=__name__,
+        )
+        monkeypatch.setattr(variable, "possible_values", foreign_enum)
+        monkeypatch.setattr(variable, "default_value", foreign_enum.GROUP_3)
+    if change == "foreign_enum":
+        formula = variable.get_formula()
+        monkeypatch.setitem(formula.__globals__, enum.__name__, foreign_enum)
+    elif change == "member_value":
+        monkeypatch.setattr(enum.GROUP_1, "_value_", "Revised Group 1")
+
+    people = one_person_households([5]).assign(ks_ccap_rate_group="GROUP_1")
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="KS", tax_benefit_system=provider_system
+    )
+
+    assert name not in sim.get_input_variables()
+    assert f"unaudited formula inputs: {name}" in caplog.text
+
+
 @pytest.mark.parametrize("order", [(2023, 2024), (2024, 2023)])
 def test_a_moved_file_calculates_fallback_counties_independently(order):
     sim = pe.us.flat_file_microsimulation(
@@ -1477,6 +1538,21 @@ def test_response_inputs_match_in_both_arms_after_uprating_and_subsampling(
     sim.subsample(n=1, seed=1, time_period=YEAR)
     assert sim.calculate("household_weight", YEAR).tolist() == [300]
     assert_input_parity(sim.calculate("household_id", YEAR).values.astype(int))
+
+
+def test_input_variable_names_keep_their_first_occurrence():
+    people = one_person_households([30]).assign(
+        **{source: 20 for source, _, _ in PRE_RESPONSE_INPUT_CASES}
+    )
+    reform = {"gov.irs.deductions.standard.amount.SINGLE": {"2024-01-01": 1234}}
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="NV", reform=reform)
+
+    # Core snapshots the baseline before US appends the pre-response names.
+    baseline_names = sim.baseline.get_input_variables()
+    assert {canonical for _, canonical, _ in PRE_RESPONSE_INPUT_CASES} <= set(
+        baseline_names
+    )
+    assert sim.get_input_variables() == baseline_names
 
 
 @pytest.mark.parametrize(
@@ -1685,7 +1761,8 @@ def test_state_assignment_checks_replacements_of_audited_formulas(explicit_syste
     assert calls == [1]
 
 
-def test_state_assignment_refuses_unaudited_structural_formulas():
+@pytest.mark.parametrize("registry", ["singleton", "fresh"])
+def test_state_assignment_refuses_unaudited_structural_formulas(registry):
     class person_id(Variable):
         value_type = int
         entity = Person
@@ -1695,12 +1772,80 @@ def test_state_assignment_refuses_unaudited_structural_formulas():
         def formula(person, period, parameters):
             return person.household("state_fips", period)
 
-    system = CountryTaxBenefitSystem()
-    system.update_variable(person_id)
+    system = us_system if registry == "singleton" else CountryTaxBenefitSystem()
+    original = system.variables["person_id"]
+    data_modified = system.data_modified
     people = one_person_households([40]).assign(person_id=501)
-    with pytest.raises(ValueError, match="audited structural inputs.*person_id"):
+    try:
+        system.update_variable(person_id)
+        with pytest.raises(ValueError, match="audited structural inputs.*person_id"):
+            pe.us.flat_file_microsimulation(
+                people, year=YEAR, state="MS", tax_benefit_system=system
+            )
+    finally:
+        system.variables["person_id"] = original
+        system.data_modified = data_modified
+
+
+@pytest.mark.parametrize(
+    "income_columns",
+    [
+        (
+            "social_security",
+            "pension_income",
+            "interest_income",
+            "dividend_income",
+            "retirement_distributions",
+        ),
+        (
+            "tax_exempt_pension_income",
+            "taxable_pension_income",
+            "ordinary_dividend_income",
+            "tax_exempt_retirement_distributions",
+            "taxable_retirement_distributions",
+        ),
+    ],
+    ids=["reported-totals", "reported-subtotals"],
+)
+def test_assigned_snap_reads_reported_unearned_income_totals(income_columns):
+    # Age 70 is exempt from SNAP work rules. A working-age adult without
+    # dependents and without work hours fails the ABAWD time limit in
+    # Mississippi, and the model then prorates their income to zero.
+    people = in_state(one_person_households([70])).assign(
+        **{name: 1_200 * index for index, name in enumerate(income_columns, 1)}
+    )
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+
+    assert sim.calculate("snap_unearned_income", f"{YEAR}-01").tolist() == [1_500]
+
+
+@pytest.mark.parametrize("change", ["total", "subtotal", "pure_component"])
+def test_state_assignment_refuses_reformed_observed_income_definitions(change):
+    class pension_income(Variable):
+        adds = ["taxable_pension_income"]
+
+    class tax_exempt_pension_income(Variable):
+        adds = ["tax_exempt_private_pension_income"]
+
+    class tax_exempt_private_pension_income(Variable):
+        def formula(person, period, parameters):
+            return person.household("state_fips", period)
+
+    replacement = {
+        "total": pension_income,
+        "subtotal": tax_exempt_pension_income,
+        "pure_component": tax_exempt_private_pension_income,
+    }[change]
+
+    class ChangePensionDefinition:
+        @staticmethod
+        def apply(system):
+            system.update_variable(replacement)
+
+    people = one_person_households([40]).assign(pension_income=1_200)
+    with pytest.raises(ValueError, match="unaudited formulas.*pension_income"):
         pe.us.flat_file_microsimulation(
-            people, year=YEAR, state="MS", tax_benefit_system=system
+            people, year=YEAR, state="MS", reform=ChangePensionDefinition
         )
 
 
