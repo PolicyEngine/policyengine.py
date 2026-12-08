@@ -191,8 +191,71 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
 
         # Apply regional scoping if specified
         if simulation.scoping_strategy:
+            entity_data_for_scoping = dataset.data.entity_data
+            hh_for_scoping = entity_data_for_scoping.get("household")
+            if (
+                hh_for_scoping is not None
+                and "oa_code" in hh_for_scoping.columns
+                and len(hh_for_scoping) > 0
+            ):
+                from policyengine.geography import _get_country_resolver
+
+                oa_vals = np.array(
+                    [
+                        ""
+                        if pd.isna(v)
+                        else (
+                            v.decode("utf-8") if isinstance(v, bytes) else str(v)
+                        ).strip()
+                        for v in hh_for_scoping["oa_code"].to_numpy().tolist()
+                    ],
+                    dtype=str,
+                )
+                if (oa_vals != "").any():
+                    uk_resolver = _get_country_resolver("uk")
+                    oa_attrs = uk_resolver.lookup(oa_vals)
+                    if oa_attrs.matched.any():
+                        hh_reconciled = hh_for_scoping.copy()
+                        oa_col_map = {
+                            "region": oa_attrs.region,
+                            "country": oa_attrs.country,
+                            "local_authority": oa_attrs.local_authority,
+                            "local_authority_code": oa_attrs.local_authority_code,
+                            "la_code_oa": oa_attrs.local_authority_code,
+                            "constituency_code": oa_attrs.constituency_code,
+                            "constituency_code_oa": oa_attrs.constituency_code,
+                            "region_code": oa_attrs.region_code,
+                            "region_code_oa": oa_attrs.region_code,
+                            "lsoa_code": oa_attrs.lsoa_code,
+                            "msoa_code": oa_attrs.msoa_code,
+                            "ward_code": oa_attrs.ward_code,
+                            "itl1_code": oa_attrs.itl1_code,
+                            "itl2_code": oa_attrs.itl2_code,
+                            "itl3_code": oa_attrs.itl3_code,
+                            "brma": oa_attrs.brma,
+                        }
+                        matched_mask = oa_attrs.matched
+                        scope_var = getattr(
+                            simulation.scoping_strategy, "variable_name", None
+                        )
+                        for col_k, derived_arr in oa_col_map.items():
+                            if col_k in hh_reconciled.columns:
+                                existing_vals = hh_reconciled[col_k].to_numpy(
+                                    dtype=object
+                                )
+                                hh_reconciled[col_k] = np.where(
+                                    matched_mask,
+                                    derived_arr.astype(object),
+                                    existing_vals,
+                                )
+                            elif col_k == scope_var and matched_mask.all():
+                                hh_reconciled[col_k] = derived_arr.astype(object)
+                        entity_data_for_scoping = {
+                            **entity_data_for_scoping,
+                            "household": hh_reconciled,
+                        }
             scoped_data = simulation.scoping_strategy.apply(
-                entity_data=dataset.data.entity_data,
+                entity_data=entity_data_for_scoping,
                 group_entities=UK_GROUP_ENTITIES,
                 year=dataset.year,
             )

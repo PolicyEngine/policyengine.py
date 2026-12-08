@@ -701,3 +701,49 @@ def test_uk_model_passthrough_uses_reconciled_oa_geography(monkeypatch):
     impact.run()
     codes = [r["local_authority_code"] for r in (impact.local_authority_results or [])]
     assert codes == ["E09000001"]
+
+    # Round 55 #4: RowFilterStrategy(region="SCOTLAND") reconciles OA-derived region before filtering,
+    # selecting household 2 (S00135307) rather than household 1 (E00000001 with stale region="SCOTLAND").
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+
+    person2 = MicroDataFrame(
+        {
+            "person_id": [1, 2],
+            "age": [35.0, 35.0],
+            "employment_income": [50_000.0, 50_000.0],
+            "person_benunit_id": [1, 2],
+            "person_household_id": [1, 2],
+        }
+    )
+    benunit2 = MicroDataFrame({"benunit_id": [1, 2]})
+    household2 = MicroDataFrame(
+        {
+            "household_id": [1, 2],
+            "household_weight": [1.0, 1.0],
+            "council_tax": [2_000.0, 2_000.0],
+            "rent": [0.0, 0.0],
+            "tenure_type": ["OWNED_OUTRIGHT", "OWNED_OUTRIGHT"],
+            "oa_code": ["E00000001", "S00135307"],
+            "la_code_oa": ["S12000033", "E09000001"],
+            "region": ["SCOTLAND", "LONDON"],
+        }
+    )
+    ds2 = PolicyEngineUKDataset(
+        name="r55_uk_scoping_test",
+        description="Round 55 UK scoping test",
+        year=2026,
+        data=UKYearData(person=person2, benunit=benunit2, household=household2),
+    )
+    scoped_sim = Simulation(
+        dataset=ds2,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    scoped_sim.ensure()
+    out_hh = scoped_sim.output_dataset.data.household
+    assert len(out_hh) == 1
+    assert str(out_hh["oa_code"].iloc[0]) == "S00135307"
+    assert str(out_hh["region"].iloc[0]) == "SCOTLAND"
+    assert float(scoped_sim.output_dataset.data.person["income_tax"].iloc[0]) > 8_500.0
