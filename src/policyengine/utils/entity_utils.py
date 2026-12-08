@@ -276,20 +276,31 @@ def filter_dataset_by_household_ids(
             keep_list, entity_rel["household_id"].to_numpy(), many_to_one=True
         )
         person_mask = pd.Series(p_hh_pos >= 0, index=entity_rel.index)
-    filtered_rel = entity_rel[person_mask]
+    person_mask_arr = person_mask.to_numpy()
 
     result = {}
     for entity_name, mdf in entity_data.items():
         df = pd.DataFrame(mdf)
         id_col = f"{entity_name}_id"
         if entity_name == "person":
-            filtered_df = df[person_mask.to_numpy()]
+            filtered_df = df[person_mask_arr]
         elif entity_name in group_entities and id_col in df.columns:
-            e_pos = _match_id_positions(
-                df[id_col].to_numpy(),
-                filtered_rel[f"{entity_name}_id"].to_numpy(),
-                many_to_one=True,
+            # Match on the FULL entity_rel before applying person_mask so exact
+            # matches on unselected households still disambiguate format drift.
+            full_e_pos = (
+                p_hh_pos
+                if (
+                    entity_name == "household"
+                    and hh_df is not None
+                    and "household_id" in hh_df.columns
+                )
+                else _match_id_positions(
+                    df[id_col].to_numpy(),
+                    entity_rel[f"{entity_name}_id"].to_numpy(),
+                    many_to_one=True,
+                )
             )
+            e_pos = full_e_pos[person_mask_arr]
             kept_idx = sorted({int(p) for p in e_pos.tolist() if p >= 0})
             filtered_df = df.iloc[kept_idx]
         else:

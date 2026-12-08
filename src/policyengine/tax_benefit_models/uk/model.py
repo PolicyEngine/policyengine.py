@@ -535,9 +535,21 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    from policyengine.utils.entity_utils import _match_id_positions
+    from policyengine.utils.entity_utils import (
+        _match_id_positions,
+        _normalize_id_key,
+    )
 
-    for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
+    # Match persons first so that if scoping sliced a group entity table down to
+    # a subset whose IDs (e.g. ["001"] against ["1", "01"]) would otherwise be
+    # ambiguous without sibling groups, the matched persons' observed foreign
+    # keys disambiguate the exact observed group row.
+    entity_order = [
+        ("person", UK_ENTITY_ID_COLUMNS["person"]),
+        *[(e, col) for e, col in UK_ENTITY_ID_COLUMNS.items() if e != "person"],
+    ]
+    simulated_person = pd.DataFrame(simulated["person"])
+    for entity, id_column in entity_order:
         table = pd.DataFrame(observed[entity])
         ids = pd.Index(table[id_column].to_numpy())
         if not ids.is_unique:
@@ -545,11 +557,42 @@ def _match_records(
                 f"The {data_year} {entity} table repeats {id_column} values, "
                 "so its records cannot be matched to the simulated year."
             )
-        sim_ids = pd.DataFrame(simulated[entity])[id_column]
-        positions = _match_id_positions(
-            table[id_column].to_numpy().tolist(),
-            sim_ids.to_numpy().tolist(),
-        )
+        obs_id_list = table[id_column].to_numpy().tolist()
+        sim_id_list = pd.DataFrame(simulated[entity])[id_column].to_numpy().tolist()
+        positions = _match_id_positions(obs_id_list, sim_id_list)
+        if entity != "person" and (positions < 0).any() and "person" in matched:
+            link_col = f"person_{entity}_id"
+            if (
+                link_col in matched["person"].columns
+                and link_col in simulated_person.columns
+            ):
+                obs_person_links = matched["person"][link_col].to_numpy().tolist()
+                sim_person_links = simulated_person[link_col].to_numpy().tolist()
+                obs_link_pos = _match_id_positions(
+                    obs_id_list, obs_person_links, many_to_one=True
+                )
+                sim_link_pos = _match_id_positions(
+                    sim_id_list, sim_person_links, many_to_one=True
+                )
+                used_obs = set(positions[positions >= 0].tolist())
+                for sim_idx in range(len(sim_id_list)):
+                    if positions[sim_idx] >= 0:
+                        continue
+                    sim_norm = _normalize_id_key(sim_id_list[sim_idx])
+                    cand_obs: set[int] = set()
+                    for p_i, s_pos in enumerate(sim_link_pos.tolist()):
+                        if s_pos == sim_idx:
+                            o_pos = int(obs_link_pos[p_i])
+                            if o_pos >= 0:
+                                cand_obs.add(o_pos)
+                    if len(cand_obs) == 1:
+                        only_obs = next(iter(cand_obs))
+                        if (
+                            only_obs not in used_obs
+                            and _normalize_id_key(obs_id_list[only_obs]) == sim_norm
+                        ):
+                            positions[sim_idx] = only_obs
+                            used_obs.add(only_obs)
         missing = int((positions < 0).sum())
         if missing:
             raise ValueError(
@@ -560,7 +603,6 @@ def _match_records(
                 f"treat `data` as observed data for {year}."
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
-    simulated_person = pd.DataFrame(simulated["person"])
     for link, target_entity in (
         ("person_benunit_id", "benunit"),
         ("person_household_id", "household"),
