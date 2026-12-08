@@ -4,7 +4,7 @@ import json
 from contextvars import ContextVar
 from copy import deepcopy
 from importlib import metadata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, ClassVar, Optional
 
 import pandas as pd
@@ -13,8 +13,8 @@ from microdf import MicroDataFrame
 from policyengine.core import TaxBenefitModel
 from policyengine.core.scoping_strategy import RowFilterStrategy
 from policyengine.provenance.dataset_materialization import (
-    ANNUAL_SOURCE_CACHE_DIR,
     DEFAULT_DATA_DIR,
+    _annual_cache_folder,
     materialize_dataset,
 )
 from policyengine.provenance.manifest import _dataset_years, get_release_manifest
@@ -36,6 +36,7 @@ from .datasets import (
     _annual_dataset,
     _annual_history_problem,
     _annual_input_sources,
+    _require_annual_pin,
     _require_self_contained_hdf5,
     _validate_annual_file_year,
     _validate_annual_materialization,
@@ -872,17 +873,28 @@ def _native_local_dataset(source, native_input_period):
     return descriptor
 
 
-def _annual_data_dir(filepath) -> Path:
+def _annual_data_dir(filepath, manifest, dataset_name: str) -> Path:
     """The data folder an annual year file was materialized into.
 
-    Annual files live under ``<data folder>/.annual-sources/<key>/``, and no
-    release path may use that folder name, so the nearest such ancestor marks
-    the data folder. Earlier years are fetched into, and reused from, it.
+    A bundle key's file lives at ``<data folder>/.annual-sources/<key>/<release
+    path>``, so the data folder is what precedes that entry in the file's
+    path. Earlier years are fetched into, and reused from, it. A file found
+    elsewhere fetches them into the default data folder.
     """
-    for parent in Path(filepath).parents:
-        if parent.name == ANNUAL_SOURCE_CACHE_DIR:
-            return parent.parent
-    return DEFAULT_DATA_DIR
+    if not filepath or dataset_name not in manifest.datasets:
+        return DEFAULT_DATA_DIR
+    entry = (
+        *_annual_cache_folder(manifest, dataset_name).parts,
+        *PurePosixPath(manifest.datasets[dataset_name].path).parts,
+    )
+    parts = Path(filepath).parts
+    if len(parts) < len(entry) or parts[len(parts) - len(entry) :] != entry:
+        return DEFAULT_DATA_DIR
+    return (
+        Path(*parts[: len(parts) - len(entry)])
+        if len(parts) > len(entry)
+        else Path(".")
+    )
 
 
 def _ordinary_annual_inputs(source_dataset, scoped_dataset):
@@ -892,12 +904,11 @@ def _ordinary_annual_inputs(source_dataset, scoped_dataset):
     references = source_dataset.metadata.get("annual_input_sources")
     if not references or str(source_dataset.year) not in references:
         raise ValueError("Annual simulation requires recorded source and history pins")
-    if references != _annual_input_sources(
-        get_release_manifest("us"),
-        references[str(source_dataset.year)]["dataset"],
-        source_dataset.year,
-    ):
+    manifest = get_release_manifest("us")
+    selected = references[str(source_dataset.year)]["dataset"]
+    if references != _annual_input_sources(manifest, selected, source_dataset.year):
         raise ValueError("Annual input history differs from the certified family pins")
+    data_dir = _annual_data_dir(source_dataset.filepath, manifest, selected)
     _validate_entity_ids(scoped_dataset.data.entity_data)
     keep_ids = scoped_dataset.data.household["household_id"]
     singles = []
@@ -916,7 +927,7 @@ def _ordinary_annual_inputs(source_dataset, scoped_dataset):
                 "us",
                 reference["dataset"],
                 year=year,
-                data_dir=_annual_data_dir(source_dataset.filepath),
+                data_dir=data_dir,
             )
             digest = (
                 source.bundle_dataset.sha256
@@ -1058,10 +1069,12 @@ def _annual_managed_microsimulation(
     singles = []
     sources = {}
     materialized_for = {}
+    pins = _annual_input_sources(manifest, dataset, max(input_years))
     for year in sorted(input_years):
         source = materialize_dataset(
             "us", input_years[year], year=year, allow_unmanaged=allow_unmanaged
         )
+        _require_annual_pin(source, pins.get(str(year)), year)
         if source.bundle_dataset is not None and (
             legacy_spm_source(source.bundle_dataset.sha256) is not None
         ):

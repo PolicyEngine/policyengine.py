@@ -9,7 +9,7 @@ import policyengine.provenance.dataset_materialization as materialization
 from policyengine.provenance.manifest import CountryReleaseManifest
 
 
-def annual_manifest():
+def annual_manifest(years=(2024, 2025)):
     return CountryReleaseManifest.model_validate(
         {
             "country_id": "us",
@@ -28,13 +28,10 @@ def annual_manifest():
                     "revision": "annual-release",
                     "sha256": str(year % 10) * 64,
                 }
-                for year in (2024, 2025)
+                for year in years
             },
             "dataset_years": {
-                "populace_us_2024": {
-                    "2024": "populace_us_2024",
-                    "2025": "populace_us_2025",
-                }
+                "populace_us_2024": {str(year): f"populace_us_{year}" for year in years}
             },
         }
     )
@@ -915,10 +912,17 @@ def test_ordinary_annual_run_rejects_missing_or_changed_history(monkeypatch, tmp
     download.assert_not_called()
 
 
-def _serve_two_year_annual_family(monkeypatch, tmp_path, person_columns):
-    """Write a 2024 base and a 2025 file and serve them as one certified family."""
+def _serve_two_year_annual_family(
+    monkeypatch, tmp_path, person_columns, years=(2024, 2025), data_folder=None
+):
+    """Write a 2024 base and its projected years and serve them as one family.
+
+    With ``data_folder``, each file sits where materialization caches it,
+    ``<data_folder>/.annual-sources/<key>/<release path>``.
+    """
     import hashlib
     import importlib
+    from pathlib import PurePosixPath
 
     import pandas as pd
 
@@ -929,9 +933,9 @@ def _serve_two_year_annual_family(monkeypatch, tmp_path, person_columns):
     )
 
     us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
-    sources = {}
+    paths = {}
     shas = {}
-    for year in (2024, 2025):
+    for year in years:
         frames = {
             "person": pd.DataFrame(
                 {
@@ -970,24 +974,36 @@ def _serve_two_year_annual_family(monkeypatch, tmp_path, person_columns):
         if year > 2024:
             _stamp_materialization(path, year)
         shas[year] = hashlib.sha256(path.read_bytes()).hexdigest()
+        paths[year] = path
+    manifest = annual_manifest(years)
+    for year, sha in shas.items():
+        manifest.datasets[f"populace_us_{year}"].sha256 = sha
+    if data_folder is not None:
+        for year in years:
+            key = f"populace_us_{year}"
+            destination = data_folder.joinpath(
+                *materialization._annual_cache_folder(manifest, key).parts,
+                *PurePosixPath(manifest.datasets[key].path).parts,
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            paths[year] = paths[year].replace(destination)
+    sources = {}
+    for year in years:
         uri = (
             f"hf://policyengine/populace-us/annual/populace_us_{year}.h5@annual-release"
         )
         sources[year] = DatasetSource(
             source_uri=uri,
-            path=str(path),
+            path=str(paths[year]),
             bundle_dataset=MaterializedDataset(
                 data_package_name="microcosm-data",
                 repo_type="dataset",
                 revision="annual-release",
                 source_uri=uri,
                 sha256=shas[year],
-                path=path,
+                path=paths[year],
             ),
         )
-    manifest = annual_manifest()
-    for year, sha in shas.items():
-        manifest.datasets[f"populace_us_{year}"].sha256 = sha
     for module in (us_model, us_datasets):
         monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
         monkeypatch.setattr(
@@ -1416,13 +1432,15 @@ def test_region_path_shared_across_revisions_resolves_to_the_default(monkeypatch
     "path",
     [
         ".annual-sources/key/annual/plain.h5",
-        # Another letter case names the same folder on a case-insensitive disk.
+        # Names a case-insensitive volume may treat as the same folder.
         ".ANNUAL-SOURCES/key/annual/plain.h5",
-        # Deeper down, it would hide the data folder an annual file sits in.
-        "release/.annual-sources/plain.h5",
+        ".annual-\u017fources/key/annual/plain.h5",
+        ".annual\u200d-sources/key/annual/plain.h5",
+        "\ufeff.annual-sources/key/annual/plain.h5",
+        ".annual-sources./key/annual/plain.h5",
     ],
 )
-def test_release_paths_cannot_use_the_annual_source_cache_name(tmp_path, path):
+def test_release_paths_cannot_start_in_the_annual_source_cache(tmp_path, path):
     payload = annual_manifest().model_dump(mode="json")
     payload["datasets"]["plain"] = {
         "path": path,
@@ -1434,6 +1452,35 @@ def test_release_paths_cannot_use_the_annual_source_cache_name(tmp_path, path):
         materialization._resolve_bundle_dataset(
             "us", "plain", data_dir=tmp_path, manifest=manifest
         )
+
+
+def test_release_paths_may_hold_the_cache_name_below_their_first_folder(tmp_path):
+    """Only the data folder's own .annual-sources folder is the cache."""
+    payload = annual_manifest().model_dump(mode="json")
+    payload["datasets"]["plain"] = {
+        "path": "release/.annual-sources/plain.h5",
+        "revision": "plain-release",
+        "sha256": "c" * 64,
+    }
+    payload["datasets"]["populace_us_2025"]["path"] = (
+        "annual/.annual-sources/populace_us_2025.h5"
+    )
+    manifest = CountryReleaseManifest.model_validate(payload)
+
+    plain = materialization._resolve_bundle_dataset(
+        "us", "plain", data_dir=tmp_path, manifest=manifest
+    )
+    annual = materialization._resolve_bundle_dataset(
+        "us", "populace_us_2025", data_dir=tmp_path, manifest=manifest
+    )
+
+    assert plain.destination == tmp_path / "release" / ".annual-sources" / "plain.h5"
+    assert annual.destination == tmp_path.joinpath(
+        *materialization._annual_cache_folder(manifest, "populace_us_2025").parts,
+        "annual",
+        ".annual-sources",
+        "populace_us_2025.h5",
+    )
 
 
 def test_annual_routes_refuse_a_record_linked_from_another_file(monkeypatch, tmp_path):
@@ -1519,6 +1566,11 @@ def test_projected_year_record_must_name_real_series(tmp_path):
         (
             {"totals": {salt: {**salt_values, "2017": float("inf")}}},
             f"series {salt!r} is",
+        ),
+        # A JSON integer too large for a float.
+        (
+            {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "2025": 10**400}}},
+            "series 'gov.bls.cpi.cpi_u' is",
         ),
         (
             {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "02025": cpi["2025"]}}},
@@ -1663,10 +1715,8 @@ def test_ordinary_run_fetches_history_into_the_selected_data_folder(
     from policyengine.core import Simulation
 
     data_folder = tmp_path / "cache"
-    annual_folder = data_folder / materialization.ANNUAL_SOURCE_CACHE_DIR / "key"
-    annual_folder.mkdir(parents=True)
     us_model, us_datasets, _ = _serve_two_year_annual_family(
-        monkeypatch, annual_folder, {}
+        monkeypatch, tmp_path, {}, data_folder=data_folder
     )
     history = Mock(side_effect=us_model.materialize_dataset)
     monkeypatch.setattr(us_model, "materialize_dataset", history)
@@ -1689,26 +1739,124 @@ def test_ordinary_run_fetches_history_into_the_selected_data_folder(
     assert [(call.args, call.kwargs) for call in history.call_args_list] == [
         (("us", "populace_us_2024"), {"year": 2024, "data_dir": data_folder})
     ]
-    assert us_model._annual_data_dir(tmp_path / "elsewhere.h5") == (
-        materialization.DEFAULT_DATA_DIR
+
+
+def test_annual_data_folder_is_what_precedes_the_cache_entry(tmp_path):
+    """The data folder comes from the file's exact cache entry, never a guess."""
+    import importlib
+    from pathlib import Path, PurePosixPath
+
+    us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
+
+    payload = annual_manifest().model_dump(mode="json")
+    # A release path may hold a folder of the cache's name below its first part.
+    payload["datasets"]["populace_us_2025"]["path"] = (
+        "annual/.annual-sources/populace_us_2025.h5"
+    )
+    manifest = CountryReleaseManifest.model_validate(payload)
+    key = "populace_us_2025"
+    entry = (
+        *materialization._annual_cache_folder(manifest, key).parts,
+        *PurePosixPath(manifest.datasets[key].path).parts,
+    )
+    data = tmp_path / "data"
+    assert us_model._annual_data_dir(str(data.joinpath(*entry)), manifest, key) == data
+    assert us_model._annual_data_dir(str(Path(*entry)), manifest, key) == Path(".")
+    other_key = data.joinpath(".annual-sources", "0" * 64, *entry[2:])
+    default = materialization.DEFAULT_DATA_DIR
+    for filepath in (None, str(tmp_path / "elsewhere.h5"), entry[-1], str(other_key)):
+        assert us_model._annual_data_dir(filepath, manifest, key) == default
+    assert us_model._annual_data_dir(str(data.joinpath(*entry)), manifest, "x") == (
+        default
     )
 
 
-def test_a_bundle_key_spelled_like_a_uri_names_itself():
-    """An exact key is never read as the URI of another artifact."""
-    from policyengine.provenance.manifest import _annual_selector_name, _dataset_years
+@pytest.mark.parametrize("shape", ["another_uri", "default_uri"])
+def test_a_release_with_annual_families_refuses_uri_spelled_keys(shape):
+    """A key spelled as a URI could select another artifact under its own pins."""
+    manifest = annual_manifest()
+    payload = manifest.model_dump(mode="json")
+    if shape == "another_uri":
+        uri = "hf://policyengine/populace-us/annual/populace_us_2025.h5@annual-release"
+        payload["datasets"][uri] = {
+            "path": "plain/other.h5",
+            "revision": "plain-release",
+            "sha256": "c" * 64,
+        }
+    else:
+        # A second family keyed by the default artifact's URI, with another base.
+        uri = manifest.default_dataset_uri
+        payload["datasets"][uri] = {
+            "path": "other/base_2024.h5",
+            "revision": "other-release",
+            "sha256": "d" * 64,
+        }
+        payload["dataset_years"][uri] = {"2024": uri}
+    with pytest.raises(ValidationError, match="spelled as URIs"):
+        CountryReleaseManifest.model_validate(payload)
 
-    payload = annual_manifest().model_dump(mode="json")
-    uri = "hf://policyengine/populace-us/annual/populace_us_2025.h5@annual-release"
-    payload["datasets"][uri] = {
-        "path": "plain/other.h5",
-        "revision": "plain-release",
-        "sha256": "c" * 64,
-    }
-    manifest = CountryReleaseManifest.model_validate(payload)
+    # A release without annual families keeps such a key, as before.
+    payload.pop("dataset_years")
+    assert uri in CountryReleaseManifest.model_validate(payload).datasets
 
-    assert _annual_selector_name(manifest, uri) == uri
-    assert _dataset_years(manifest, uri) == {}
+
+@pytest.mark.parametrize("mismatch", ["uri", "sha256"])
+def test_annual_routes_refuse_a_file_other_than_the_year_pin(
+    monkeypatch, tmp_path, mismatch
+):
+    """Both routes check that each year's file is the one its family pins."""
+    import hashlib
+    from pathlib import Path
+
+    import pandas as pd
+
+    from policyengine.provenance.dataset_materialization import (
+        DatasetSource,
+        MaterializedDataset,
+    )
+
+    us_model, us_datasets, _ = _serve_two_year_annual_family(monkeypatch, tmp_path, {})
+    served = us_datasets.materialize_dataset
+    genuine = served(year=2024)
+    if mismatch == "sha256":
+        # Another 2024 base, under the genuine URI, with other values.
+        path = tmp_path / "other-2024.h5"
+        with pd.HDFStore(genuine.path, "r") as stored, pd.HDFStore(path, "w") as copy:
+            for key in stored.keys():
+                frame = stored[key]
+                copy[key] = frame.assign(age=[60, 61]) if key == "/person" else frame
+        uri = genuine.source_uri
+    else:
+        # The genuine base's bytes, fetched under another URI.
+        path = Path(genuine.path)
+        uri = "hf://policyengine/populace-us/other/base_2024.h5@other-release"
+    substitute = DatasetSource(
+        source_uri=uri,
+        path=str(path),
+        bundle_dataset=MaterializedDataset(
+            data_package_name="microcosm-data",
+            repo_type="dataset",
+            revision="other-release",
+            source_uri=uri,
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            path=path,
+        ),
+    )
+    for module in (us_model, us_datasets):
+        monkeypatch.setattr(
+            module,
+            "materialize_dataset",
+            lambda *args, **kwargs: (
+                substitute if kwargs["year"] == 2024 else served(*args, **kwargs)
+            ),
+        )
+
+    with pytest.raises(ValueError, match="does not match the pin"):
+        us_datasets.ensure_datasets(
+            datasets=["populace_us_2024"], years=[2024], data_folder=str(tmp_path)
+        )
+    with pytest.raises(ValueError, match="does not match the pin"):
+        us_model.managed_microsimulation(dataset="populace_us_2024", years=[2024])
 
 
 def test_a_rebuilt_annual_dataset_checks_its_file_before_reading_it(
@@ -1741,6 +1889,100 @@ def test_a_rebuilt_annual_dataset_checks_its_file_before_reading_it(
         us_datasets.PolicyEngineUSDataset.model_validate(description)
     with pytest.raises(ValueError, match="does not match its recorded SHA-256"):
         rebuilt.load()
+    # No context a caller passes skips the check.
+    with pytest.raises(ValueError, match="does not match its recorded SHA-256"):
+        us_datasets.PolicyEngineUSDataset.model_validate(
+            description, context={"policyengine_annual_loader_checked": True}
+        )
+
+
+@pytest.mark.parametrize("damage", ["year", "receipt", "link", "no_pin"])
+def test_a_rebuilt_annual_dataset_checks_a_file_that_matches_its_pin(
+    monkeypatch, tmp_path, damage
+):
+    """With its pin moved to a changed file, the file's own checks still refuse it."""
+    import hashlib
+    from pathlib import Path
+
+    import h5py
+    import pandas as pd
+
+    _, us_datasets, _ = _serve_two_year_annual_family(monkeypatch, tmp_path, {})
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2025], data_folder=str(tmp_path)
+            ).values()
+        )
+    )
+    description = annual.model_dump(exclude={"data"})
+    pins = description["metadata"]["annual_input_sources"]
+    path = Path(annual.filepath)
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    cpi = _installed_series("gov.bls.cpi.cpi_u", 2024, 2025)
+    changed = {"gov.bls.cpi.cpi_u": {**cpi, "2025": cpi["2025"] * 1.01}}
+    if damage == "year":
+        with pd.HDFStore(path, "a") as store:
+            store["_time_period"] = pd.Series([2024])
+        error = r"_time_period=\[2024\], expected 2025"
+    elif damage == "receipt":
+        _stamp_materialization(path, 2025, indices=changed)
+        error = "series 'gov.bls.cpi.cpi_u' is"
+    elif damage == "link":
+        # A link and a changed record: the link is refused before the record is read.
+        with h5py.File(tmp_path / "elsewhere.h5", "w") as other:
+            other["values"] = [1]
+        with h5py.File(path, "a") as stream:
+            stream["linked"] = h5py.ExternalLink(
+                str(tmp_path / "elsewhere.h5"), "/values"
+            )
+        _stamp_materialization(path, 2025, indices=changed)
+        error = "must be self-contained"
+    else:
+        del pins["2025"]
+        error = "has no recorded pin for 2025"
+    if damage != "no_pin":
+        pins["2025"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert pins["2025"]["sha256"] != before
+
+    with pytest.raises(ValueError, match=error):
+        us_datasets.PolicyEngineUSDataset.model_validate(description)
+
+
+def test_the_annual_loader_reads_its_checked_file_without_load(monkeypatch, tmp_path):
+    """load() takes no options, and the annual loader reads its checked file itself."""
+    import inspect
+
+    _, us_datasets, _ = _serve_two_year_annual_family(monkeypatch, tmp_path, {})
+    assert list(
+        inspect.signature(us_datasets.PolicyEngineUSDataset.load).parameters
+    ) == ["self"]
+    calls = []
+
+    class Override(us_datasets.PolicyEngineUSDataset):
+        def load(self):
+            calls.append(self.filepath)
+
+    base = str(tmp_path / "population-2024.h5")
+    Override(
+        id="override", name="override", description="override", filepath=base, year=2024
+    )
+    assert calls == [base]
+
+    monkeypatch.setattr(
+        us_datasets.PolicyEngineUSDataset,
+        "load",
+        Mock(side_effect=AssertionError("load() ran")),
+    )
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2025], data_folder=str(tmp_path)
+            ).values()
+        )
+    )
+    assert annual.data is not None
+    assert annual.metadata["annual_dataset_family"] == "populace_us_2024"
 
 
 @pytest.mark.parametrize("damage", ["record", "link"])
@@ -1782,11 +2024,69 @@ def test_ordinary_run_refuses_a_damaged_history_year(monkeypatch, tmp_path, dama
         Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest).run()
 
 
+@pytest.mark.parametrize("damage", ["series", "unrecorded", "link"])
+def test_ordinary_run_refuses_a_damaged_projected_history_year(
+    monkeypatch, tmp_path, damage
+):
+    """A projected year between the base and the run year is checked as it is read."""
+    import h5py
+
+    from policyengine.core import Simulation
+
+    us_model, us_datasets, _ = _serve_two_year_annual_family(
+        monkeypatch, tmp_path, {}, years=(2024, 2025, 2026)
+    )
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "resolve_entity_variables",
+        lambda self, simulation: {"person": ["age"]},
+    )
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2026], data_folder=str(tmp_path)
+            ).values()
+        )
+    )
+    assert sorted(annual.metadata["annual_input_sources"]) == ["2024", "2025", "2026"]
+    Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest).run()
+
+    # The served history source keeps its recorded digest, so only the
+    # file checks can find the damage.
+    middle = tmp_path / "population-2025.h5"
+    if damage == "series":
+        cpi = _installed_series("gov.bls.cpi.cpi_u", 2024, 2025)
+        _stamp_materialization(
+            middle,
+            2025,
+            indices={"gov.bls.cpi.cpi_u": {**cpi, "2025": cpi["2025"] * 1.01}},
+        )
+        error = "series 'gov.bls.cpi.cpi_u' is"
+    elif damage == "unrecorded":
+        with h5py.File(middle, "a") as stream:
+            del stream["policyengine_annual_materialization"]
+        error = "no readable materialization record"
+    else:
+        with h5py.File(tmp_path / "elsewhere.h5", "w") as other:
+            other["values"] = [1]
+        with h5py.File(middle, "a") as stream:
+            stream["linked"] = h5py.ExternalLink(
+                str(tmp_path / "elsewhere.h5"), "/values"
+            )
+        error = "must be self-contained"
+
+    with pytest.raises(ValueError, match=error):
+        Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest).run()
+
+
 def test_an_output_saved_before_the_series_check_is_run_again(monkeypatch, tmp_path):
-    """Simulation.ensure() reruns, rather than loads, a format-1 annual output."""
+    """Simulation.ensure() restores a format-1 annual output only under format 1."""
     import policyengine.core.simulation as simulation_module
     from policyengine.core import Simulation
     from policyengine.core.cache import LRUCache
+    from policyengine.tax_benefit_models.common.model_version import (
+        output_dataset_filepath,
+    )
 
     monkeypatch.setattr(simulation_module, "_cache", LRUCache(max_size=100))
 
@@ -1805,45 +2105,61 @@ def test_an_output_saved_before_the_series_check_is_run_again(monkeypatch, tmp_p
     )
     identity = us_datasets._derived_cache_identity
     runs = []
+    loads = []
     run = us_model.PolicyEngineUSLatest.run
+    load = us_model.PolicyEngineUSLatest.load
 
-    def counted(self, simulation):
-        runs.append(simulation.id)
+    def counted_run(self, simulation):
+        runs.append(simulation.storage_id)
         return run(self, simulation)
 
-    monkeypatch.setattr(us_model.PolicyEngineUSLatest, "run", counted)
+    def counted_load(self, simulation):
+        load(self, simulation)
+        loads.append(simulation.output_dataset.filepath)
 
-    def ensure(format_number):
+    monkeypatch.setattr(us_model.PolicyEngineUSLatest, "run", counted_run)
+    monkeypatch.setattr(us_model.PolicyEngineUSLatest, "load", counted_load)
+
+    def ensure(format_number=None):
+        # Each lookup starts from disk, never from the in-memory cache.
+        simulation_module._cache.clear()
         with monkeypatch.context() as patched:
-            patched.setattr(
-                us_datasets,
-                "_derived_cache_identity",
-                lambda: {**identity(), "format": format_number},
-            )
+            if format_number is not None:
+                patched.setattr(
+                    us_datasets,
+                    "_derived_cache_identity",
+                    lambda: {**identity(), "format": format_number},
+                )
             simulation = Simulation(
                 id="saved-annual-output",
                 dataset=annual,
                 tax_benefit_model_version=us_model.us_latest,
             )
             simulation.ensure()
+            # The storage ID depends on the format, so read it under the patch.
+            return (
+                simulation,
+                simulation.storage_id,
+                output_dataset_filepath(simulation),
+            )
 
-    ensure(1)
-    assert runs == ["saved-annual-output"]
-    # Under the old format the saved output is found and loaded.
-    ensure(1)
-    assert runs == ["saved-annual-output"]
+    _, first_id, saved = ensure(1)
+    assert runs == [first_id] and loads == [] and saved.exists()
+    # Under the old format the saved output is found on disk and restored.
+    restored, restored_id, path = ensure(1)
+    assert restored_id == first_id and path == saved and runs == [first_id]
+    assert loads == [str(saved)]
+    assert restored.output_dataset.filepath == str(saved)
     # Under the current format it is not, so the run happens again.
-    monkeypatch.setattr(us_datasets, "_derived_cache_identity", identity)
-    Simulation(
-        id="saved-annual-output",
-        dataset=annual,
-        tax_benefit_model_version=us_model.us_latest,
-    ).ensure()
-    assert runs == ["saved-annual-output", "saved-annual-output"]
+    _, current_id, path = ensure()
+    assert current_id != first_id and path != saved and path.exists()
+    assert runs == [first_id, current_id]
+    assert loads == [str(saved)]
 
 
+@pytest.mark.parametrize("release_folder", ["annual", "annual/.annual-sources"])
 def test_ordinary_run_reuses_history_cached_in_the_selected_data_folder(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, release_folder
 ):
     """With both years cached in the caller's data folder, a run needs no download."""
     from policyengine.core import Simulation
@@ -1852,6 +2168,11 @@ def test_ordinary_run_reuses_history_cached_in_the_selected_data_folder(
         monkeypatch, tmp_path, {}
     )
     manifest = us_datasets.get_release_manifest("us")
+    # A release folder of the cache's name must not hide the data folder.
+    for year in (2024, 2025):
+        manifest.datasets[
+            f"populace_us_{year}"
+        ].path = f"{release_folder}/populace_us_{year}.h5"
     contents = {
         year: (tmp_path / f"population-{year}.h5").read_bytes() for year in (2024, 2025)
     }

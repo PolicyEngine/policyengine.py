@@ -115,10 +115,7 @@ class PolicyEngineUSDataset(Dataset):
         copies with ``filepath=None``.
         """
         if self.data is None and self.filepath:
-            self.load(
-                _annual_checked=isinstance(__context, dict)
-                and __context.get(_ANNUAL_LOADER_CONTEXT) is True
-            )
+            self.load()
 
     def save(self) -> None:
         """Save dataset to HDF5 file."""
@@ -157,45 +154,17 @@ class PolicyEngineUSDataset(Dataset):
         if legacy_spm_record is not None:
             write_record(filepath, legacy_spm_record)
 
-    def load(self, *, _annual_checked: bool = False) -> None:
+    def load(self) -> None:
         """Load dataset from HDF5 file into this instance.
 
         An annual dataset reads its file only after the checks its loader
         applies (``_validate_annual_hydration``), so one rebuilt from its
         description, or reloaded, uses no tables its loader would refuse.
         """
-        filepath = self.filepath
-        path = Path(filepath)
-        if self.metadata.get("annual_dataset_family") and not _annual_checked:
+        path = Path(self.filepath)
+        if self.metadata.get("annual_dataset_family"):
             _validate_annual_hydration(path, self.year, self.metadata)
-        renames = read_renames_record(path)
-        if renames is not None:
-            self.metadata[RENAMES_RECORD_KEY] = renames
-        # BACKWARD COMPATIBILITY (#597, #598): keep the stored record as it
-        # is, readable or not; runs and loaders judge it (``legacy_spm.record``).
-        legacy_spm_record = read_record_value(path)
-        if isinstance(legacy_spm_record, dict):
-            self.metadata[LEGACY_SPM_RECORD_KEY] = legacy_spm_record
-        elif legacy_spm_record is not _ABSENT_RECORD:
-            self.metadata[LEGACY_SPM_RECORD_KEY] = None
-        else:
-            self.metadata.pop(LEGACY_SPM_RECORD_KEY, None)
-        if _is_policyengine_core_h5(path):
-            self.data = _load_policyengine_core_h5(path, self.year)
-            return
-
-        with pd.HDFStore(filepath, mode="r") as store:
-            data = {entity: store[entity] for entity in US_ENTITY_KEYS}
-        # Native producer files store calibrated household weights. Project
-        # missing weights through membership IDs on these in-memory copies,
-        # before constructing MicroDataFrames; the source HDF remains read-only.
-        _assign_missing_entity_weights(data)
-        self.data = USYearData(
-            **{
-                entity: MicroDataFrame(frame, weights=f"{entity}_weight")
-                for entity, frame in data.items()
-            }
-        )
+        self.data = _read_us_dataset_file(path, self.year, self.metadata)
 
     def __repr__(self) -> str:
         if self.data is None:
@@ -208,6 +177,41 @@ class PolicyEngineUSDataset(Dataset):
             n_tax_units = len(self.data.tax_unit)
             n_households = len(self.data.household)
             return f"<PolicyEngineUSDataset id={self.id} year={self.year} filepath={self.filepath} people={n_people} marital_units={n_marital_units} families={n_families} spm_units={n_spm_units} tax_units={n_tax_units} households={n_households}>"
+
+
+def _read_us_dataset_file(path: Path, year: int, metadata: dict) -> USYearData:
+    """Read a US dataset file's tables, recording its stored records in ``metadata``.
+
+    Callers check the file first: ``PolicyEngineUSDataset.load()`` for any
+    dataset, ``_annual_dataset`` for the annual loader's own build.
+    """
+    renames = read_renames_record(path)
+    if renames is not None:
+        metadata[RENAMES_RECORD_KEY] = renames
+    # BACKWARD COMPATIBILITY (#597, #598): keep the stored record as it
+    # is, readable or not; runs and loaders judge it (``legacy_spm.record``).
+    legacy_spm_record = read_record_value(path)
+    if isinstance(legacy_spm_record, dict):
+        metadata[LEGACY_SPM_RECORD_KEY] = legacy_spm_record
+    elif legacy_spm_record is not _ABSENT_RECORD:
+        metadata[LEGACY_SPM_RECORD_KEY] = None
+    else:
+        metadata.pop(LEGACY_SPM_RECORD_KEY, None)
+    if _is_policyengine_core_h5(path):
+        return _load_policyengine_core_h5(path, year)
+
+    with pd.HDFStore(path, mode="r") as store:
+        data = {entity: store[entity] for entity in US_ENTITY_KEYS}
+    # Native producer files store calibrated household weights. Project
+    # missing weights through membership IDs on these in-memory copies,
+    # before constructing MicroDataFrames; the source HDF remains read-only.
+    _assign_missing_entity_weights(data)
+    return USYearData(
+        **{
+            entity: MicroDataFrame(frame, weights=f"{entity}_weight")
+            for entity, frame in data.items()
+        }
+    )
 
 
 US_ENTITY_KEYS = (
@@ -555,8 +559,8 @@ def _validate_annual_materialization(
                 ) from error
             for value_year, recorded in values.items():
                 # A finite number under a canonical year key. A key such as
-                # "02025", a boolean or an infinity is refused here; a string
-                # fails the comparison.
+                # "02025", a boolean, an infinity or an integer too large for
+                # a float is refused here; a string fails the comparison.
                 try:
                     current = float(parameter(f"{int(value_year)}-01-01"))
                     matches = (
@@ -567,7 +571,7 @@ def _validate_annual_materialization(
                             current, recorded, rel_tol=_SERIES_REL_TOL, abs_tol=0
                         )
                     )
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     current, matches = None, False
                 if not matches:
                     raise ValueError(
@@ -579,11 +583,6 @@ def _validate_annual_materialization(
                         "materialized for this engine."
                     )
     return record
-
-
-#: Validation context ``_annual_dataset`` passes when it has already checked
-#: the file it constructs a dataset from.
-_ANNUAL_LOADER_CONTEXT = "policyengine_annual_loader_checked"
 
 
 def _validate_annual_hydration(path: Path, year: int, metadata: dict) -> None:
@@ -634,6 +633,8 @@ def _annual_dataset(
     *,
     base_year: int,
 ) -> PolicyEngineUSDataset:
+    if input_sources:
+        _require_annual_pin(source, input_sources.get(str(year)), year)
     _validate_annual_file_year(source.path, year)
     _validate_annual_materialization(source.path, year, base_year)
     identity = hashlib.sha256(
@@ -649,24 +650,44 @@ def _annual_dataset(
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    # The checks above ran on this file, so loading it need not repeat them.
-    return PolicyEngineUSDataset.model_validate(
-        {
-            "id": f"{family}_{year}_{identity}",
-            "name": f"{family}-year-{year}",
-            "description": f"Certified annual US inputs for {year} from {family}",
-            "filepath": source.path,
-            "year": year,
-            "metadata": {
-                "annual_dataset_family": family,
-                "annual_input_sources": input_sources or {},
-                **build_runtime_dataset_provenance(
-                    source.source_uri, source.path, source.bundle_dataset
-                ),
-            },
-        },
-        context={_ANNUAL_LOADER_CONTEXT: True},
+    metadata = {
+        "annual_dataset_family": family,
+        "annual_input_sources": input_sources or {},
+        **build_runtime_dataset_provenance(
+            source.source_uri, source.path, source.bundle_dataset
+        ),
+    }
+    # The checks above ran on this file, so the tables are read here, once,
+    # rather than by load(), which would repeat them.
+    data = _read_us_dataset_file(Path(source.path), year, metadata)
+    return PolicyEngineUSDataset(
+        id=f"{family}_{year}_{identity}",
+        name=f"{family}-year-{year}",
+        description=f"Certified annual US inputs for {year} from {family}",
+        filepath=source.path,
+        year=year,
+        metadata=metadata,
+        data=data,
     )
+
+
+def _require_annual_pin(source: DatasetSource, pin: Any, year: int) -> None:
+    """Refuse a materialized bundle file other than the one a year's pin names.
+
+    Materialization checks a bundle file's SHA-256 against the key it fetched;
+    this checks that key's file is the one the family recorded for the year.
+    """
+    if source.bundle_dataset is None:
+        return
+    if (
+        not isinstance(pin, dict)
+        or source.source_uri != pin.get("uri")
+        or source.bundle_dataset.sha256 != pin.get("sha256")
+    ):
+        raise ValueError(
+            f"Annual {year} input {source.source_uri} does not match the pin "
+            f"its family records for {year}"
+        )
 
 
 def _annual_input_sources(manifest, dataset: Optional[str], year: int) -> dict:

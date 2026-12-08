@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal, Optional
@@ -121,17 +122,51 @@ def _bundle_destination(data_dir: Path, path: str) -> Path:
         raise DatasetMaterializationError(
             f"Bundle artifact path {path!r} must be relative to its repository."
         )
-    # The annual source cache owns this folder name. A release path through
-    # it, in any case, could take an annual entry's place, or hide the data
-    # folder an annual file was cached in.
-    if any(
-        part.casefold() == ANNUAL_SOURCE_CACHE_DIR.casefold() for part in relative.parts
-    ):
+    # The annual source cache owns this folder of the data directory. A
+    # release path starting with it, in any spelling a case-insensitive
+    # volume treats as the same name, could take an annual entry's place.
+    if _volume_name(relative.parts[0]) == ANNUAL_SOURCE_CACHE_DIR:
         raise DatasetMaterializationError(
-            f"Bundle artifact path {path!r} uses the reserved "
-            f"{ANNUAL_SOURCE_CACHE_DIR} cache folder name."
+            f"Bundle artifact path {path!r} starts with the reserved "
+            f"{ANNUAL_SOURCE_CACHE_DIR} cache folder."
         )
     return destination
+
+
+def _volume_name(name: str) -> str:
+    """A folder name as a case-insensitive volume may compare it.
+
+    Case-insensitive volumes compare names without letter case, and some
+    (HFS+, Windows) also ignore format characters such as U+200D or trailing
+    dots and spaces.
+    """
+    visible = "".join(c for c in name if unicodedata.category(c) != "Cf")
+    folded = unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", visible).casefold()
+    )
+    return folded.rstrip(" .")
+
+
+def _annual_cache_folder(
+    manifest: CountryReleaseManifest, dataset_name: str
+) -> PurePosixPath:
+    """An annual artifact's cache folder, relative to the data directory.
+
+    The artifact's release path is placed inside it, so the full entry is
+    ``.annual-sources/<key>/<release path>``.
+    """
+    reference = manifest.datasets[dataset_name]
+    return PurePosixPath(
+        ANNUAL_SOURCE_CACHE_DIR,
+        _annual_source_key(
+            repo_id=reference.repo_id or manifest.data_package.repo_id,
+            repo_type=reference.repo_type or manifest.data_package.repo_type,
+            path=reference.path,
+            revision=reference.revision or _artifact_revision(manifest.data_package),
+            sha256=reference.sha256,
+            metadata_sha256=reference.metadata_sha256,
+        ),
+    )
 
 
 def _annual_source_key(
@@ -186,17 +221,8 @@ def _resolve_bundle_dataset(
         dataset_name in years.values()
         for years in country_manifest.dataset_years.values()
     ):
-        cache_root = (
-            data_dir
-            / ANNUAL_SOURCE_CACHE_DIR
-            / _annual_source_key(
-                repo_id=repo_id,
-                repo_type=repo_type,
-                path=reference.path,
-                revision=revision,
-                sha256=reference.sha256,
-                metadata_sha256=reference.metadata_sha256,
-            )
+        cache_root = data_dir.joinpath(
+            *_annual_cache_folder(country_manifest, dataset_name).parts
         )
     return _BundleDatasetSpec(
         country_id=country_id,

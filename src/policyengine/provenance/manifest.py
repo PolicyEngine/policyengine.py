@@ -507,6 +507,16 @@ class CountryReleaseManifest(BaseModel):
             raise ValueError(
                 "Annual native dataset families currently support only the US"
             )
+        # A release with annual families names each dataset by a plain key. A
+        # key spelled as a URI could equal another artifact's URI (the
+        # default's included), and selecting it would fetch that artifact
+        # under this key's pins.
+        spelled = sorted(name for name in self.datasets if "://" in name)
+        if self.dataset_years and spelled:
+            raise ValueError(
+                f"Bundle keys {spelled} are spelled as URIs; a release with "
+                "annual dataset families names each dataset by a plain key"
+            )
         members: dict[str, str] = {}
         for family, years in self.dataset_years.items():
             if family not in self.datasets or not years:
@@ -1566,16 +1576,12 @@ def _annual_selector_name(
 ) -> str:
     """Return the bundle key a selector names, for annual family lookups.
 
-    An exact bundle key names itself. A Hugging Face URI names the key whose
-    artifact it pins. When another key also pins a family's base file, the
-    family's key wins, so the family's URI never falls back to engine
-    extension. A supported alias names the key the bundle stores, and an
-    exact key wins over its alias.
+    A Hugging Face URI names the key whose artifact it pins. When several keys
+    pin one file, the key in an annual family wins, so the family's URI never
+    falls back to engine extension. A supported alias names the key the bundle
+    stores, and an exact key wins over its alias.
     """
     name = dataset or manifest.default_dataset
-    # A bundle key is itself, even one spelled like another artifact's URI.
-    if name in manifest.datasets:
-        return name
     matches = [
         artifact
         for artifact, reference in manifest.datasets.items()

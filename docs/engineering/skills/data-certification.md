@@ -618,8 +618,11 @@ bundle key: no two annual keys may pin the same repository, path and revision,
 and no key outside a family may pin a projected year's file or hold its
 SHA-256, since that key would load the file without its record check. A key
 beside a family's base file is allowed, because the base carries no record.
-Certification rejects gaps, omitted bases, shared artifacts and shared files so
-formula lookbacks retain the complete input history.
+A release with annual families names every dataset by a plain key: a key
+spelled as a URI (containing `://`) could equal another artifact's URI, the
+default's included, and selecting it would fetch that artifact under the key's
+pins. Certification rejects gaps, omitted bases, shared artifacts, shared files
+and URI-spelled keys so formula lookbacks retain the complete input history.
 Do not use path templates or implicit extension for missing years. Keep the source base
 release and content identity in producer provenance separately. Certification
 validates this mapping and copies it into `data_releases.us.dataset_years`.
@@ -636,7 +639,9 @@ Return keys name the family as the bundle stores it, such as
 resolves to the same family, so `microcosm_us_2024` and `populace_us_2024`
 select the same year files and share that key, and an exact key wins over its
 alias. The family's Hugging Face URI selects it too; when another key also
-pins the base file, the URI still selects the family. Explicit annual artifact names
+pins the base file, the URI still selects the family. Each route checks that the
+file it materialized for a year has the URI and SHA-256 the family records for
+that year before reading it. Explicit annual artifact names
 work too, with coverage limited to that artifact's year. Families without this
 metadata retain engine extension behavior.
 
@@ -732,10 +737,15 @@ Annual files have their own source cache entries. Each is cached under
 the artifact's repository, repository type, path, revision, SHA-256 and metadata
 SHA-256. Two years at one release path and different revisions therefore never
 replace each other's file while a run loads both. The release-path guards apply
-inside the key folder, and no release path may use a folder named
-`.annual-sources` in any letter case, so an ordinary artifact never lands in an
-annual entry, and the nearest such folder above an annual file marks its data
-folder. A cached file is reused only while its SHA-256, and
+inside the key folder, and no release path may start with the
+`.annual-sources` folder in any spelling a case-insensitive volume treats as
+that name (letter case, format characters such as U+200D, trailing dots or
+spaces), so an ordinary artifact never lands in an annual entry. A release
+path may hold a folder of that name further down. `Simulation.run()` finds the
+data folder from the selected year's exact cache entry, the part of its path
+before `.annual-sources/<key>/<release path>`, and fetches earlier years there;
+a file found anywhere else fetches them into `./data`. A cached file is reused
+only while its SHA-256, and
 its metadata sidecar's SHA-256 when the manifest records one, match the
 manifest. Loading never rewrites annual native files, and annual families write
 no year files, so year-file stamps do not apply to them. Annual output cache keys also include the selected dataset,
