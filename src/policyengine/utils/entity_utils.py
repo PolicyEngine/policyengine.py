@@ -228,19 +228,12 @@ def matching_household_ids(
     return set(household_data["household_id"].values[mask])
 
 
-def filter_dataset_by_household_ids(
+def _filter_dataset_by_household_ids_with_indices(
     entity_data: dict[str, MicroDataFrame],
     group_entities: list[str],
     keep_household_ids: Iterable,
-) -> dict[str, MicroDataFrame]:
-    """Filter every entity to the given households, cascading to persons and
-    all group entities.
-
-    The selection is keyed on the stable ``household_id`` value (a household
-    table primary key), so it is independent of row order. Both the single-value
-    filter and the multi-region (union) group strategy funnel through here, so
-    the cascade lives in exactly one place.
-    """
+) -> tuple[dict[str, MicroDataFrame], dict[str, list[int]]]:
+    """Filter entities to the given households and also return kept row indices per entity."""
     keep_household_ids = set(keep_household_ids)
     # Guard the id-set entry point (direct callers and RegionGroupStrategy). The
     # single-variable wrapper guards earlier with a variable-specific message, so
@@ -279,11 +272,13 @@ def filter_dataset_by_household_ids(
     person_mask_arr = person_mask.to_numpy()
 
     result = {}
+    kept_indices: dict[str, list[int]] = {}
     for entity_name, mdf in entity_data.items():
         df = pd.DataFrame(mdf)
         id_col = f"{entity_name}_id"
         if entity_name == "person":
-            filtered_df = df[person_mask_arr]
+            kept_idx = np.flatnonzero(person_mask_arr).tolist()
+            filtered_df = df.iloc[kept_idx]
         elif entity_name in group_entities and id_col in df.columns:
             # Match on the FULL entity_rel before applying person_mask so exact
             # matches on unselected households still disambiguate format drift.
@@ -311,8 +306,10 @@ def filter_dataset_by_household_ids(
                     entity_name,
                     id_col,
                 )
+            kept_idx = list(range(len(df)))
             filtered_df = df
 
+        kept_indices[entity_name] = kept_idx
         weight_col = f"{entity_name}_weight"
         weights = weight_col if weight_col in filtered_df.columns else None
         result[entity_name] = MicroDataFrame(
@@ -320,6 +317,25 @@ def filter_dataset_by_household_ids(
             weights=weights,
         )
 
+    return result, kept_indices
+
+
+def filter_dataset_by_household_ids(
+    entity_data: dict[str, MicroDataFrame],
+    group_entities: list[str],
+    keep_household_ids: Iterable,
+) -> dict[str, MicroDataFrame]:
+    """Filter every entity to the given households, cascading to persons and
+    all group entities.
+
+    The selection is keyed on the stable ``household_id`` value (a household
+    table primary key), so it is independent of row order. Both the single-value
+    filter and the multi-region (union) group strategy funnel through here, so
+    the cascade lives in exactly one place.
+    """
+    result, _ = _filter_dataset_by_household_ids_with_indices(
+        entity_data, group_entities, keep_household_ids
+    )
     return result
 
 

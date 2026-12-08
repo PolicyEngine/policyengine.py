@@ -189,6 +189,7 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
         if dataset.data is None:
             dataset.load()
 
+        pre_matched_observed = None
         # Apply regional scoping if specified
         if simulation.scoping_strategy:
             from policyengine.core.scoping_strategy import (
@@ -196,9 +197,29 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 RowFilterStrategy,
                 scoping_requested_columns,
             )
-            from policyengine.utils.entity_utils import filter_dataset_by_household_ids
+            from policyengine.utils.entity_utils import (
+                _filter_dataset_by_household_ids_with_indices,
+                _match_id_positions,
+            )
 
             orig_entity_data = dataset.data.entity_data
+            full_matched_obs = None
+            if (
+                dataset.data_year is not None
+                and int(dataset.data_year) < int(dataset.year)
+                and dataset.data_year_data is not None
+            ):
+                # Validate and align observed tables against the FULL unscoped
+                # simulated tables BEFORE scoping so sibling rows are never lost
+                # (preventing false rejections on valid ID drift and preventing
+                # false acceptance of swapped memberships).
+                full_matched_obs = _match_records(
+                    dataset.data_year_data.entity_data,
+                    orig_entity_data,
+                    data_year=int(dataset.data_year),
+                    year=int(dataset.year),
+                )
+            kept_indices_by_entity = None
             if isinstance(
                 simulation.scoping_strategy, (RowFilterStrategy, RegionGroupStrategy)
             ):
@@ -257,10 +278,12 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 keep_ids = set(
                     pd.DataFrame(scoped_filtered["household"])["household_id"].values
                 )
-                scoped_data = filter_dataset_by_household_ids(
-                    orig_entity_data,
-                    UK_GROUP_ENTITIES,
-                    keep_ids,
+                scoped_data, kept_indices_by_entity = (
+                    _filter_dataset_by_household_ids_with_indices(
+                        orig_entity_data,
+                        UK_GROUP_ENTITIES,
+                        keep_ids,
+                    )
                 )
             else:
                 scoped_data = simulation.scoping_strategy.apply(
@@ -268,6 +291,42 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                     group_entities=UK_GROUP_ENTITIES,
                     year=dataset.year,
                 )
+            if full_matched_obs is not None:
+                if kept_indices_by_entity is not None:
+                    pre_matched_observed = {
+                        entity: full_matched_obs[entity]
+                        .iloc[kept_indices_by_entity[entity]]
+                        .reset_index(drop=True)
+                        .copy()
+                        for entity in UK_ENTITY_ID_COLUMNS
+                    }
+                else:
+                    sliced_obs = {}
+                    all_ok = True
+                    for entity, id_col in UK_ENTITY_ID_COLUMNS.items():
+                        orig_ids = (
+                            pd.DataFrame(orig_entity_data[entity])[id_col]
+                            .to_numpy()
+                            .tolist()
+                        )
+                        sc_ids = (
+                            pd.DataFrame(scoped_data[entity])[id_col]
+                            .to_numpy()
+                            .tolist()
+                        )
+                        pos = _match_id_positions(orig_ids, sc_ids)
+                        if (pos >= 0).all():
+                            sliced_obs[entity] = (
+                                full_matched_obs[entity]
+                                .iloc[pos]
+                                .reset_index(drop=True)
+                                .copy()
+                            )
+                        else:
+                            all_ok = False
+                            break
+                    if all_ok:
+                        pre_matched_observed = sliced_obs
             dataset = PolicyEngineUKDataset(
                 id=dataset.id + "_scoped",
                 name=dataset.name,
@@ -315,7 +374,10 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
         # _policyengine_uk_input gives this run fresh tables, so enum
         # encoding cannot mutate the caller's dataset.
         microsim = Microsimulation(
-            dataset=_policyengine_uk_input(dataset), reform=reform_dict
+            dataset=_policyengine_uk_input(
+                dataset, pre_matched_observed=pre_matched_observed
+            ),
+            reform=reform_dict,
         )
 
         # Each step on the built simulation ends by dropping the values it
@@ -431,7 +493,11 @@ def _apply_step(step, microsim) -> None:
         microsim.drop_computed_arrays()
 
 
-def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
+def _policyengine_uk_input(
+    dataset: PolicyEngineUKDataset,
+    *,
+    pre_matched_observed: Optional[dict[str, pd.DataFrame]] = None,
+):
     """Build the policyengine-uk dataset a run of ``dataset`` simulates.
 
     policyengine-uk takes the first year of its dataset as observed data:
@@ -483,11 +549,15 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
             "simulated. Run the year file it came from, or set data_year=None "
             f"to treat its tables as observed data for {year}."
         )
-    observed_tables = _match_records(
-        dataset.data_year_data.entity_data,
-        dataset.data.entity_data,
-        data_year=data_year,
-        year=year,
+    observed_tables = (
+        {entity: df.copy() for entity, df in pre_matched_observed.items()}
+        if pre_matched_observed is not None
+        else _match_records(
+            dataset.data_year_data.entity_data,
+            dataset.data.entity_data,
+            data_year=data_year,
+            year=year,
+        )
     )
     # Person and benefit-unit weights are policyengine.py's additions to the
     # tables; a direct run calculates them from household weights. Kept as
@@ -535,21 +605,9 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    from policyengine.utils.entity_utils import (
-        _match_id_positions,
-        _normalize_id_key,
-    )
+    from policyengine.utils.entity_utils import _match_id_positions
 
-    # Match persons first so that if scoping sliced a group entity table down to
-    # a subset whose IDs (e.g. ["001"] against ["1", "01"]) would otherwise be
-    # ambiguous without sibling groups, the matched persons' observed foreign
-    # keys disambiguate the exact observed group row.
-    entity_order = [
-        ("person", UK_ENTITY_ID_COLUMNS["person"]),
-        *[(e, col) for e, col in UK_ENTITY_ID_COLUMNS.items() if e != "person"],
-    ]
-    simulated_person = pd.DataFrame(simulated["person"])
-    for entity, id_column in entity_order:
+    for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
         table = pd.DataFrame(observed[entity])
         ids = pd.Index(table[id_column].to_numpy())
         if not ids.is_unique:
@@ -557,42 +615,11 @@ def _match_records(
                 f"The {data_year} {entity} table repeats {id_column} values, "
                 "so its records cannot be matched to the simulated year."
             )
-        obs_id_list = table[id_column].to_numpy().tolist()
-        sim_id_list = pd.DataFrame(simulated[entity])[id_column].to_numpy().tolist()
-        positions = _match_id_positions(obs_id_list, sim_id_list)
-        if entity != "person" and (positions < 0).any() and "person" in matched:
-            link_col = f"person_{entity}_id"
-            if (
-                link_col in matched["person"].columns
-                and link_col in simulated_person.columns
-            ):
-                obs_person_links = matched["person"][link_col].to_numpy().tolist()
-                sim_person_links = simulated_person[link_col].to_numpy().tolist()
-                obs_link_pos = _match_id_positions(
-                    obs_id_list, obs_person_links, many_to_one=True
-                )
-                sim_link_pos = _match_id_positions(
-                    sim_id_list, sim_person_links, many_to_one=True
-                )
-                used_obs = set(positions[positions >= 0].tolist())
-                for sim_idx in range(len(sim_id_list)):
-                    if positions[sim_idx] >= 0:
-                        continue
-                    sim_norm = _normalize_id_key(sim_id_list[sim_idx])
-                    cand_obs: set[int] = set()
-                    for p_i, s_pos in enumerate(sim_link_pos.tolist()):
-                        if s_pos == sim_idx:
-                            o_pos = int(obs_link_pos[p_i])
-                            if o_pos >= 0:
-                                cand_obs.add(o_pos)
-                    if len(cand_obs) == 1:
-                        only_obs = next(iter(cand_obs))
-                        if (
-                            only_obs not in used_obs
-                            and _normalize_id_key(obs_id_list[only_obs]) == sim_norm
-                        ):
-                            positions[sim_idx] = only_obs
-                            used_obs.add(only_obs)
+        sim_ids = pd.DataFrame(simulated[entity])[id_column]
+        positions = _match_id_positions(
+            table[id_column].to_numpy().tolist(),
+            sim_ids.to_numpy().tolist(),
+        )
         missing = int((positions < 0).sum())
         if missing:
             raise ValueError(
@@ -603,6 +630,7 @@ def _match_records(
                 f"treat `data` as observed data for {year}."
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
+    simulated_person = pd.DataFrame(simulated["person"])
     for link, target_entity in (
         ("person_benunit_id", "benunit"),
         ("person_household_id", "household"),
