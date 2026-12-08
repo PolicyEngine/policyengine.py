@@ -507,12 +507,20 @@ class CountryReleaseManifest(BaseModel):
             raise ValueError(
                 "Annual native dataset families currently support only the US"
             )
+        members: dict[str, str] = {}
         for family, years in self.dataset_years.items():
             if family not in self.datasets or not years:
                 raise ValueError(
                     f"Annual dataset family {family!r} must name a dataset and contain years"
                 )
             for year, name in years.items():
+                # Each artifact's history must be one family's, so that a run
+                # can rebuild it from the artifact alone.
+                if members.setdefault(name, family) != family:
+                    raise ValueError(
+                        f"Annual dataset {name!r} belongs to families "
+                        f"{members[name]!r} and {family!r}"
+                    )
                 reference = self.datasets.get(name)
                 if year < 1 or reference is None:
                     raise ValueError(
@@ -1503,6 +1511,40 @@ def resolve_bundled_dataset_key(
     return dataset
 
 
+def _annual_selector_name(
+    manifest: CountryReleaseManifest, dataset: Optional[str]
+) -> str:
+    """Return the bundle key a selector names, for annual family lookups.
+
+    A Hugging Face URI names the key whose artifact it pins. When several keys
+    pin one file, the key in an annual family wins, so the family's URI never
+    falls back to engine extension. A supported alias names the key the bundle
+    stores, and an exact key wins over its alias.
+    """
+    name = dataset or manifest.default_dataset
+    matches = [
+        artifact
+        for artifact, reference in manifest.datasets.items()
+        if name
+        == build_hf_uri(
+            reference.repo_id or manifest.data_package.repo_id,
+            reference.path,
+            reference.revision or _artifact_revision(manifest.data_package),
+        )
+    ]
+    if not matches:
+        return manifest.bundled_dataset_key(name)
+    members = {
+        artifact
+        for years in manifest.dataset_years.values()
+        for artifact in years.values()
+    }
+    annual = [artifact for artifact in matches if artifact in members]
+    if len(annual) > 1:
+        raise ValueError(f"{name!r} pins several annual artifacts: {annual}")
+    return (annual or matches)[0]
+
+
 def _dataset_years(
     manifest: CountryReleaseManifest,
     dataset: Optional[str],
@@ -1510,15 +1552,7 @@ def _dataset_years(
     include_history: bool = False,
 ) -> dict[int, str]:
     """Return calculation coverage, or the parent family's input history."""
-    name = dataset or manifest.default_dataset
-    for artifact, reference in manifest.datasets.items():
-        if name == build_hf_uri(
-            reference.repo_id or manifest.data_package.repo_id,
-            reference.path,
-            reference.revision or _artifact_revision(manifest.data_package),
-        ):
-            name = artifact
-            break
+    name = _annual_selector_name(manifest, dataset)
     if name in manifest.dataset_years:
         return manifest.dataset_years[name]
     families = [

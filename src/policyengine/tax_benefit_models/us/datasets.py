@@ -24,6 +24,7 @@ from policyengine.provenance.dataset_materialization import (
     materialize_dataset,
 )
 from policyengine.provenance.manifest import (
+    _annual_selector_name,
     _artifact_revision,
     _dataset_for_year,
     _dataset_years,
@@ -665,7 +666,8 @@ def create_datasets(
         data_folder: Directory to save the dataset files
 
     Returns:
-        Datasets keyed by artifact filename stem and year.
+        Datasets keyed by artifact filename stem and year. An annual family's
+        are keyed by the family's bundle key and year.
     """
     from policyengine_us import Microsimulation
 
@@ -678,7 +680,9 @@ def create_datasets(
     for dataset in dataset_requests:
         annual_years = _dataset_years(manifest, dataset)
         if annual_years:
-            family = dataset_logical_name(dataset or manifest.default_dataset)
+            # Every selector of a family (its key, an alias, its URI) shares
+            # one result key: the key the bundle stores.
+            family = _annual_selector_name(manifest, dataset)
             for year in years:
                 _dataset_for_year(manifest, dataset, year)
                 source = materialize_dataset(
@@ -1038,6 +1042,10 @@ def load_datasets(
     WIC take-up draw. The error says why, and names the renames the file may
     lack when its register is the reason.
 
+    An annual family has no year files. Its pinned source files are
+    materialized as ``create_datasets`` does, and any not yet cached are
+    fetched.
+
     Args:
         datasets: US bundle selectors, including supported aliases, Hugging
             Face references, or local source paths
@@ -1045,7 +1053,8 @@ def load_datasets(
         data_folder: Directory containing the dataset files
 
     Returns:
-        Datasets keyed by artifact filename stem and year.
+        Datasets keyed by artifact filename stem and year. An annual family's
+        are keyed by the family's bundle key and year.
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
     result = {}
@@ -1750,7 +1759,8 @@ def ensure_datasets(
         data_folder: Directory containing or to save the dataset files
 
     Returns:
-        Datasets keyed by artifact filename stem and year.
+        Datasets keyed by artifact filename stem and year. An annual family's
+        are keyed by the family's bundle key and year.
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
 

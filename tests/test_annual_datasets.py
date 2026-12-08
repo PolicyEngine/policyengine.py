@@ -644,6 +644,116 @@ def test_annual_family_default_uri_keeps_logical_return_key(monkeypatch, tmp_pat
     assert list(result) == ["populace_us_2024_2025"]
 
 
+def test_annual_families_resolve_through_us_selector_aliases(monkeypatch, tmp_path):
+    """A Microcosm alias selects the stored family, its year files and its key."""
+    import importlib
+
+    import policyengine.tax_benefit_models.us.datasets as us_datasets
+    from policyengine.provenance.manifest import _dataset_for_year, _dataset_years
+
+    manifest = annual_manifest()
+    family = manifest.dataset_years["populace_us_2024"]
+    for include_history in (False, True):
+        assert (
+            _dataset_years(
+                manifest, "microcosm_us_2024", include_history=include_history
+            )
+            == family
+        )
+    assert _dataset_for_year(manifest, "microcosm_us_2024", 2025) == "populace_us_2025"
+
+    monkeypatch.setattr(
+        materialization, "get_release_manifest", lambda country: manifest
+    )
+    use = Mock()
+    monkeypatch.setattr(materialization, "_use_bundle_dataset", use)
+    materialization.materialize_dataset(
+        "us", "microcosm_us_2024", year=2025, data_dir=tmp_path
+    )
+    assert use.call_args.args[:2] == ("us", "populace_us_2025")
+
+    _, source = _annual_source(tmp_path, 2025)
+    monkeypatch.setattr(us_datasets, "get_release_manifest", lambda country: manifest)
+    materialize = Mock(return_value=source)
+    monkeypatch.setattr(us_datasets, "materialize_dataset", materialize)
+    for load in (
+        us_datasets.create_datasets,
+        us_datasets.load_datasets,
+        us_datasets.ensure_datasets,
+    ):
+        result = load(
+            datasets=["microcosm_us_2024"], years=[2025], data_folder=str(tmp_path)
+        )
+        assert list(result) == ["populace_us_2024_2025"]
+        assert materialize.call_args.kwargs["year"] == 2025
+
+    us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
+    monkeypatch.setattr(us_model, "get_release_manifest", lambda country: manifest)
+    annual = Mock(return_value="annual route")
+    monkeypatch.setattr(us_model, "_annual_managed_microsimulation", annual)
+    assert (
+        us_model.managed_microsimulation(dataset="microcosm_us_2024", years=[2025])
+        == "annual route"
+    )
+    assert annual.call_args.kwargs["annual_years"] == family
+
+
+def test_annual_manifest_rejects_an_artifact_in_two_families():
+    payload = annual_manifest().model_dump(mode="json")
+    payload["datasets"]["microcosm_us_2024"] = dict(
+        payload["datasets"]["populace_us_2024"]
+    )
+    payload["dataset_years"]["microcosm_us_2024"] = {
+        "2024": "microcosm_us_2024",
+        "2025": "populace_us_2025",
+    }
+
+    with pytest.raises(ValidationError, match="belongs to families"):
+        CountryReleaseManifest.model_validate(payload)
+
+
+def test_family_uri_selects_the_family_beside_another_key_for_its_file(
+    monkeypatch, tmp_path
+):
+    """A URI two keys pin selects the annual key, which also keys the results."""
+    import policyengine.tax_benefit_models.us.datasets as us_datasets
+    from policyengine.provenance.manifest import _dataset_years
+
+    payload = annual_manifest().model_dump(mode="json")
+    base = dict(payload["datasets"]["populace_us_2024"], path="annual/national.h5")
+    # The other key comes first, as in a bundle written with sorted keys.
+    payload["datasets"] = {
+        "microcosm_us_2024": dict(base),
+        **payload["datasets"],
+        "populace_us_2024": base,
+    }
+    manifest = CountryReleaseManifest.model_validate(payload)
+    assert list(manifest.datasets)[0] == "microcosm_us_2024"
+    uri = "hf://policyengine/populace-us/annual/national.h5@annual-release"
+    family = manifest.dataset_years["populace_us_2024"]
+
+    assert _dataset_years(manifest, uri, include_history=True) == family
+    # The exact key still wins over its alias.
+    assert _dataset_years(manifest, "microcosm_us_2024") == {}
+    _, source = _annual_source(tmp_path, 2025)
+    monkeypatch.setattr(us_datasets, "get_release_manifest", lambda country: manifest)
+    monkeypatch.setattr(us_datasets, "materialize_dataset", Mock(return_value=source))
+    result = us_datasets.ensure_datasets(
+        datasets=[uri], years=[2025], data_folder=str(tmp_path)
+    )
+    assert list(result) == ["populace_us_2024_2025"]
+
+    twin = annual_manifest().model_dump(mode="json")
+    twin["datasets"]["microcosm_us_2024"] = dict(twin["datasets"]["populace_us_2024"])
+    twin["dataset_years"]["microcosm_us_2024"] = {"2024": "microcosm_us_2024"}
+    twin = CountryReleaseManifest.model_validate(twin)
+    with pytest.raises(ValueError, match="several annual artifacts"):
+        _dataset_years(
+            twin,
+            "hf://policyengine/populace-us/annual/populace_us_2024.h5@annual-release",
+        )
+
+
 def test_annual_metadata_does_not_certify_unsupported_country_loader():
     payload = annual_manifest().model_dump(mode="json")
     payload["country_id"] = "uk"

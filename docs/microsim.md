@@ -156,7 +156,11 @@ year. Rebuilding either artifact replaces the shared files for the requested
 years. A `create_datasets` or `ensure_datasets` batch requesting both uses one
 result key per year for that stem. `load_datasets` checks each request against the
 cached year file's stamp and raises on a mismatch. Requests with the same stem
-share a result key.
+share a result key. Annual families (`dataset_years`) write no year files: each
+loader, `load_datasets` included, materializes the family's pinned files and
+fetches any not yet cached, and results are keyed by the family's bundle key and
+year for every selector of the family, as in the
+[data certification guide](engineering/skills/data-certification.md).
 
 List datasets already known to the country:
 

@@ -612,8 +612,9 @@ A producer can advertise exact annual inputs through release metadata:
 
 Each value names an ordinary `artifacts` entry with an H5 path, explicit revision
 and SHA256. Each family must map its earliest year to the family/base artifact
-and include every year through its projection horizon. Certification rejects
-gaps and omitted bases so formula lookbacks retain the complete input history.
+and include every year through its projection horizon, and an artifact may
+belong to only one family. Certification rejects gaps, omitted bases and shared
+artifacts so formula lookbacks retain the complete input history.
 Do not use path templates or implicit extension for missing years. Keep the source base
 release and content identity in producer provenance separately. Certification
 validates this mapping and copies it into `data_releases.us.dataset_years`.
@@ -625,10 +626,19 @@ Annual files use the existing single-year entity tables plus `_time_period`.
 The runtime requires that stored year to match the selected manifest year.
 `pe.us.ensure_datasets(years=[2025])` fetches only the requested annual file and
 loads its native inputs; it does not calculate or uprate those inputs again.
-Return keys retain the requested family name, such as
-`populace_us_2024_2025`. Explicit annual artifact names work too, with coverage
-limited to that artifact's year. Families without this metadata retain engine
-extension behavior.
+Return keys name the family as the bundle stores it, such as
+`populace_us_2024_2025`, whichever selector chose it. A US selector alias
+resolves to the same family, so `microcosm_us_2024` and `populace_us_2024`
+select the same year files and share that key, and an exact key wins over its
+alias. The family's Hugging Face URI selects it too; when several bundle keys
+pin one file, the key in an annual family wins. Explicit annual artifact names
+work too, with coverage limited to that artifact's year. Families without this
+metadata retain engine extension behavior.
+
+Annual families write no `{stem}_year_{year}.h5` files. `create_datasets`,
+`load_datasets` and `ensure_datasets` all materialize the family's pinned files
+into `.annual-sources/` under the data folder, fetching any not yet cached and
+verifying each SHA256, so `load_datasets` can download for an annual family.
 
 `pe.us.managed_microsimulation(years=[2025, 2030])` permits external calculations
 for those two years. Without `years`, the wrapper selects the years in an explicit
