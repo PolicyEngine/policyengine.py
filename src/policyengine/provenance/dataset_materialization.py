@@ -121,12 +121,15 @@ def _bundle_destination(data_dir: Path, path: str) -> Path:
         raise DatasetMaterializationError(
             f"Bundle artifact path {path!r} must be relative to its repository."
         )
-    # The annual source cache owns this folder; a release path inside it
-    # could take an annual entry's place.
-    if relative.parts[0] == ANNUAL_SOURCE_CACHE_DIR:
+    # The annual source cache owns this folder name. A release path through
+    # it, in any case, could take an annual entry's place, or hide the data
+    # folder an annual file was cached in.
+    if any(
+        part.casefold() == ANNUAL_SOURCE_CACHE_DIR.casefold() for part in relative.parts
+    ):
         raise DatasetMaterializationError(
-            f"Bundle artifact path {path!r} is inside the reserved "
-            f"{ANNUAL_SOURCE_CACHE_DIR} cache folder."
+            f"Bundle artifact path {path!r} uses the reserved "
+            f"{ANNUAL_SOURCE_CACHE_DIR} cache folder name."
         )
     return destination
 

@@ -115,7 +115,10 @@ class PolicyEngineUSDataset(Dataset):
         copies with ``filepath=None``.
         """
         if self.data is None and self.filepath:
-            self.load()
+            self.load(
+                _annual_checked=isinstance(__context, dict)
+                and __context.get(_ANNUAL_LOADER_CONTEXT) is True
+            )
 
     def save(self) -> None:
         """Save dataset to HDF5 file."""
@@ -154,10 +157,17 @@ class PolicyEngineUSDataset(Dataset):
         if legacy_spm_record is not None:
             write_record(filepath, legacy_spm_record)
 
-    def load(self) -> None:
-        """Load dataset from HDF5 file into this instance."""
+    def load(self, *, _annual_checked: bool = False) -> None:
+        """Load dataset from HDF5 file into this instance.
+
+        An annual dataset reads its file only after the checks its loader
+        applies (``_validate_annual_hydration``), so one rebuilt from its
+        description, or reloaded, uses no tables its loader would refuse.
+        """
         filepath = self.filepath
         path = Path(filepath)
+        if self.metadata.get("annual_dataset_family") and not _annual_checked:
+            _validate_annual_hydration(path, self.year, self.metadata)
         renames = read_renames_record(path)
         if renames is not None:
             self.metadata[RENAMES_RECORD_KEY] = renames
@@ -544,13 +554,15 @@ def _validate_annual_materialization(
                     f"the installed policyengine-us {installed} does not have"
                 ) from error
             for value_year, recorded in values.items():
-                # A number under a canonical year key. A key such as "02025"
-                # or a boolean is refused here; a string fails the comparison.
+                # A finite number under a canonical year key. A key such as
+                # "02025", a boolean or an infinity is refused here; a string
+                # fails the comparison.
                 try:
                     current = float(parameter(f"{int(value_year)}-01-01"))
                     matches = (
                         value_year == str(int(value_year))
                         and not isinstance(recorded, bool)
+                        and math.isfinite(recorded)
                         and math.isclose(
                             current, recorded, rel_tol=_SERIES_REL_TOL, abs_tol=0
                         )
@@ -567,6 +579,36 @@ def _validate_annual_materialization(
                         "materialized for this engine."
                     )
     return record
+
+
+#: Validation context ``_annual_dataset`` passes when it has already checked
+#: the file it constructs a dataset from.
+_ANNUAL_LOADER_CONTEXT = "policyengine_annual_loader_checked"
+
+
+def _validate_annual_hydration(path: Path, year: int, metadata: dict) -> None:
+    """Check an annual dataset's file as its loader did, before reading it.
+
+    The file must be the one its recorded pin names (SHA-256), self-contained,
+    labelled with its year, and, for a projected year, carry a record whose
+    series match the installed engine.
+    """
+    references = metadata.get("annual_input_sources") or {}
+    reference = references.get(str(year))
+    if not isinstance(reference, dict):
+        raise ValueError(
+            f"Annual dataset {path} has no recorded pin for {year}, so its "
+            "file cannot be checked"
+        )
+    if sha256_file(path) != reference.get("sha256"):
+        raise ValueError(
+            f"Annual {year} file {path} does not match its recorded SHA-256 "
+            f"({reference.get('sha256')})"
+        )
+    _validate_annual_file_year(str(path), year)
+    _validate_annual_materialization(
+        str(path), year, min(int(input_year) for input_year in references)
+    )
 
 
 def _annual_history_problem(dataset: Any) -> Optional[str]:
@@ -607,19 +649,23 @@ def _annual_dataset(
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return PolicyEngineUSDataset(
-        id=f"{family}_{year}_{identity}",
-        name=f"{family}-year-{year}",
-        description=f"Certified annual US inputs for {year} from {family}",
-        filepath=source.path,
-        year=year,
-        metadata={
-            "annual_dataset_family": family,
-            "annual_input_sources": input_sources or {},
-            **build_runtime_dataset_provenance(
-                source.source_uri, source.path, source.bundle_dataset
-            ),
+    # The checks above ran on this file, so loading it need not repeat them.
+    return PolicyEngineUSDataset.model_validate(
+        {
+            "id": f"{family}_{year}_{identity}",
+            "name": f"{family}-year-{year}",
+            "description": f"Certified annual US inputs for {year} from {family}",
+            "filepath": source.path,
+            "year": year,
+            "metadata": {
+                "annual_dataset_family": family,
+                "annual_input_sources": input_sources or {},
+                **build_runtime_dataset_provenance(
+                    source.source_uri, source.path, source.bundle_dataset
+                ),
+            },
         },
+        context={_ANNUAL_LOADER_CONTEXT: True},
     )
 
 

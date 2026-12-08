@@ -703,8 +703,8 @@ H5 with these fields:
   `{parameter path: {year: value}}`, with each value read as
   `parameter("<year>-01-01")` from the engine's baseline parameters. Each series
   gives at least the base year and the file's year, under canonical year keys
-  (`"2025"`), as JSON numbers. The two maps hold at least one series between
-  them.
+  (`"2025"`), as finite JSON numbers. The two maps hold at least one series
+  between them.
 
 Both annual routes refuse a projected file that has no readable record, whose
 record names another year or base, names a blank engine version or no series,
@@ -717,7 +717,10 @@ a declared base file that carries one is refused as a projected file. Every
 annual file must be self-contained: an HDF5 external link, external storage or
 virtual dataset that reads bytes from another file is refused before its year,
 record or tables are read, because the certified SHA-256 covers only the file's
-own bytes.
+own bytes. An annual dataset rebuilt from its description (for example
+`PolicyEngineUSDataset.model_validate` of a `model_dump` without `data`), or
+reloaded with `load()`, checks its file against its recorded pin's SHA-256,
+year and record before reading any table.
 
 A family whose history includes a registered legacy-SPM source is refused by
 `managed_microsimulation` and `Simulation.run()`, and neither output cache (in
@@ -729,8 +732,10 @@ Annual files have their own source cache entries. Each is cached under
 the artifact's repository, repository type, path, revision, SHA-256 and metadata
 SHA-256. Two years at one release path and different revisions therefore never
 replace each other's file while a run loads both. The release-path guards apply
-inside the key folder, and no release path may start with `.annual-sources/`, so
-an ordinary artifact never lands in an annual entry. A cached file is reused only while its SHA-256, and
+inside the key folder, and no release path may use a folder named
+`.annual-sources` in any letter case, so an ordinary artifact never lands in an
+annual entry, and the nearest such folder above an annual file marks its data
+folder. A cached file is reused only while its SHA-256, and
 its metadata sidecar's SHA-256 when the manifest records one, match the
 manifest. Loading never rewrites annual native files, and annual families write
 no year files, so year-file stamps do not apply to them. Annual output cache keys also include the selected dataset,

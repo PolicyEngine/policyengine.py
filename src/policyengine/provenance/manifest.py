@@ -1566,12 +1566,16 @@ def _annual_selector_name(
 ) -> str:
     """Return the bundle key a selector names, for annual family lookups.
 
-    A Hugging Face URI names the key whose artifact it pins. When several keys
-    pin one file, the key in an annual family wins, so the family's URI never
-    falls back to engine extension. A supported alias names the key the bundle
-    stores, and an exact key wins over its alias.
+    An exact bundle key names itself. A Hugging Face URI names the key whose
+    artifact it pins. When another key also pins a family's base file, the
+    family's key wins, so the family's URI never falls back to engine
+    extension. A supported alias names the key the bundle stores, and an
+    exact key wins over its alias.
     """
     name = dataset or manifest.default_dataset
+    # A bundle key is itself, even one spelled like another artifact's URI.
+    if name in manifest.datasets:
+        return name
     matches = [
         artifact
         for artifact, reference in manifest.datasets.items()

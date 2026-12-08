@@ -875,8 +875,9 @@ def _native_local_dataset(source, native_input_period):
 def _annual_data_dir(filepath) -> Path:
     """The data folder an annual year file was materialized into.
 
-    Annual files live under ``<data folder>/.annual-sources/``, so earlier
-    years are fetched into, and reused from, the same folder.
+    Annual files live under ``<data folder>/.annual-sources/<key>/``, and no
+    release path may use that folder name, so the nearest such ancestor marks
+    the data folder. Earlier years are fetched into, and reused from, it.
     """
     for parent in Path(filepath).parents:
         if parent.name == ANNUAL_SOURCE_CACHE_DIR:
