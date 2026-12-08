@@ -349,6 +349,44 @@ def normalize_enum_scoping_inputs(
         if enum_cls is not None and hasattr(enum_cls, "_member_names_"):
             enum_cols[col] = enum_cls
 
+    def _collect_filter_values(strat: object, target_col: str) -> list[object]:
+        vals: list[object] = []
+        if isinstance(strat, RowFilterStrategy):
+            if strat.variable_name == target_col:
+                v = strat.variable_value
+                vals.extend(v if isinstance(v, list) else [v])
+            if strat.additional_filters and target_col in strat.additional_filters:
+                v = strat.additional_filters[target_col]
+                vals.extend(v if isinstance(v, list) else [v])
+        elif isinstance(strat, RegionGroupStrategy):
+            for m in strat.members:
+                vals.extend(_collect_filter_values(m, target_col))
+        return vals
+
+    def _is_state_qualified_puma_token(val: object) -> bool:
+        if val is None or isinstance(val, bool):
+            return False
+        if isinstance(val, (float, np.floating)):
+            if not np.isfinite(val) or not float(val).is_integer():
+                return False
+            s = str(int(val))
+        elif isinstance(val, (int, np.integer)):
+            s = str(int(val))
+        elif isinstance(val, bytes):
+            s = val.decode("utf-8").strip()
+        else:
+            s = str(val).strip()
+        return s.isascii() and s.isdigit() and 6 <= len(s) <= 7
+
+    state_qualified_puma_cols: set[str] = set()
+    for col in list(padded_code_cols):
+        live_var = (column_aliases or {}).get(col, col)
+        if live_var == "puma":
+            f_vals = _collect_filter_values(strategy, col)
+            if f_vals and any(_is_state_qualified_puma_token(v) for v in f_vals):
+                padded_code_cols[col] = 7
+                state_qualified_puma_cols.add(col)
+
     if not enum_cols and not padded_code_cols and not upper_code_cols:
         return strategy, hh_df
 
@@ -447,10 +485,52 @@ def normalize_enum_scoping_inputs(
         )
     for col, width in padded_code_cols.items():
         raw_vals = hh_out[col].to_numpy(dtype=object, na_value=None).tolist()
-        hh_out[col] = np.array(
-            [_norm_padded_code(v, width) for v in raw_vals],
-            dtype=object,
-        )
+        if col in state_qualified_puma_cols:
+            sf_vals = (
+                hh_out["state_fips"].to_numpy(dtype=object, na_value=None).tolist()
+                if "state_fips" in hh_out.columns
+                else [None] * len(raw_vals)
+            )
+            bg_vals = (
+                hh_out["block_geoid"].to_numpy(dtype=object, na_value=None).tolist()
+                if "block_geoid" in hh_out.columns
+                else [None] * len(raw_vals)
+            )
+            qual_pumas: list[str] = []
+            for p_raw, sf_raw, bg_raw in zip(raw_vals, sf_vals, bg_vals):
+                p_norm = _norm_padded_code(p_raw, 5)
+                if not p_norm:
+                    qual_pumas.append("")
+                elif len(p_norm) == 7 and p_norm.isascii() and p_norm.isdigit():
+                    qual_pumas.append(p_norm)
+                elif len(p_norm) == 6 and p_norm.isascii() and p_norm.isdigit():
+                    qual_pumas.append(p_norm.zfill(7))
+                elif len(p_norm) == 5 and p_norm.isascii() and p_norm.isdigit():
+                    sf_prefix = ""
+                    if sf_raw is not None and not isinstance(sf_raw, bool):
+                        try:
+                            sf_i = int(float(sf_raw))
+                            if 1 <= sf_i <= 99:
+                                sf_prefix = f"{sf_i:02d}"
+                        except (TypeError, ValueError):
+                            pass
+                    if not sf_prefix and bg_raw is not None:
+                        bg_s = (
+                            bg_raw.decode("utf-8")
+                            if isinstance(bg_raw, bytes)
+                            else str(bg_raw)
+                        ).strip()
+                        if len(bg_s) >= 2 and bg_s[:2].isascii() and bg_s[:2].isdigit():
+                            sf_prefix = bg_s[:2]
+                    qual_pumas.append(f"{sf_prefix}{p_norm}" if sf_prefix else p_norm)
+                else:
+                    qual_pumas.append(p_norm)
+            hh_out[col] = np.array(qual_pumas, dtype=object)
+        else:
+            hh_out[col] = np.array(
+                [_norm_padded_code(v, width) for v in raw_vals],
+                dtype=object,
+            )
     for col in upper_code_cols:
         raw_vals = hh_out[col].to_numpy(dtype=object, na_value=None).tolist()
         hh_out[col] = np.array(

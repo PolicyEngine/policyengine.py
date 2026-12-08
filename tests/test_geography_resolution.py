@@ -2387,3 +2387,55 @@ def test_round67_mixed_format_county_filter(monkeypatch):
         assert (
             managed_ds.datasets[2026].household["household_id"].tolist() == expected_ids
         )
+
+
+def test_round68_state_qualified_puma_scoping():
+    """Round 68 P1 #4: 7-digit state-qualified PUMA filter matches block's state+PUMA in managed scoping."""
+    import pandas as pd
+
+    pytest.importorskip("policyengine_us")
+    import policyengine_us
+    from policyengine_us.data.dataset_schema import (
+        USMultiYearDataset,
+        USSingleYearDataset,
+    )
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from policyengine.core import RowFilterStrategy
+    from policyengine.tax_benefit_models.us.managed_scope import scope_native_history
+
+    native_ds = USMultiYearDataset(
+        datasets=[
+            USSingleYearDataset(
+                time_period=2026,
+                person=pd.DataFrame(
+                    {
+                        "person_id": [1, 2],
+                        "person_household_id": [1, 2],
+                        "person_tax_unit_id": [1, 2],
+                        "person_family_id": [1, 2],
+                        "person_spm_unit_id": [1, 2],
+                        "person_marital_unit_id": [1, 2],
+                        "age": [35, 35],
+                    }
+                ),
+                household=pd.DataFrame(
+                    {
+                        "household_id": [1, 2],
+                        "household_weight": [1.0, 1.0],
+                        "block_geoid": ["240317012011000", "060371011101000"],
+                        "puma": ["2401004", ""],
+                    }
+                ),
+                tax_unit=pd.DataFrame({"tax_unit_id": [1, 2]}),
+                family=pd.DataFrame({"family_id": [1, 2]}),
+                spm_unit=pd.DataFrame({"spm_unit_id": [1, 2]}),
+                marital_unit=pd.DataFrame({"marital_unit_id": [1, 2]}),
+            )
+        ]
+    )
+    strat = RowFilterStrategy(variable_name="puma", variable_value="2401004")
+    managed_ds, _ = scope_native_history(native_ds, strat)
+    assert managed_ds.datasets[2026].household["household_id"].tolist() == [1]

@@ -99,10 +99,15 @@ def scope_native_history(dataset, strategy: RowFilterStrategy, variables=None):
                 normalize_enum_scoping_inputs,
             )
 
+            reconcile_cols = (
+                set(requested_cols) | {"state_fips"}
+                if "puma" in requested_cols
+                else requested_cols
+            )
             hh_reconciled = reconcile_us_household_frame_for_scoping(
                 tables["household"],
                 int(year),
-                requested_cols,
+                reconcile_cols,
                 multi_year_hh=multi_year_hh,
             )
             strategy_for_filter, hh_reconciled = normalize_enum_scoping_inputs(

@@ -258,10 +258,15 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                 reconcile_us_household_frame_for_scoping = None
 
             if reconcile_us_household_frame_for_scoping is not None:
+                reconcile_cols = (
+                    set(requested_cols) | {"state_fips"}
+                    if "puma" in requested_cols
+                    else requested_cols
+                )
                 hh_reconciled = reconcile_us_household_frame_for_scoping(
                     hh_for_scoping,
                     int(dataset.year),
-                    requested_cols,
+                    reconcile_cols,
                 )
                 if us_system is not None:
                     strategy_for_scoping, hh_reconciled = normalize_enum_scoping_inputs(
