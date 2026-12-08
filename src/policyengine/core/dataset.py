@@ -122,6 +122,12 @@ def map_to_entity(
             - For person → group: 'sum' (aggregate), 'first' (take first value)
             - For group → person: 'project' (broadcast), 'divide' (split equally)
             - For group → group: 'sum', 'first', 'project', 'divide'
+              'divide' splits each source value equally among its members and
+              gives each member's share to that member's target group. In exact
+              arithmetic this matches group → person 'divide' followed by
+              person → group 'sum'. Totals can differ by the order in which
+              shares add, and can round or overflow. Members with no target
+              link count but pass their share to no target.
 
     Returns:
         MicroDataFrame: The mapped data at the target entity level
@@ -307,9 +313,12 @@ def map_to_entity(
             source_link_key in person_df.columns
             and target_link_key in person_df.columns
         ):
-            person_link = person_df[
-                [source_link_key, target_link_key]
-            ].drop_duplicates()
+            person_link = person_df[[source_link_key, target_link_key]]
+            if how == "divide":
+                # Keep one link per member so each share reaches its target.
+                person_link = person_link[person_link[source_link_key].notna()]
+            else:
+                person_link = person_link.drop_duplicates()
 
             # Rename source key to match link key if needed
             source_df_copy = source_df.copy()
@@ -320,7 +329,9 @@ def map_to_entity(
 
             # Join source data with target key
             source_with_target = source_df_copy.merge(
-                person_link, on=source_link_key, how="left"
+                person_link,
+                on=source_link_key,
+                how="inner" if how == "divide" else "left",
             )
 
             # Aggregate to target level
