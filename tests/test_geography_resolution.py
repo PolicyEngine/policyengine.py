@@ -1829,7 +1829,18 @@ def test_round59_us_and_uk_scoping_regressions(monkeypatch):
     )
     assert scoped_cf[2026].household["household_id"].tolist() == [1]
 
-    # Round 60 P1 #5: Legacy UK aliases la_code and region_name scope to SCOTLAND (not LONDON).
+    # Round 60 P1 #5 / Round 61 P1 #8: Legacy UK aliases la_code and region_name scope to SCOTLAND
+    # AND execute with Scottish OA S00141165 / Scottish income tax (not London/England).
+    person1_30k = MicroDataFrame(
+        {
+            "person_id": [1],
+            "person_weight": [1.0],
+            "age": [35.0],
+            "employment_income": [30_000.0],
+            "person_benunit_id": [1],
+            "person_household_id": [1],
+        }
+    )
     hh_legacy_la = MicroDataFrame(
         {
             "household_id": [1],
@@ -1842,16 +1853,24 @@ def test_round59_us_and_uk_scoping_regressions(monkeypatch):
     )
     ds_legacy_la = PolicyEngineUKDataset(
         name="r60_uk_legacy_la_code",
-        description="Round 60 UK legacy la_code scoping",
+        description="Round 60/61 UK legacy la_code scoping and Scottish tax execution",
         year=2026,
-        data=UKYearData(person=person1, benunit=benunit1, household=hh_legacy_la),
+        data=UKYearData(person=person1_30k, benunit=benunit1, household=hh_legacy_la),
     )
     sim_legacy_la = Simulation(
         dataset=ds_legacy_la,
         tax_benefit_model_version=uk_latest,
+        extra_variables={"household": ["oa_code"]},
         scoping_strategy=RowFilterStrategy(
             variable_name="region", variable_value="SCOTLAND"
         ),
     )
     sim_legacy_la.ensure()
     assert sim_legacy_la.output_dataset.data.household["household_id"].tolist() == [1]
+    assert (
+        str(sim_legacy_la.output_dataset.data.household["oa_code"].iloc[0])
+        == "S00141165"
+    )
+    assert float(
+        sim_legacy_la.output_dataset.data.person["income_tax"].iloc[0]
+    ) == pytest.approx(3_451.07, abs=5.0)
