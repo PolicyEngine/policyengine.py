@@ -479,8 +479,8 @@ def test_divide_keeps_decimal_amounts_when_a_member_has_no_target():
 
 
 def test_divide_counts_members_not_their_weights():
-    """A $100 unit with one member in each of two households, weighted 1 and
-    3, gives each household $50."""
+    """A $100 tax unit has two members in different households. Their person
+    weights are 1 and 3, and each household receives $50."""
     data = _one_tax_unit([1, 2], {"value": 100.0}, weights=[1.0, 3.0])
     mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
     assert dict(zip(mapped["household_id"], mapped["value"])) == {1: 50.0, 2: 50.0}
@@ -567,3 +567,29 @@ def test_divide_keeps_large_target_ids_distinct_with_a_memberless_source():
     # On main, the memberless row promotes the target IDs to floats and both
     # households get the combined $100. This value check catches the collapse.
     assert mapped["value"].tolist() == [50.0, 50.0]
+
+
+def test_divide_gives_zeros_when_no_source_has_members():
+    """Tax unit 7 has no members, and both people link to tax unit 8, which
+    has no row. The inner join is empty, so each household gets 0."""
+    person = pd.DataFrame(
+        {
+            "person_id": [0, 1],
+            "tax_unit_id": [8, 8],
+            "household_id": [1, 2],
+            "person_weight": 1.0,
+        }
+    )
+    tax_unit = pd.DataFrame(
+        {"tax_unit_id": [7], "tax_unit_weight": 1.0, "value": [100.0]}
+    )
+    household = pd.DataFrame({"household_id": [1, 2], "household_weight": 1.0})
+    data = {
+        "person": MicroDataFrame(person, weights="person_weight"),
+        "tax_unit": MicroDataFrame(tax_unit, weights="tax_unit_weight"),
+        "household": MicroDataFrame(household, weights="household_weight"),
+    }
+
+    mapped = _mapped(data, "tax_unit", "household", "divide", ["value"])
+    assert mapped["household_id"].tolist() == [1, 2]
+    assert mapped["value"].tolist() == [0.0, 0.0]
