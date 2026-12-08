@@ -294,6 +294,7 @@ def test_enum_decoding_consistent_without_optional_country_models(monkeypatch):
 
 def test_us_dataset_loader_is_column_order_independent():
     pytest.importorskip("policyengine_us")
+    pytest.importorskip("policyengine_us.tools.geography.block_resolver")
     from types import SimpleNamespace
 
     import pandas as pd
@@ -341,6 +342,7 @@ def test_us_dataset_loader_is_column_order_independent():
 def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
     """Round 38 #9: reconcile_dataset_geography runs while _loading_dataset=True."""
     pytest.importorskip("policyengine_us")
+    pytest.importorskip("policyengine_us.tools.geography.block_resolver")
     from types import SimpleNamespace
 
     import pandas as pd
@@ -407,3 +409,68 @@ def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
     )
     assert sim_ae.calculate("state_code_str", 2026).tolist() == ["TX", "AE"]
     assert float(sim_ae.calculate("state_income_tax", 2026)[1]) == pytest.approx(0.0)
+
+
+def test_us_dataset_loader_calls_reconcile_while_loading_dataset(monkeypatch):
+    """Round 45 #12: Verify _loading_dataset=True during reconcile even on pre-spine US pins."""
+    pytest.importorskip("policyengine_us")
+    import sys
+    import types
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from policyengine_us import Microsimulation
+
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    class _EmptyMicrosimulation(Microsimulation):
+        default_dataset = None
+
+    observed: list[tuple[bool, list[str]]] = []
+
+    def _fake_reconcile(sim):
+        observed.append(
+            (bool(getattr(sim, "_loading_dataset", False)), list(sim.input_variables))
+        )
+
+    try:
+        import policyengine_us.tools.geography.block_resolver as real_br
+
+        monkeypatch.setattr(real_br, "reconcile_dataset_geography", _fake_reconcile)
+    except ImportError:
+        fake_pkg = types.ModuleType("policyengine_us.tools.geography.block_resolver")
+        fake_pkg.reconcile_dataset_geography = _fake_reconcile
+        monkeypatch.setitem(
+            sys.modules, "policyengine_us.tools.geography.block_resolver", fake_pkg
+        )
+
+    person = pd.DataFrame(
+        {
+            "person_id": [1],
+            "age": [35.0],
+            "employment_income": [60_000.0],
+            "person_household_id": [1],
+            "person_spm_unit_id": [1],
+            "person_family_id": [1],
+            "person_tax_unit_id": [1],
+            "person_marital_unit_id": [1],
+        }
+    )
+    tables = {
+        "person": person,
+        "household": pd.DataFrame(
+            {"household_id": [1], "household_weight": [1.0], "state_code": ["NY"]}
+        ),
+        "spm_unit": pd.DataFrame({"spm_unit_id": [1]}),
+        "family": pd.DataFrame({"family_id": [1]}),
+        "tax_unit": pd.DataFrame({"tax_unit_id": [1]}),
+        "marital_unit": pd.DataFrame({"marital_unit_id": [1]}),
+    }
+    ds = SimpleNamespace(year=2026, data=SimpleNamespace(entity_data=tables, **tables))
+    sim = _EmptyMicrosimulation(situation={}, default_input_period=2026)
+    observed.clear()
+    us_latest._build_simulation_from_dataset(sim, ds, sim.tax_benefit_system)
+
+    assert len(observed) == 1
+    assert observed[0][0] is True
+    assert getattr(sim, "_loading_dataset", False) is False
