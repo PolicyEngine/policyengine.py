@@ -510,23 +510,55 @@ def _expand_us_short_county(
         unpop_zctas = _unpopulated_zcta_jurisdictions(
             getattr(resolver, "_spine_path", None)
         )
-        has_exact = bool(
-            other.get("zcta") is not None and str(other.get("zcta")).strip()
-        )
+
+        def _parse_canonical_postal5(raw_val: Any) -> int | None:
+            if raw_val is None or isinstance(raw_val, bool):
+                return None
+            text = (
+                raw_val.decode("utf-8") if isinstance(raw_val, bytes) else str(raw_val)
+            ).strip()
+            if not text or text.upper() == "UNKNOWN":
+                return None
+            if "." in text:
+                h, _, t = text.partition(".")
+                if h.isascii() and h.isdigit() and t and set(t) == {"0"}:
+                    text = h
+            if "-" in text:
+                lead, _, tail = text.partition("-")
+                if (
+                    len(lead) == 5
+                    and lead.isascii()
+                    and lead.isdigit()
+                    and len(tail) == 4
+                    and tail.isascii()
+                    and tail.isdigit()
+                ):
+                    text = lead
+            if len(text) <= 5 and text.isascii() and text.isdigit():
+                val_i = int(text)
+                return val_i if val_i > 0 else None
+            return None
+
+        zcta_i = _parse_canonical_postal5(other.get("zcta"))
+        has_exact = zcta_i is not None
         zip_is_prefix = False
-        raw_z = other.get("zip_code")
-        if raw_z is not None and not isinstance(raw_z, bool):
-            zs = str(raw_z).strip()
-            if zs.isascii() and zs.isdigit():
-                zi = int(zs)
-                if zi in known_zctas or zi in unpop_zctas:
-                    has_exact = True
-                elif 1 <= zi <= 99950:
-                    zip_is_prefix = True
-        has_zip3 = bool(
-            other.get("three_digit_zip_code") is not None
-            and str(other.get("three_digit_zip_code")).strip()
+        zip_i = _parse_canonical_postal5(other.get("zip_code"))
+        if zip_i is not None:
+            if zip_i in known_zctas or zip_i in unpop_zctas:
+                has_exact = True
+            elif 1 <= zip_i <= 99950:
+                zip_is_prefix = True
+        raw_zip3 = other.get("three_digit_zip_code")
+        zip3_text = (
+            ""
+            if raw_zip3 is None or isinstance(raw_zip3, bool)
+            else (
+                raw_zip3.decode("utf-8")
+                if isinstance(raw_zip3, bytes)
+                else str(raw_zip3)
+            ).strip()
         )
+        has_zip3 = bool(zip3_text) and zip3_text.upper() != "UNKNOWN"
         if (has_zip3 and not has_exact) or (zip_is_prefix and not has_exact):
             raise GeographyConflictError(
                 f"Ambiguous 3-digit ZIP prefix constraints with short "
@@ -583,11 +615,47 @@ def resolve_household_geography(
     out = dict(household)
     if resolved.is_passthrough or not model_supports_anchor:
         # Preserve passthrough territory fields or pre-spine model inputs,
-        # forwarding the validated 5-digit county_fips when expanded from a short suffix.
+        # forwarding the validated 5-digit county_fips (preserving caller type)
+        # and resolved state_code when no effective state was supplied.
         if expanded_short_cf is not None:
-            out["county_fips"] = str(
+            resolved_cf = str(
                 resolved.attributes.get("county_fips") or expanded_short_cf
             )
+            orig_hh_cf = household.get("county_fips")
+            if (
+                orig_hh_cf is not None
+                and not isinstance(orig_hh_cf, (str, bytes, bool))
+                and resolved_cf.isascii()
+                and resolved_cf.isdigit()
+            ):
+                out["county_fips"] = int(resolved_cf)
+            else:
+                out["county_fips"] = resolved_cf
+        if country.lower() == "us" and not model_supports_anchor and geo_keys:
+            has_effective_state = False
+            for st_key in ("state_code", "state_name", "state_code_str", "state_fips"):
+                st_val = constraints.get(st_key)
+                if st_val is None or isinstance(st_val, bool):
+                    continue
+                if st_key == "state_fips":
+                    try:
+                        if int(st_val) > 0:
+                            has_effective_state = True
+                            break
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    st_txt = (
+                        st_val.decode("utf-8")
+                        if isinstance(st_val, bytes)
+                        else str(st_val)
+                    ).strip()
+                    if st_txt and st_txt.upper() != "UNKNOWN":
+                        has_effective_state = True
+                        break
+            resolved_sc = str(resolved.attributes.get("state_code") or "").strip()
+            if not has_effective_state and resolved_sc:
+                out["state_code"] = resolved_sc
         return out, resolved
 
     country_norm = country.lower()

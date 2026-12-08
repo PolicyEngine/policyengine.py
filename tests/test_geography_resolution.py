@@ -512,3 +512,40 @@ def test_us_round49_short_county_ambiguity_ct_and_forwarding():
     assert res_legacy is not None
     assert res_legacy.attributes["county_fips"] == "36061"
     assert norm_legacy["county_fips"] == "36061"
+
+
+def test_us_round50_legacy_state_forwarding_type_preservation_and_postal_ambiguity():
+    """Round 50 #1-#2: pre-spine state forwarding, numeric county type preservation, canonical postal ambiguity."""
+    # #1a: zip_code='10001' + county_fips='061' with no state forwards state_code='NY' on pre-spine engine.
+    norm_ny, res_ny = resolve_household_geography(
+        "us",
+        {"zip_code": "10001", "county_fips": "061"},
+        model_supports_anchor=False,
+    )
+    assert res_ny is not None
+    assert norm_ny["county_fips"] == "36061"
+    assert norm_ny["state_code"] == "NY"
+
+    # #1b: Numeric short county_fips=61 preserves numeric type on expansion (36061 int).
+    norm_num, _ = resolve_household_geography(
+        "us",
+        {"state_code": "NY", "county_fips": 61},
+        model_supports_anchor=False,
+    )
+    assert norm_num["county_fips"] == 36061
+    assert isinstance(norm_num["county_fips"], int)
+
+    # #2a: zcta='UNKNOWN' sentinel does not bypass ZIP3 ambiguity for 028 + 005.
+    with pytest.raises(GeographyConflictError):
+        resolve_geography(
+            "us",
+            {
+                "three_digit_zip_code": "028",
+                "county_fips": "005",
+                "zcta": "UNKNOWN",
+            },
+        )
+
+    # #2b: ZIP+4 non-ZCTA '02800-1234' + short county '005' applies ZIP3 ambiguity rule.
+    with pytest.raises(GeographyConflictError):
+        resolve_geography("us", {"zip_code": "02800-1234", "county_fips": "005"})
