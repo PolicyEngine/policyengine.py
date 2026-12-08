@@ -306,8 +306,11 @@ def resolve_geography(
     country: str, constraints: Mapping[str, Any]
 ) -> ResolvedGeography:
     """Resolve coarse or exact geographic constraints for ``country`` ('us'/'uk')."""
+    resolver = _get_country_resolver(country)
     decoded = _decode_country_enum_constraints(country, constraints)
-    return _get_country_resolver(country).resolve(decoded)
+    if country.lower() == "us" and "county_fips" in decoded:
+        decoded = _expand_us_short_county(decoded, resolver)
+    return resolver.resolve(decoded)
 
 
 def geography_provenance_dict(
@@ -408,6 +411,92 @@ def _get_country_resolver(country: str):
     return get_resolver(country)
 
 
+def _expand_us_short_county(
+    constraints: dict[str, Any], resolver: Any
+) -> dict[str, Any]:
+    """Expand a 1-3 digit US county_fips using state or sibling constraints."""
+    raw_cf = constraints.get("county_fips")
+    if raw_cf is None or isinstance(raw_cf, bool):
+        return constraints
+    s = (raw_cf.decode("utf-8") if isinstance(raw_cf, bytes) else str(raw_cf)).strip()
+    if "." in s:
+        head, _, tail = s.partition(".")
+        if head.isascii() and head.isdigit() and tail and set(tail) == {"0"}:
+            s = head
+    if not (1 <= len(s) <= 3 and s.isascii() and s.isdigit() and int(s) > 0):
+        return constraints
+    suf_i = int(s)
+    from microcosm.geo.countries.us import (
+        OUTLYING_TERRITORY_COUNTY_FIPS,
+        STATE_CODE_TO_FIPS,
+        STATE_FULL_NAME_TO_FIPS,
+        load_us_spine,
+    )
+
+    # 1. Explicit state in sibling constraints takes priority.
+    sf_ctx: int | None = None
+    raw_sf = constraints.get("state_fips")
+    if raw_sf is not None and not isinstance(raw_sf, bool):
+        try:
+            sf_s = (
+                raw_sf.decode("utf-8") if isinstance(raw_sf, bytes) else str(raw_sf)
+            ).strip()
+            if "." in sf_s:
+                h, _, t = sf_s.partition(".")
+                if h.isascii() and h.isdigit() and t and set(t) == {"0"}:
+                    sf_s = h
+            iv = int(sf_s)
+            if 1 <= iv <= 99:
+                sf_ctx = iv
+        except (TypeError, ValueError):
+            pass
+    if sf_ctx is None:
+        for sk in ("state_code", "state_name", "state_code_str"):
+            val = constraints.get(sk)
+            if val is not None:
+                tok = (
+                    (val.decode("utf-8") if isinstance(val, bytes) else str(val))
+                    .strip()
+                    .upper()
+                )
+                sf_ctx = (
+                    STATE_CODE_TO_FIPS.get(tok)
+                    or STATE_FULL_NAME_TO_FIPS.get(tok)
+                    or STATE_FULL_NAME_TO_FIPS.get(tok.replace("_", " "))
+                )
+                if sf_ctx is not None:
+                    break
+    if sf_ctx is not None:
+        return {**constraints, "county_fips": f"{sf_ctx:02d}{suf_i:03d}"}
+
+    # 2. Otherwise check sibling constraints (e.g. in_nyc=True or cross-state ZIP).
+    other = {k: v for k, v in constraints.items() if k != "county_fips"}
+    if not other:
+        return constraints
+    import numpy as np
+
+    spine = load_us_spine(None)
+    cf_vals = np.unique(spine.int_columns["county_fips"])
+    cand_set = {
+        int(cf_i) // 1000
+        for cf_i in cf_vals.tolist()
+        if cf_i >= 1000 and int(cf_i) % 1000 == suf_i
+    }
+    for tcf in OUTLYING_TERRITORY_COUNTY_FIPS:
+        ti = int(tcf)
+        if ti % 1000 == suf_i:
+            cand_set.add(ti // 1000)
+    cand_states = sorted(cand_set)
+    for sf_cand in cand_states:
+        cf_cand = f"{sf_cand:02d}{suf_i:03d}"
+        try:
+            resolver.resolve({**other, "county_fips": cf_cand})
+            return {**constraints, "county_fips": cf_cand}
+        except GeographyConflictError:
+            continue
+    return constraints
+
+
 def resolve_household_geography(
     country: str,
     household: Mapping[str, Any],
@@ -442,6 +531,8 @@ def resolve_household_geography(
     constraints = _decode_country_enum_constraints(
         country, {k: household[k] for k in geo_keys}
     )
+    if country.lower() == "us" and "county_fips" in constraints:
+        constraints = _expand_us_short_county(constraints, resolver)
     resolved = resolver.resolve(constraints)
 
     out = dict(household)

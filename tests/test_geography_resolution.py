@@ -474,3 +474,17 @@ def test_us_dataset_loader_calls_reconcile_while_loading_dataset(monkeypatch):
     assert len(observed) == 1
     assert observed[0][0] is True
     assert getattr(sim, "_loading_dataset", False) is False
+
+
+def test_us_short_county_fips_with_state_resolves_in_wrapper():
+    """Round 48 #6: state_fips=36 + short county_fips='061' resolves to 36061."""
+    res = resolve_geography("us", {"state_fips": 36, "county_fips": "061"})
+    assert res.attributes["county_fips"] == "36061"
+    assert res.attributes["state_code"] == "NY"
+
+    norm, res_hh = resolve_household_geography(
+        "us", {"state_fips": 36, "county_fips": "061", "bedrooms": 2}
+    )
+    assert res_hh is not None
+    assert res_hh.attributes["county_fips"] == "36061"
+    assert norm["block_geoid"].startswith("36061")
