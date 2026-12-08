@@ -1,8 +1,11 @@
 """Validate person-level flat files and run them through the bundled US model."""
 
+import ast
 import logging
 from enum import Enum
+from inspect import getsource
 from numbers import Number
+from textwrap import dedent
 from typing import Optional, Union
 
 import numpy as np
@@ -26,6 +29,10 @@ ID_VARIABLES = frozenset(
         *(f"{group}_id" for group in GROUP_ENTITIES),
         *(f"person_{group}_id" for group in GROUP_ENTITIES),
     }
+)
+# Entity IDs exposed by model variables outside the membership columns.
+ENTITY_ID_REFERENCES = frozenset(
+    {"medicaid_claiming_tax_unit_id", "tax_unit_household_id", "taxsim_taxsimid"}
 )
 STATE_LABELS = ("state_code", "state_code_str", "state_name")
 # Household geography and residence-based lookups. Child-care provider rate
@@ -77,6 +84,7 @@ LOCAL_GEOGRAPHY = (
     "md_applicable_local_tax_rate",
     "medicaid_rating_area",
     "pa_ccw_stepparent_county_group",
+    "pa_philadelphia_wage_tax_resident",
     "pa_tanf_county_group",
     "pha_payment_standard",
     "place_fips",
@@ -101,14 +109,21 @@ LOCAL_GEOGRAPHY = (
     "zip_code",
     "zip_code_payment_standard",
 )
-# What the model derives from the state. A stored value hides the formula, so
-# these never reach a run. The model names its in-state flags by postal code.
+# These geography and program lookups always use the active model's rules.
+# State assignment additionally clears direct state reads from the active registry.
 DERIVED_FROM_STATE = frozenset(
     {
+        "chip_federal_share",
+        "employer_federal_unemployment_tax_rate",
         "first_county_in_state",
         "is_snap_abawd_hr1_in_effect",
         "is_snap_abawd_in_good_faith_exemption_window",
         "medicaid_ssi_recipient_state_classification",
+        "per_capita_chip",
+        "per_capita_chip_gross",
+        "school_meal_paid_daily_subsidy",
+        "slcsp_age_curve_applies",
+        "slcsp_family_tier_applies",
         "snap_region",
         "snap_region_str",
         "snap_state_using_standard_utility_allowance",
@@ -118,9 +133,25 @@ DERIVED_FROM_STATE = frozenset(
         "state_has_universal_free_school_meals",
         "tax_unit_state",
         "taxsim_state",
-        *US_STATE_FIPS,
     }
 )
+STATE_IDENTIFIERS = frozenset(
+    {
+        *STATE_LABELS,
+        "spm_unit_state_fips",
+        "state_fips",
+        "state_group",
+        "state_group_str",
+        "tax_unit_state",
+    }
+)
+KEPT_PROVIDER_RATE_INPUTS = {
+    "il_ccap_county_group",  # Illinois provider county can differ from household county.
+    "ks_ccap_rate_group",  # Kansas provider group can differ from the household's.
+    "or_erdc_provider_area",  # Oregon records the provider's rate area.
+    "sd_cca_region",  # South Dakota provider region can differ from residence.
+    "wa_wccc_center_region",  # Washington records the center's rate region.
+}
 COUNTY_FIPS_LENGTH = 5
 GEOID_LENGTHS = {
     "block_geoid": 15,
@@ -131,6 +162,7 @@ LOCATION_LABELS = (*STATE_LABELS, "county", "county_str")
 LOCATION_CODES = {
     **GEOID_LENGTHS,
     "congressional_district_geoid": 4,
+    "three_digit_zip_code": 3,
     "zip_code": 5,
 }
 RECORDED_LOCATIONS = (
@@ -141,7 +173,6 @@ RECORDED_LOCATIONS = (
     "puma",
     "sldl",
     "sldu",
-    "three_digit_zip_code",
     "vtd",
     "zcta",
 )
@@ -184,8 +215,7 @@ def _with_periods(
 ) -> pd.DataFrame:
     """Name input columns without changing the periods the loader will see."""
     eternal = periods.period(ETERNITY)
-    seen = set()
-    used_roles = set()
+    seen = {}
     positions = []
     headers = []
     for position, column in enumerate(people.columns):
@@ -194,9 +224,6 @@ def _with_periods(
             key = ("role", None)
             header = column
         else:
-            # The loader reads the first role column for each group entity.
-            if name in used_roles:
-                continue
             suffix = suffix if separator else str(year)
             try:
                 period = periods.period(suffix)
@@ -213,8 +240,6 @@ def _with_periods(
             ):
                 suffix = ETERNITY
                 stored = eternal
-                if name in group_roles:
-                    used_roles.add(name)
             else:
                 # Core storage aliases a twelve-month span to a year. Keep the
                 # original header when that changes how the loader sets the input.
@@ -229,14 +254,55 @@ def _with_periods(
             key = (name, stored)
             header = f"{name}__{suffix}"
         if key in seen:
+            if name in group_roles:
+                first = seen[key]
+                first_values = people.iloc[:, first]
+                values = people.iloc[:, position]
+                # Core interprets integer arrays as indices and other arrays
+                # as role names. Agreement must preserve that interpretation.
+                first_indices = np.asarray(first_values.values).dtype.kind in "iu"
+                indices = np.asarray(values.values).dtype.kind in "iu"
+                if indices == first_indices and values.astype(object).equals(
+                    first_values.astype(object)
+                ):
+                    continue
+                raise ValueError(
+                    f"{column} and {people.columns[first]} disagree. "
+                    f"{name} must stay the same across periods."
+                )
             raise ValueError(
                 f"The file gives {header} more than once. Keep one column "
                 "for each variable and period."
             )
-        seen.add(key)
+        seen[key] = position
         positions.append(position)
         headers.append(header)
     return people.iloc[:, positions].set_axis(headers, axis="columns")
+
+
+def _require_replayable_periods(frame: pd.DataFrame, variables) -> None:
+    """Reject retained inputs whose periods cannot be used and replayed."""
+    for column in frame:
+        name, separator, suffix = column.partition("__")
+        variable = variables.get(name)
+        if not separator or variable is None or name in ID_VARIABLES:
+            continue
+        period = periods.period(suffix)
+        # Core stores a twelve-month period under a year key. Its export
+        # skips keys whose units differ from the variable's definition period.
+        stored_unit = period.unit
+        if stored_unit == periods.MONTH and period.size == 12:
+            stored_unit = periods.YEAR
+        if variable.definition_period == periods.MONTH and (
+            period.unit != periods.MONTH or period.size != 1
+        ):
+            raise ValueError(
+                f"{column} needs one column per month (e.g. {name}__2024-01)."
+            )
+        if stored_unit != variable.definition_period:
+            raise ValueError(
+                f"{column} needs a {variable.definition_period} period for replay."
+            )
 
 
 def _without_unknown_columns(
@@ -260,7 +326,9 @@ def _without_unknown_columns(
     return frame.drop(columns=unknown)
 
 
-def _id_values(values: pd.Series, column: str, model_dtype) -> pd.Series:
+def _id_values(
+    values: pd.Series, column: str, model_dtype, *, nonnegative: bool = False
+) -> pd.Series:
     """Preserve only numeric IDs the model can store exactly."""
     dtype = np.dtype(model_dtype)
     bounds = np.iinfo(dtype) if dtype.kind in "iu" else np.finfo(dtype)
@@ -292,6 +360,8 @@ def _id_values(values: pd.Series, column: str, model_dtype) -> pd.Series:
             ) from error
         if integer != value:
             raise ValueError(f"{column} needs whole numbers for numeric IDs.")
+        if nonnegative and integer < 0:
+            raise ValueError(f"{column} needs nonnegative ID references.")
         if not smallest <= integer <= largest or int(dtype.type(integer)) != integer:
             raise ValueError(
                 f"{column} holds an ID too large or imprecise for {dtype} "
@@ -385,10 +455,7 @@ def _require_group_values_agree(frame: pd.DataFrame, year: int, variables) -> No
             continue
         group = variable.entity.key
         ids = frame[f"person_{group}_id__{year}"]
-        values = frame[column]
-        if variable.dtype == object:
-            values = values.astype(str)
-        if values.groupby(ids, sort=False).nunique(dropna=False).gt(1).any():
+        if frame[column].groupby(ids, sort=False).nunique(dropna=False).gt(1).any():
             raise ValueError(
                 f"The rows of one {group} disagree on {column}, which holds one "
                 f"value per {group}. Give each person the {group}'s value."
@@ -419,12 +486,19 @@ def _plain_enum_values(values: pd.Series, column: str, enum) -> np.ndarray:
     if array.dtype.kind in "iu":
         if ((array < 0) | (array >= len(enum))).any():
             raise ValueError(f"{column} holds an invalid {enum.__name__} index.")
-    elif array.dtype.kind == "O" and any(
+        return array
+    if array.dtype.kind == "O" and any(
         isinstance(value, (int, np.integer)) for value in array
     ):
         raise ValueError(
             f"{column} has enum indices in an object column. Use member names or an integer column."
         )
+    names = {member.name for member in enum}
+    for value in array:
+        if not isinstance(value, str) or value not in names:
+            raise ValueError(
+                f"{column} holds an invalid {enum.__name__} name {value!r}."
+            )
     return array
 
 
@@ -436,27 +510,53 @@ def _with_plain_inputs(frame: pd.DataFrame, variables) -> pd.DataFrame:
             isinstance(value, Enum) for value in values.array
         ):
             raise ValueError(f"{column} holds an Enum member. Supply its name as text.")
-        variable = variables.get(_variable_of(column))
+        name = _variable_of(column)
+        variable = variables.get(name)
         if variable is None:
             continue
-        if variable.value_type is bool:
+        if name in ENTITY_ID_REFERENCES:
+            updates[column] = _id_values(
+                values,
+                column,
+                variable.dtype,
+                nonnegative=name == "medicaid_claiming_tax_unit_id",
+            )
+        elif variable.value_type is bool:
             updates[column] = _parsed_booleans(values, column)
         elif getattr(variable, "possible_values", None) is not None:
             updates[column] = _plain_enum_values(
                 values, column, variable.possible_values
             )
+        elif name == "county_fips":
+            updates[column] = values.astype(object).map(_county_text).astype(object)
+        elif name in LOCATION_CODES:
+            length = LOCATION_CODES[name]
+            codes = values.astype(object).map(
+                lambda value: _code_text(value, name, length)
+            )
+            if name == "congressional_district_geoid":
+                updates[column] = codes.replace("", "0").astype(int)
+            else:
+                updates[column] = codes.astype(object)
+        elif variable.value_type is str:
+            updates[column] = values.astype(object).map(_input_text).astype(object)
     return frame.assign(**updates)
+
+
+def _input_text(value) -> str:
+    """Use the same text for group comparison and model storage."""
+    if pd.isna(value):
+        return ""
+    if isinstance(value, bytes):
+        return value.decode()
+    return str(value)
 
 
 def _code_text(value, name: str, length: int) -> str:
     """Restore leading zeros when a CSV reader interpreted a code as a number."""
-    if pd.isna(value):
-        return ""
-    if isinstance(value, bytes):
-        value = value.decode()
     if isinstance(value, (float, np.floating)) and float(value).is_integer():
         value = int(value)
-    text = str(value).strip()
+    text = _input_text(value).strip()
     if not text or (name == "zip_code" and text == "UNKNOWN"):
         return text
     if not text.isascii() or not text.isdecimal() or len(text) > length:
@@ -511,6 +611,49 @@ def _input_years(frame: pd.DataFrame, year: int) -> set[int]:
     return years
 
 
+def _formula_reads_state(formula, identifiers: frozenset[str]) -> bool:
+    """Find direct state reads such as person.household("state_code", period)."""
+    try:
+        tree = ast.parse(dedent(getsource(formula)))
+    except (OSError, SyntaxError, TypeError):
+        # An interactive or generated formula may have no inspectable source.
+        code = getattr(formula, "__code__", None)
+        return code is not None and not identifiers.isdisjoint(code.co_consts)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            arguments = [
+                *node.args[:1],
+                *(kw.value for kw in node.keywords if kw.arg == "variable_name"),
+            ]
+            if any(
+                isinstance(argument, ast.Constant) and argument.value in identifiers
+                for argument in arguments
+            ):
+                return True
+    return False
+
+
+def _state_derived_columns(frame: pd.DataFrame, variables, assigned: bool) -> list[str]:
+    from policyengine_us.model_api import STATES
+
+    derived = DERIVED_FROM_STATE.union(STATES)
+    if assigned:
+        identifiers = STATE_IDENTIFIERS.union(STATES)
+        supplied = {_variable_of(column) for column in frame}
+        candidates = supplied.intersection(variables).difference(
+            derived, KEPT_PROVIDER_RATE_INPUTS
+        )
+        derived |= {
+            name
+            for name in candidates
+            if any(
+                _formula_reads_state(formula, identifiers)
+                for formula in variables[name].formulas.values()
+            )
+        }
+    return [column for column in frame if _variable_of(column) in derived]
+
+
 def _in_state(frame: pd.DataFrame, fips: int, years: set[int]) -> pd.DataFrame:
     """Move every household to one state, in every year the file holds."""
     frame = frame.drop(
@@ -560,27 +703,13 @@ def _with_recorded_geography(
         columns = _columns_of(frame, name)
         if not columns:
             continue
-        for column in columns:
-            if name == "county_fips":
-                frame[column] = frame[column].map(_county_text)
-            elif name in LOCATION_CODES:
-                frame[column] = frame[column].map(
-                    lambda value: _code_text(value, name, LOCATION_CODES[name])
-                )
-                if name == "congressional_district_geoid":
-                    frame[column] = frame[column].replace("", "0").astype(int)
         stored = _value_at(frame, name, year)
         if stored is None:
             stored = frame[min(columns, key=_year_of)]
-        # The other location codes store text as supplied. Compare their
-        # string representations just as we do for other object inputs.
-        text_code = name not in {"state_fips", "congressional_district_geoid"}
-        reference = stored.astype(str) if text_code else stored
         for column in columns:
             if column == stored.name:
                 continue
-            values = frame[column].astype(str) if text_code else frame[column]
-            if not values.equals(reference):
+            if not frame[column].equals(stored):
                 raise ValueError(
                     f"{name} must stay the same across periods ({column})."
                 )
@@ -605,12 +734,18 @@ def prepare_flat_file(
 
     Each row needs age and numeric household, tax unit, SPM unit, family and
     marital unit IDs. Person IDs are optional. Undated columns use `year`,
-    and permanent model inputs use `ETERNITY`.
+    and permanent model inputs use `ETERNITY`. Supply monthly inputs one
+    column per month. Identical dated role columns are combined. String
+    inputs are converted to text before group agreement is checked. ID
+    references must fit the model storage type exactly. A Medicaid claimant
+    ID of zero means no known claimant.
 
     With recorded geography, give each household a fixed `state_fips` and
     optionally `county_fips` and other location codes. Pass a postal or FIPS
     code as `state` to assign every household to that state and clear their
-    recorded locations. Both modes clear state-derived inputs.
+    recorded locations. Both modes clear stored state flags and designated
+    state lookups. State assignment also clears supplied values for formulas
+    that read a state identifier directly, except provider rate inputs.
     """
     from policyengine_us.system import system
 
@@ -633,13 +768,14 @@ def _prepare_flat_file(
     years = _input_years(frame, year)
     if fips is not None:
         frame = _in_state(frame, fips, years)
-    dropped = [column for column in frame if _variable_of(column) in DERIVED_FROM_STATE]
+    dropped = _state_derived_columns(frame, variables, assigned=fips is not None)
     if dropped:
         logging.warning(
             "The run ignores supplied state-derived inputs: %s.",
             ", ".join(sorted({_variable_of(column) for column in dropped})),
         )
         frame = frame.drop(columns=dropped)
+    _require_replayable_periods(frame, variables)
     frame = _with_plain_inputs(frame, variables)
     if _value_at(frame, "age", year) is None:
         raise ValueError(
@@ -685,8 +821,9 @@ def flat_file_microsimulation(
     Pass the DataFrame and geography described by `prepare_flat_file`.
     Preparation uses the explicit `tax_benefit_system` if supplied, or the
     base US registry. Register custom input variables on an explicit system
-    before calling this helper. Extra arguments, including `reform`, go to
-    the US Microsimulation constructor.
+    before calling this helper. Extra arguments go to the US Microsimulation
+    constructor. A supplied `reform` is applied once, and `sim.baseline`
+    retains the starting system's policy and the same resolved SPM selection.
 
     After state assignment, pass `spm={"geography_kind": "national"}` to
     calculate national SPM thresholds. The simulation's `policyengine_bundle`
@@ -694,12 +831,27 @@ def flat_file_microsimulation(
     """
     from policyengine_core.data import Dataset
     from policyengine_us import Microsimulation
+    from policyengine_us.spm import clone_spm_system
     from policyengine_us.system import system
 
     if "dataset" in kwargs:
         raise ValueError("flat_file_microsimulation builds its dataset from `people`.")
 
     class FlatFileMicrosimulation(Microsimulation):
+        def __init__(self, *, reform=None, tax_benefit_system=None, **kwargs):
+            if reform is not None:
+                if tax_benefit_system is not None:
+                    self.default_tax_benefit_system_instance = clone_spm_system(
+                        tax_benefit_system, copy_receipts=False
+                    )
+                # The country constructor clones the explicit starting system
+                # and configures both arms' SPM providers. Core applies the
+                # reform to the clone and binds the baseline to the instance default.
+                tax_benefit_system = self.default_tax_benefit_system_instance
+            super().__init__(
+                reform=reform, tax_benefit_system=tax_benefit_system, **kwargs
+            )
+
         def build_from_populations(self, populations):
             super().build_from_populations(populations)
             # The county formula otherwise reuses the most recent cached county.
