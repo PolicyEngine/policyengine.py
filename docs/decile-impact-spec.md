@@ -92,6 +92,7 @@ wealth.
 | Number of groups less than one | Raise an error |
 | Missing reform income for an included observation | Raise an error |
 | Baseline and reform observations do not align | Raise an error |
+| Decile count, absolute change, or relative change outside the finite float range | Raise an error |
 
 ## Worked grouping examples
 
@@ -264,8 +265,8 @@ This remains correct when:
 - one observation has an unusually large weight; or
 - precomputed groups exclude observations.
 
-If no included observation has positive effective weight, all overall
-proportions are null.
+If grouping and weight validation succeed and no included observation has
+positive effective weight, all overall proportions are null.
 
 ## Grouping versus the measured outcome
 
