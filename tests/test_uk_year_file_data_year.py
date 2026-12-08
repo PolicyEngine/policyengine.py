@@ -823,3 +823,62 @@ def test_round76_uk_cache_invalidation_group_id_dtypes_and_intervening_isa(tmp_p
     ) == pytest.approx(
         float(direct_3yr.calculate("household_net_income", 2026).iloc[0]), abs=1e-2
     )
+
+    # Round 77 P1 #2: Intervening 2026 non_cash_isa_cash_interest=2000 preserved in 2027
+    # so isa_cash_interest_flat_rate_charge (£502.46) and net income match direct Microsimulation.
+    def _yr_det(y, detail=None):
+        p = pd.DataFrame(
+            {
+                "person_id": [1],
+                "person_benunit_id": [1],
+                "person_household_id": [1],
+                "age": [35],
+                "employment_income": [50_000.0],
+                "savings_interest_income": [5_000.0],
+            }
+        )
+        if detail is not None:
+            p["non_cash_isa_cash_interest"] = [detail]
+        return UKSingleYearDataset(
+            fiscal_year=y,
+            person=p,
+            benunit=pd.DataFrame({"benunit_id": [1]}),
+            household=pd.DataFrame(
+                {
+                    "household_id": [1],
+                    "household_weight": [1.0],
+                    "oa_code": ["E00000001"],
+                    "council_tax": [0.0],
+                    "rent": [0.0],
+                    "tenure_type": ["OWNED_OUTRIGHT"],
+                }
+            ),
+        )
+
+    src_det = tmp_path / "isa_detail_2027.h5"
+    UKMultiYearDataset(
+        datasets=[_yr_det(2025), _yr_det(2026, detail=2_000.0), _yr_det(2027)]
+    ).save(str(src_det))
+    direct_det = Microsimulation(dataset=str(src_det))
+    out_det = tmp_path / "out_det"
+    create_datasets(
+        datasets=[str(src_det)],
+        years=[2027],
+        data_folder=str(out_det),
+        allow_unmanaged=True,
+    )
+    loaded_27 = load_datasets(
+        datasets=[str(src_det)], years=[2027], data_folder=str(out_det)
+    )["isa_detail_2027_2027"]
+    rebuilt_27 = Microsimulation(dataset=_policyengine_uk_input(loaded_27))
+    assert float(
+        rebuilt_27.calculate("isa_cash_interest_flat_rate_charge", 2027).iloc[0]
+    ) == pytest.approx(
+        float(direct_det.calculate("isa_cash_interest_flat_rate_charge", 2027).iloc[0]),
+        abs=1e-2,
+    )
+    assert float(
+        rebuilt_27.calculate("household_net_income", 2027).iloc[0]
+    ) == pytest.approx(
+        float(direct_det.calculate("household_net_income", 2027).iloc[0]), abs=1e-2
+    )

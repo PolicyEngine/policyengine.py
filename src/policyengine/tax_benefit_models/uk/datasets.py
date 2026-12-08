@@ -399,43 +399,22 @@ def create_datasets(
                         hh_df["oa_code"] = np.array(merged_oas, dtype=object)
                     else:
                         hh_df["oa_code"] = np.array(eff_oa_aligned, dtype=object)
-            if (
-                int(year) > data_year
-                and any(data_year < int(y) < int(year) for y in sim.dataset.years)
-                and "individual_savings_account_interest_income"
-                in sim.tax_benefit_system.variables
+            if int(year) > data_year and any(
+                data_year < int(y) < int(year) for y in sim.dataset.years
             ):
                 p_df = year_data.person
-                has_cur_isa = any(
-                    col in p_df.columns
-                    for col in (
-                        "individual_savings_account_interest_income",
-                        "non_cash_isa_cash_interest",
-                        "tax_free_savings_income",
-                    )
-                )
-                has_intervening_isa = any(
-                    any(
-                        col in sim.dataset[int(y)].person.columns
-                        for col in (
-                            "individual_savings_account_interest_income",
-                            "non_cash_isa_cash_interest",
-                            "tax_free_savings_income",
-                        )
-                    )
-                    for y in sim.dataset.years
-                    if data_year < int(y) < int(year)
-                )
-                if not has_cur_isa and has_intervening_isa and len(p_df) > 0:
+                if len(p_df) > 0:
                     import numpy as np
 
-                    eff_isa = np.asarray(
-                        sim.calculate(
-                            "individual_savings_account_interest_income", int(year)
-                        ),
-                        dtype=float,
-                    )
-                    if len(eff_isa) == len(p_df):
+                    def _materialize_intervening_person_col(col_name: str) -> None:
+                        if col_name not in sim.tax_benefit_system.variables:
+                            return
+                        eff_vals = np.asarray(
+                            sim.calculate(col_name, int(year)),
+                            dtype=float,
+                        )
+                        if len(eff_vals) != len(p_df):
+                            return
                         if (
                             "person_id" in p_df.columns
                             and "person_id" in sim.tax_benefit_system.variables
@@ -443,26 +422,63 @@ def create_datasets(
                             sim_p_ids = np.asarray(
                                 sim.calculate("person_id", int(year))
                             )
-                            if len(sim_p_ids) == len(eff_isa) and len(
+                            if len(sim_p_ids) == len(eff_vals) and len(
                                 set(sim_p_ids.tolist())
                             ) == len(sim_p_ids):
-                                isa_by_id = dict(
-                                    zip(sim_p_ids.tolist(), eff_isa.tolist())
+                                by_id = dict(zip(sim_p_ids.tolist(), eff_vals.tolist()))
+                                by_str = {str(k): v for k, v in by_id.items()}
+                                p_df[col_name] = np.asarray(
+                                    [
+                                        by_id.get(pid, by_str.get(str(pid), 0.0))
+                                        for pid in p_df["person_id"].to_numpy().tolist()
+                                    ],
+                                    dtype=float,
                                 )
-                                isa_by_str = {str(k): v for k, v in isa_by_id.items()}
-                                eff_isa_aligned = [
-                                    isa_by_id.get(pid, isa_by_str.get(str(pid), 0.0))
-                                    for pid in p_df["person_id"].to_numpy().tolist()
-                                ]
-                                p_df["individual_savings_account_interest_income"] = (
-                                    np.asarray(eff_isa_aligned, dtype=float)
-                                )
-                            else:
-                                p_df["individual_savings_account_interest_income"] = (
-                                    eff_isa
-                                )
-                        else:
-                            p_df["individual_savings_account_interest_income"] = eff_isa
+                                return
+                        p_df[col_name] = eff_vals
+
+                    intervening_years = [
+                        int(y)
+                        for y in sim.dataset.years
+                        if data_year < int(y) < int(year)
+                    ]
+                    has_intervening_detail = any(
+                        "non_cash_isa_cash_interest" in sim.dataset[y].person.columns
+                        for y in intervening_years
+                    )
+                    if (
+                        "non_cash_isa_cash_interest" not in p_df.columns
+                        and has_intervening_detail
+                    ):
+                        _materialize_intervening_person_col(
+                            "non_cash_isa_cash_interest"
+                        )
+                    has_cur_isa = any(
+                        col in p_df.columns
+                        for col in (
+                            "individual_savings_account_interest_income",
+                            "non_cash_isa_cash_interest",
+                            "tax_free_savings_income",
+                        )
+                    )
+                    has_intervening_isa_total = any(
+                        any(
+                            col in sim.dataset[y].person.columns
+                            for col in (
+                                "individual_savings_account_interest_income",
+                                "tax_free_savings_income",
+                            )
+                        )
+                        for y in intervening_years
+                    )
+                    if (not has_cur_isa and has_intervening_isa_total) or (
+                        "individual_savings_account_interest_income" not in p_df.columns
+                        and "tax_free_savings_income" not in p_df.columns
+                        and has_intervening_isa_total
+                    ):
+                        _materialize_intervening_person_col(
+                            "individual_savings_account_interest_income"
+                        )
             uk_metadata: dict[str, Any] = {}
             year_isa_contract = getattr(sim.dataset[year], "isa_income_contract", None)
             if year_isa_contract is not None:
