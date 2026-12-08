@@ -318,19 +318,64 @@ def normalize_enum_scoping_inputs(
         return strategy, hh_df
 
     requested_cols = scoping_requested_columns(strategy)
+    _geo_code_pad_widths: dict[str, int] = {
+        "block_geoid": 15,
+        "tract_geoid": 11,
+        "county_fips": 5,
+        "zip_code": 5,
+        "zcta": 5,
+        "place_fips": 5,
+        "cbsa_code": 5,
+        "puma": 5,
+        "three_digit_zip_code": 3,
+        "school_district": 7,
+    }
     enum_cols: dict[str, object] = {}
+    padded_code_cols: dict[str, int] = {}
+    upper_code_cols: set[str] = set()
     for col in requested_cols:
         if col not in hh_df.columns:
             continue
         live_var = (column_aliases or {}).get(col, col)
+        if live_var in _geo_code_pad_widths:
+            padded_code_cols[col] = _geo_code_pad_widths[live_var]
+            continue
+        if live_var == "oa_code":
+            upper_code_cols.add(col)
+            continue
         if live_var not in variables:
             continue
         enum_cls = getattr(variables[live_var], "possible_values", None)
         if enum_cls is not None and hasattr(enum_cls, "_member_names_"):
             enum_cols[col] = enum_cls
 
-    if not enum_cols:
+    if not enum_cols and not padded_code_cols and not upper_code_cols:
         return strategy, hh_df
+
+    def _norm_padded_code(val: object, width: int) -> str:
+        if val is None:
+            return ""
+        if isinstance(val, (float, np.floating)):
+            if not np.isfinite(val):
+                return ""
+            s = str(int(val)) if float(val).is_integer() else str(val).strip()
+        elif isinstance(val, (int, np.integer)) and not isinstance(val, bool):
+            s = str(int(val))
+        elif isinstance(val, bytes):
+            s = val.decode("utf-8").strip()
+        else:
+            s = str(val).strip()
+        if s and s.isascii() and s.isdigit():
+            return "" if int(s) == 0 else s.zfill(width)
+        return s
+
+    def _norm_upper_code(val: object) -> str:
+        if val is None:
+            return ""
+        if isinstance(val, (float, np.floating)) and not np.isfinite(val):
+            return ""
+        s = val.decode("utf-8").strip() if isinstance(val, bytes) else str(val).strip()
+        return s.upper()
 
     def _norm_enum_value(val: object, enum_cls: object) -> str:
         names = list(enum_cls._member_names_)
@@ -354,6 +399,15 @@ def normalize_enum_scoping_inputs(
         return upper_to_name.get(s.upper(), s)
 
     def _norm_filter_value(col: str, val: object) -> object:
+        if col in padded_code_cols:
+            w = padded_code_cols[col]
+            if isinstance(val, list):
+                return [_norm_padded_code(el, w) for el in val]
+            return _norm_padded_code(val, w)
+        if col in upper_code_cols:
+            if isinstance(val, list):
+                return [_norm_upper_code(el) for el in val]
+            return _norm_upper_code(val)
         enum_cls = enum_cols.get(col)
         if enum_cls is None:
             return val
@@ -361,10 +415,12 @@ def normalize_enum_scoping_inputs(
             return [_norm_enum_value(el, enum_cls) for el in val]
         return _norm_enum_value(val, enum_cls)
 
+    norm_cols = set(enum_cols) | set(padded_code_cols) | upper_code_cols
+
     def _norm_strategy(strat: object) -> object:
         if isinstance(strat, RowFilterStrategy):
             updates: dict[str, object] = {}
-            if strat.variable_name in enum_cols:
+            if strat.variable_name in norm_cols:
                 updates["variable_value"] = _norm_filter_value(
                     strat.variable_name, strat.variable_value
                 )
@@ -387,6 +443,18 @@ def normalize_enum_scoping_inputs(
         raw_vals = hh_out[col].to_numpy(dtype=object, na_value=None).tolist()
         hh_out[col] = np.array(
             [_norm_enum_value(v, enum_cls) for v in raw_vals],
+            dtype=object,
+        )
+    for col, width in padded_code_cols.items():
+        raw_vals = hh_out[col].to_numpy(dtype=object, na_value=None).tolist()
+        hh_out[col] = np.array(
+            [_norm_padded_code(v, width) for v in raw_vals],
+            dtype=object,
+        )
+    for col in upper_code_cols:
+        raw_vals = hh_out[col].to_numpy(dtype=object, na_value=None).tolist()
+        hh_out[col] = np.array(
+            [_norm_upper_code(v) for v in raw_vals],
             dtype=object,
         )
 

@@ -2274,3 +2274,116 @@ def test_round66_us_sentinel_precision_and_uk_intervening_move(monkeypatch, tmp_
     )
     sim_scoped.ensure()
     assert sim_scoped.output_dataset.data.household["household_id"].tolist() == [1]
+
+
+def test_round67_mixed_format_county_filter(monkeypatch):
+    """Round 67 P0 #10: Mixed numeric/string county_fips filter ([6037, '06073'] and 6037) matches both wrapper and managed scoping."""
+    import pandas as pd
+
+    pytest.importorskip("policyengine_us")
+    import policyengine_us
+    from microdf import MicroDataFrame
+    from policyengine_us.data.dataset_schema import (
+        USMultiYearDataset,
+        USSingleYearDataset,
+    )
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from policyengine.core import RowFilterStrategy, Simulation
+    from policyengine.core.spm import SPMSelection
+    from policyengine.tax_benefit_models.us import PolicyEngineUSDataset, USYearData
+    from policyengine.tax_benefit_models.us.managed_scope import scope_native_history
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    try:
+        us_latest.require_data_certification()
+    except ValueError:
+        from types import SimpleNamespace
+
+        from policyengine.tax_benefit_models.common import (
+            model_version as model_version_mod,
+        )
+
+        monkeypatch.setattr(
+            model_version_mod,
+            "certify_data_release_compatibility",
+            lambda *a, **kw: SimpleNamespace(
+                compatibility_basis="exact_build_model_version"
+            ),
+        )
+
+    tables = {
+        "person": MicroDataFrame(
+            {
+                "person_id": [1, 2],
+                "person_household_id": [1, 2],
+                "person_tax_unit_id": [1, 2],
+                "person_family_id": [1, 2],
+                "person_spm_unit_id": [1, 2],
+                "person_marital_unit_id": [1, 2],
+                "age": [35, 35],
+                "person_weight": [1.0, 1.0],
+            },
+            weights="person_weight",
+        ),
+        "household": MicroDataFrame(
+            {
+                "household_id": [1, 2],
+                "household_weight": [1.0, 1.0],
+                "county_fips": [6037, 6073],
+            },
+            weights="household_weight",
+        ),
+        "tax_unit": MicroDataFrame(
+            {"tax_unit_id": [1, 2], "tax_unit_weight": [1.0, 1.0]},
+            weights="tax_unit_weight",
+        ),
+        "family": MicroDataFrame(
+            {"family_id": [1, 2], "family_weight": [1.0, 1.0]},
+            weights="family_weight",
+        ),
+        "spm_unit": MicroDataFrame(
+            {"spm_unit_id": [1, 2], "spm_unit_weight": [1.0, 1.0]},
+            weights="spm_unit_weight",
+        ),
+        "marital_unit": MicroDataFrame(
+            {"marital_unit_id": [1, 2], "marital_unit_weight": [1.0, 1.0]},
+            weights="marital_unit_weight",
+        ),
+    }
+    ds = PolicyEngineUSDataset(
+        name="r67_mixed_county_filter",
+        description="Round 67 mixed numeric/string county_fips filter",
+        year=2026,
+        data=USYearData(**tables),
+    )
+    native_ds = USMultiYearDataset(
+        datasets=[
+            USSingleYearDataset(
+                time_period=2026,
+                **{k: pd.DataFrame(v) for k, v in tables.items()},
+            )
+        ]
+    )
+
+    for filter_val, expected_ids in (([6037, "06073"], [1, 2]), (6037, [1])):
+        strat = RowFilterStrategy(
+            variable_name="county_fips", variable_value=filter_val
+        )
+        sim = Simulation(
+            dataset=ds,
+            tax_benefit_model_version=us_latest,
+            scoping_strategy=strat,
+            spm=SPMSelection(geography_kind="national"),
+        )
+        sim.ensure()
+        assert (
+            sim.output_dataset.data.household["household_id"].tolist() == expected_ids
+        )
+
+        managed_ds, _ = scope_native_history(native_ds, strat)
+        assert (
+            managed_ds.datasets[2026].household["household_id"].tolist() == expected_ids
+        )
