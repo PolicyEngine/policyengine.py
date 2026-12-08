@@ -1,3 +1,10 @@
+## [6.24.0] - 2026-12-08
+
+### Added
+
+- Add `microcosm_us_2024` and `microcosm_us_2024_acs_local` alongside the existing `populace_` US dataset selectors, with exact bundle keys taking precedence. Accept `--data-producer microcosm` as an alias for `populace` in the release certification CLI. Recertification warns when a previously resolvable selector stops resolving, including either US alias spelling.
+
+
 ## [6.23.1] - 2026-12-08
 
 ### Fixed
