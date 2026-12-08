@@ -1,7 +1,9 @@
 """A researcher's flat file runs through the pinned US model, state by state."""
 
 import logging
+import sys
 from inspect import getsource
+from types import ModuleType
 
 import numpy as np
 import pandas as pd
@@ -1323,7 +1325,9 @@ def test_explicit_system_retains_provider_geography(
     assert with_provider.calculate(name, period).tolist() == [value]
 
 
-@pytest.mark.parametrize("change", ["foreign_enum", "possible_values", "member_value"])
+@pytest.mark.parametrize(
+    "change", ["foreign_enum", "possible_values", "member_value", "member_index"]
+)
 def test_explicit_system_checks_local_provider_enum_binding(
     change, provider_system, monkeypatch, caplog
 ):
@@ -1343,6 +1347,8 @@ def test_explicit_system_checks_local_provider_enum_binding(
         monkeypatch.setitem(formula.__globals__, enum.__name__, foreign_enum)
     elif change == "member_value":
         monkeypatch.setattr(enum.GROUP_1, "_value_", "Revised Group 1")
+    elif change == "member_index":
+        monkeypatch.setattr(enum.GROUP_1, "index", enum.GROUP_2.index)
 
     people = one_person_households([5]).assign(ks_ccap_rate_group="GROUP_1")
     sim = pe.us.flat_file_microsimulation(
@@ -1351,6 +1357,29 @@ def test_explicit_system_checks_local_provider_enum_binding(
 
     assert name not in sim.get_input_variables()
     assert f"unaudited formula inputs: {name}" in caplog.text
+
+
+def test_provider_enum_survives_generated_module_name_reuse(
+    provider_system, monkeypatch
+):
+    name = "ks_ccap_rate_group"
+    clone = provider_system.clone()
+    variable = clone.variables[name]
+    formula = variable.get_formula()
+    module_name = variable.possible_values.__module__
+    # Simulate Core reusing the original registry's generated module key.
+    # The clone's unchanged formula still refers to its original globals.
+    replacement = ModuleType(module_name)
+    replacement.__dict__.update(formula.__globals__)
+    monkeypatch.setitem(sys.modules, module_name, replacement)
+
+    people = one_person_households([5]).assign(ks_ccap_rate_group="GROUP_1")
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="KS", tax_benefit_system=clone
+    )
+
+    assert name in sim.get_input_variables()
+    assert sim.calculate(name, YEAR).tolist() == ["GROUP_1"]
 
 
 @pytest.mark.parametrize("order", [(2023, 2024), (2024, 2023)])
@@ -1849,6 +1878,195 @@ def test_state_assignment_refuses_reformed_observed_income_definitions(change):
         )
 
 
+def _disable_pension_component(name, route):
+    if route == "neutralize":
+
+        class Neutralize:
+            @staticmethod
+            def apply(system):
+                system.neutralize_variable(name)
+
+        return Neutralize
+
+    from policyengine_core.parameters import Parameter
+
+    class RegisterAbolition:
+        @staticmethod
+        def apply(system):
+            abolitions = system.parameters.gov.abolitions
+            # Core auto-registers abolition parameters for formula-backed
+            # numeric variables, not pure inputs. A custom policy can register
+            # a leaf's flag, too, and Core reads it just like the built-in ones.
+            if name not in abolitions.children:
+                abolitions.add_child(
+                    name,
+                    Parameter(
+                        name=f"gov.abolitions.{name}", data={"0000-01-01": False}
+                    ),
+                )
+
+    return (
+        RegisterAbolition,
+        {f"gov.abolitions.{name}": {"2024-01-01": True}},
+    )
+
+
+@pytest.mark.parametrize("route", ["neutralize", "abolish"])
+@pytest.mark.parametrize(
+    "supplied, disabled",
+    [
+        ("pension_income", "pension_income"),
+        ("pension_income", "tax_exempt_pension_income"),
+        ("pension_income", "tax_exempt_private_pension_income"),
+        ("tax_exempt_pension_income", "tax_exempt_private_pension_income"),
+    ],
+    ids=["total", "subtotal", "pure-leaf", "supplied-subtotal"],
+)
+def test_state_assignment_refuses_disabled_observation_dependencies(
+    route, supplied, disabled
+):
+    people = one_person_households([70]).assign(**{supplied: 12_000})
+    with pytest.raises(
+        ValueError, match=rf"retained overrides.*{supplied} \({disabled} is "
+    ):
+        pe.us.flat_file_microsimulation(
+            people,
+            year=YEAR,
+            state="MS",
+            reform=_disable_pension_component(disabled, route),
+        )
+
+
+def test_state_assignment_refuses_even_a_future_temporary_abolition():
+    reform = {
+        "gov.abolitions.tax_exempt_pension_income": {"2035-01-01.2035-01-31": True}
+    }
+    people = one_person_households([70]).assign(pension_income=12_000)
+    with pytest.raises(ValueError, match="tax_exempt_pension_income is abolished"):
+        pe.us.flat_file_microsimulation(people, year=YEAR, state="MS", reform=reform)
+
+
+def test_state_assignment_refuses_disabled_observations_in_the_baseline():
+    system = CountryTaxBenefitSystem()
+    system.parameters.gov.abolitions.tax_exempt_pension_income.update(
+        start="2024-01-01", value=True
+    )
+    reform = {"gov.abolitions.tax_exempt_pension_income": {"ETERNITY": False}}
+    people = one_person_households([70]).assign(pension_income=12_000)
+    with pytest.raises(
+        ValueError, match="baseline policy.*tax_exempt_pension_income is abolished"
+    ):
+        pe.us.flat_file_microsimulation(
+            people, year=YEAR, state="MS", tax_benefit_system=system, reform=reform
+        )
+
+
+@pytest.mark.parametrize("route", ["neutralize", "abolish"])
+def test_state_assignment_does_not_refuse_an_unaggregated_disabled_input(route):
+    name = "tax_exempt_private_pension_income"
+    people = one_person_households([70]).assign(**{name: 12_000})
+    sim = pe.us.flat_file_microsimulation(
+        people, year=YEAR, state="MS", reform=_disable_pension_component(name, route)
+    )
+    assert sim.calculate(name, YEAR).tolist() == [0]
+
+
+def test_state_assignment_refuses_changed_observation_leaf_default():
+    class tax_exempt_private_pension_income(Variable):
+        default_value = 12_000
+
+    class ChangeDefault:
+        @staticmethod
+        def apply(system):
+            system.update_variable(tax_exempt_private_pension_income)
+
+    people = one_person_households([70]).assign(pension_income=12_000)
+    with pytest.raises(ValueError, match="unaudited formulas.*pension_income"):
+        pe.us.flat_file_microsimulation(
+            people, year=YEAR, state="MS", reform=ChangeDefault
+        )
+
+
+def test_state_assignment_refuses_changed_observation_leaf_uprating():
+    reform = {"calibration.gov.irs.soi.tax_exempt_pension_income": {"2035-01-01": 1}}
+    people = one_person_households([70]).assign(pension_income=12_000)
+    with pytest.raises(
+        ValueError, match="tax_exempt_.*pension_income.*changed uprating"
+    ):
+        pe.us.flat_file_microsimulation(people, year=YEAR, state="MS", reform=reform)
+
+
+def test_state_assignment_refuses_disabled_input_carryover_for_observations():
+    class DisableCarryover:
+        @staticmethod
+        def apply(system):
+            system.auto_carry_over_input_variables = False
+
+    people = one_person_households([70]).assign(pension_income=12_000)
+    with pytest.raises(
+        ValueError, match="pension_income.*input carry-over is disabled"
+    ):
+        pe.us.flat_file_microsimulation(
+            people, year=YEAR, state="MS", reform=DisableCarryover
+        )
+
+
+def test_state_assignment_refuses_reform_that_replaces_a_total_with_a_pure_input():
+    class pension_income(Variable):
+        value_type = float
+        entity = Person
+        definition_period = periods.YEAR
+        label = "Pension income"
+
+    class ReplacePensionTotal:
+        @staticmethod
+        def apply(system):
+            system.replace_variable(pension_income)
+
+    people = one_person_households([70]).assign(pension_income=12_000)
+    with pytest.raises(ValueError, match="unaudited formulas.*pension_income"):
+        pe.us.flat_file_microsimulation(
+            people, year=YEAR, state="MS", reform=ReplacePensionTotal
+        )
+
+
+def test_state_assignment_checks_policy_after_parameter_structural_reform(monkeypatch):
+    import policyengine_us.system as country_system
+
+    class tax_exempt_pension_income(Variable):
+        adds = ["tax_exempt_private_pension_income"]
+
+    class ChangeSubtotal:
+        @staticmethod
+        def apply(system):
+            system.update_variable(tax_exempt_pension_income)
+
+    # Emulate a future parameter-triggered structural reform of an audited
+    # subtotal. The trigger is absent at the default instant; it is introduced
+    # by the caller's parameter reform and read after Core has built the sim.
+    original = country_system.create_structural_reforms_from_parameters
+
+    def structural_reform(parameters, instant):
+        if parameters(instant).gov.irs.deductions.standard.amount.SINGLE == 12_345:
+            return ChangeSubtotal
+        return original(parameters, instant)
+
+    monkeypatch.setattr(
+        country_system, "create_structural_reforms_from_parameters", structural_reform
+    )
+    people = one_person_households([70]).assign(pension_income=12_000)
+    with pytest.raises(ValueError, match="unaudited formulas.*pension_income"):
+        pe.us.flat_file_microsimulation(
+            people,
+            year=YEAR,
+            state="MS",
+            reform={
+                "gov.irs.deductions.standard.amount.SINGLE": {"2024-07-01": 12_345}
+            },
+            start_instant="2024-07-01",
+        )
+
+
 def test_the_loader_logs_a_column_that_only_the_reform_registers(caplog):
     class ResearchPayment:
         @staticmethod
@@ -1892,3 +2110,66 @@ def test_memberships_follow_first_household_appearance(order):
     assert [first_seen[index] for index in memberships] == (
         shuffled["household_id"].tolist()
     )
+
+
+@pytest.mark.parametrize(
+    ("enrollment", "exempt"),
+    [
+        ("is_tanf_enrolled", True),
+        ("receives_tanf", True),
+        (None, False),
+    ],
+    ids=["reported-enrollment", "reported-receipt-control", "no-enrollment-control"],
+)
+def test_assigned_snap_work_exemption_reads_reported_tanf_enrollment(
+    enrollment, exempt
+):
+    month = f"{YEAR}-01"
+    people = one_person_households([30]).assign(
+        **{f"is_complying_with_tanf_work_requirements__{month}": True}
+    )
+    if enrollment is not None:
+        people[f"{enrollment}__{month}"] = True
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+
+    assert sim.calculate("is_tanf_enrolled", month).tolist() == [exempt]
+    assert sim.calculate(
+        "is_snap_work_registration_exempt_non_age", month
+    ).tolist() == [exempt]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("able_contributions", 1234),
+        ("public_pension_income", 1234),
+        ("person_weight", 1234),
+        ("ne_dhhs_has_special_needs", True),
+    ],
+)
+def test_assigned_state_retains_fixed_observations(name, value):
+    people = one_person_households([40]).assign(**{name: value})
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="NE")
+    assert sim.calculate(name, YEAR).tolist() == [value]
+
+
+def test_subsampling_conserves_reported_person_weight_separately():
+    people = one_person_households([30, 40]).assign(household_weight=[100, 200])
+    control = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+    sim = pe.us.flat_file_microsimulation(
+        people.assign(person_weight=[400, 500]), year=YEAR, state="MS"
+    )
+    assert control.calculate("person_weight", YEAR).tolist() == [100, 200]
+    assert sim.calculate("person_weight", YEAR).tolist() == [400, 500]
+
+    for arm in (sim, control):
+        arm.subsample(n=1, seed=1, time_period=YEAR)
+        assert arm.calculate("household_weight", YEAR).tolist() == [300]
+    assert (
+        sim.calculate("household_id", YEAR).tolist()
+        == control.calculate("household_id", YEAR).tolist()
+    )
+    # Core resamples each supplied weight column independently while the
+    # formula-backed default follows the resampled household weights.
+    assert sim.calculate("person_weight", YEAR).tolist() == [900]
+    assert control.calculate("person_weight", YEAR).tolist() == [300]

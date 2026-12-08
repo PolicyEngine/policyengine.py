@@ -10,137 +10,137 @@ STATE_ASSIGNMENT_PROVIDER_INPUTS = {
     "wa_wccc_center_region": "Washington WCCC rate region of the care center.",
 }
 
-# Fixed sums of observations used by the guide's SNAP, Medicaid, tax and SPM
-# outcomes. Some terms are themselves audited sums of pure inputs. A program
-# total whose components are selected by policy parameters is a calculation.
-STATE_ASSIGNMENT_OBSERVED_ADDS = {
+# All bundled fixed observations, with their direct inputs. The classification
+# test enumerates the entire pinned registry: a pass-through or fixed sum or
+# difference qualifies when every terminal component is a pure input and
+# neither the definition nor its dependencies read state, policy parameters,
+# defined_for guards, or cleared geography. Keep the reviewed inventory here
+# rather than authorizing newly registered formulas at runtime.
+STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
+    "able_contributions": ("able_contributions_person",),
+    "capital_gain_distributions": (
+        "schedule_d_capital_gain_distributions",
+        "non_sch_d_capital_gains",
+    ),
     "capital_gains_28_percent_rate_gain": (
-        "Tax unit gains from collectibles and small business stock.",
-        (
-            "long_term_capital_gains_on_collectibles",
-            "long_term_capital_gains_on_small_business_stock",
-        ),
+        "long_term_capital_gains_on_collectibles",
+        "long_term_capital_gains_on_small_business_stock",
     ),
-    "current_pregnancies": (
-        "Reported number of expected children for Medicaid.",
-        ("is_pregnant",),
+    "care_expenses": ("pre_subsidy_care_expenses",),
+    "current_pregnancies": ("is_pregnant",),
+    "dividend_income": ("ordinary_dividend_income",),
+    "has_marketplace_health_coverage": (
+        "has_marketplace_health_coverage_at_interview",
     ),
-    "dividend_income": (
-        "Reported dividends under the legacy name read by SNAP.",
-        ("ordinary_dividend_income",),
+    "interest_income": ("tax_exempt_interest_income", "taxable_interest_income"),
+    "investment_in_529_plan": ("investment_in_529_plan_indv",),
+    "is_tanf_enrolled": ("receives_tanf",),
+    "marital_unit_weight": ("household_weight",),
+    "ne_dhhs_has_special_needs": ("is_disabled",),
+    "nipa_proprietors_income": (
+        "self_employment_income_before_lsr",
+        "farm_income",
+        "partnership_s_corp_income",
     ),
-    "interest_income": (
-        "Reported interest across taxable and tax-exempt accounts.",
-        ("tax_exempt_interest_income", "taxable_interest_income"),
-    ),
-    "investment_in_529_plan": (
-        "Reported 529 contributions for the tax unit.",
-        ("investment_in_529_plan_indv",),
-    ),
-    "non_mortgage_interest": (
-        "Reported investment interest expense.",
-        ("investment_interest_expense",),
-    ),
+    "non_mortgage_interest": ("investment_interest_expense",),
     "ordinary_dividend_income": (
-        "Reported sum of qualified and non-qualified dividends.",
-        ("qualified_dividend_income", "non_qualified_dividend_income"),
+        "qualified_dividend_income",
+        "non_qualified_dividend_income",
     ),
-    "partnership_s_corp_income": (
-        "Reported combined partnership and S-corporation income.",
-        ("partnership_income", "s_corp_income"),
+    "partnership_s_corp_income": ("partnership_income", "s_corp_income"),
+    "pension_income": ("tax_exempt_pension_income", "taxable_pension_income"),
+    "person_weight": ("household_weight",),
+    "phone_expense": ("phone_cost",),
+    "private_pension_income": (
+        "tax_exempt_private_pension_income",
+        "taxable_private_pension_income",
     ),
-    "pension_income": (
-        "Reported pension income across taxable and tax-exempt sources.",
-        ("tax_exempt_pension_income", "taxable_pension_income"),
+    "public_pension_income": (
+        "tax_exempt_public_pension_income",
+        "taxable_public_pension_income",
     ),
-    "phone_expense": (
-        "Reported phone cost under the name used for SNAP utilities.",
-        ("phone_cost",),
-    ),
+    "receives_medicaid_long_term_care_services": ("is_in_medicaid_facility",),
     "retirement_distributions": (
-        "Reported distributions across taxable and tax-exempt retirement accounts.",
-        ("taxable_retirement_distributions", "tax_exempt_retirement_distributions"),
+        "taxable_retirement_distributions",
+        "tax_exempt_retirement_distributions",
     ),
+    "sep_distributions": ("taxable_sep_distributions", "tax_exempt_sep_distributions"),
     "social_security": (
-        "Reported Social Security benefits across the four benefit categories.",
-        (
-            "social_security_dependents",
-            "social_security_disability",
-            "social_security_retirement",
-            "social_security_survivors",
-        ),
+        "social_security_dependents",
+        "social_security_disability",
+        "social_security_retirement",
+        "social_security_survivors",
     ),
-    "spm_unit_cash_assets": (
-        "Reported bank, stock and bond assets for the SPM unit.",
-        ("bank_account_assets", "stock_assets", "bond_assets"),
-    ),
+    "spm_unit_cash_assets": ("bank_account_assets", "stock_assets", "bond_assets"),
     "spm_unit_non_premium_medical_out_of_pocket_expenses": (
-        "Reported non-premium medical spending for the SPM unit.",
-        ("other_medical_expenses", "over_the_counter_health_expenses"),
+        "other_medical_expenses",
+        "over_the_counter_health_expenses",
     ),
+    "spm_unit_weight": ("household_weight",),
+    "ss_claiming_age": ("age",),
     "tax_exempt_pension_income": (
-        "Reported tax-exempt private and public pension income.",
-        ("tax_exempt_public_pension_income", "tax_exempt_private_pension_income"),
+        "tax_exempt_public_pension_income",
+        "tax_exempt_private_pension_income",
     ),
     "tax_exempt_retirement_distributions": (
-        "Reported tax-exempt distributions across retirement plans.",
-        (
-            "tax_exempt_ira_distributions",
-            "tax_exempt_401k_distributions",
-            "tax_exempt_sep_distributions",
-            "tax_exempt_403b_distributions",
-        ),
+        "tax_exempt_ira_distributions",
+        "tax_exempt_401k_distributions",
+        "tax_exempt_sep_distributions",
+        "tax_exempt_403b_distributions",
     ),
-    "tax_unit_social_security": (
-        "Reported Social Security benefits for the tax unit.",
-        ("social_security",),
-    ),
-    "tax_unit_unemployment_compensation": (
-        "Reported unemployment compensation for the tax unit.",
-        ("unemployment_compensation",),
-    ),
+    "tax_unit_grandparents": ("is_grandparent_of_filer_or_spouse",),
+    "tax_unit_parents": ("is_parent_of_filer_or_spouse",),
+    "tax_unit_partnership_s_corp_income": ("partnership_s_corp_income",),
+    "tax_unit_rental_income": ("rental_income",),
+    "tax_unit_social_security": ("social_security",),
+    "tax_unit_unemployment_compensation": ("unemployment_compensation",),
+    "tax_unit_weight": ("household_weight",),
     "taxable_pension_income": (
-        "Reported taxable private and public pension income.",
-        ("taxable_public_pension_income", "taxable_private_pension_income"),
+        "taxable_public_pension_income",
+        "taxable_private_pension_income",
     ),
     "taxable_retirement_distributions": (
-        "Reported taxable distributions across retirement plans.",
-        (
-            "taxable_ira_distributions",
-            "taxable_401k_distributions",
-            "taxable_sep_distributions",
-            "taxable_403b_distributions",
-            "keogh_distributions",
-        ),
+        "taxable_ira_distributions",
+        "taxable_401k_distributions",
+        "taxable_sep_distributions",
+        "taxable_403b_distributions",
+        "keogh_distributions",
     ),
-    "us_govt_interest": (
-        "Reported interest on U.S. government obligations for the tax unit.",
-        ("us_govt_interest_person",),
-    ),
+    "taxsim_dividends": ("dividend_income",),
+    "taxsim_gssi": ("social_security",),
+    "taxsim_intrec": ("taxable_interest_income",),
+    "taxsim_pensions": ("pension_income",),
+    "taxsim_scorp": ("partnership_s_corp_income",),
+    "taxsim_stcg": ("short_term_capital_gains",),
+    "taxsim_taxsimid": ("tax_unit_id",),
+    "us_govt_interest": ("us_govt_interest_person",),
 }
 
-# Pure inputs, including stored take-up flags and draws, are handled by the
-# same policy regardless of name. These are the additional audited overrides.
-STATE_ASSIGNMENT_OVERRIDES = {
-    **STATE_ASSIGNMENT_PROVIDER_INPUTS,
-    **{name: reason for name, (reason, _) in STATE_ASSIGNMENT_OBSERVED_ADDS.items()},
-    "care_expenses": "Reported adult dependent or spousal care costs before subsidies.",
+# Structural inputs have their own audit, independent of the observation rule.
+STATE_ASSIGNMENT_STRUCTURAL_OVERRIDES = {
     "is_spm_independent_minor_role": "Recorded household role for SPM measurement.",
     "person_id": "Identity of the person in the source file.",
     "tax_unit_household_id": "ID of the household containing the tax unit.",
 }
-
-# Non-provider defaults read pure inputs, sometimes through another audited
-# sum. Check these dependencies in the starting and effective registries.
-STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES = {
-    **{
-        name: frozenset(terms)
-        for name, (_, terms) in STATE_ASSIGNMENT_OBSERVED_ADDS.items()
-    },
-    "care_expenses": frozenset({"pre_subsidy_care_expenses"}),
+STATE_ASSIGNMENT_STRUCTURAL_DEPENDENCIES = {
     "is_spm_independent_minor_role": frozenset(
         {"is_household_head", "is_household_spouse"}
     ),
     "person_id": frozenset({"age"}),
     "tax_unit_household_id": frozenset({"household_id"}),
+}
+
+STATE_ASSIGNMENT_OVERRIDES = {
+    **STATE_ASSIGNMENT_PROVIDER_INPUTS,
+    **{name: "Fixed observation." for name in STATE_ASSIGNMENT_FIXED_OBSERVATIONS},
+    **STATE_ASSIGNMENT_STRUCTURAL_OVERRIDES,
+}
+
+# Check these dependencies in the starting and effective registries.
+STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES = {
+    **{
+        name: frozenset(terms)
+        for name, terms in STATE_ASSIGNMENT_FIXED_OBSERVATIONS.items()
+    },
+    **STATE_ASSIGNMENT_STRUCTURAL_DEPENDENCIES,
 }

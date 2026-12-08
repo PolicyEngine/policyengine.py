@@ -1,7 +1,6 @@
 """Validate person-level flat files and run them through the bundled US model."""
 
 import logging
-import sys
 from collections.abc import Iterable
 from enum import Enum
 from functools import cache
@@ -671,7 +670,7 @@ def _code_names(code: CodeType) -> Iterable[str]:
 class _LocalEnumSignature(NamedTuple):
     source: str
     name: str
-    members: tuple[tuple[str, object], ...]
+    members: tuple[tuple[str, object, object], ...]
 
 
 class _FormulaSignature(NamedTuple):
@@ -686,23 +685,28 @@ class _FormulaSignature(NamedTuple):
 class _OverrideSignature(NamedTuple):
     definition: tuple
     formulas: tuple[tuple[object, _FormulaSignature], ...]
+    uprating_history: object
 
 
 def _local_enum_signature(formula, enum) -> Optional[_LocalEnumSignature]:
     if not isinstance(enum, type) or not issubclass(enum, Enum):
         return None
-    module = sys.modules.get(enum.__module__)
+    # A clone still uses its original formula globals even if a later system
+    # has reused the generated module name in sys.modules.
+    module_globals = formula.__globals__
     source = formula.__code__.co_filename
     if (
-        module is None
-        or vars(module) is not formula.__globals__
-        or getattr(module, "__file__", None) != source
+        module_globals.get("__name__") != enum.__module__
+        or module_globals.get("__file__") != source
     ):
         return None
     return _LocalEnumSignature(
         source,
         enum.__qualname__,
-        tuple((name, member.value) for name, member in enum.__members__.items()),
+        tuple(
+            (name, member.value, getattr(member, "index", None))
+            for name, member in enum.__members__.items()
+        ),
     )
 
 
@@ -755,12 +759,39 @@ def _override_definition(variable) -> tuple:
         (type(terms), tuple(terms) if isinstance(terms, list) else terms)
         for terms in (variable.adds, variable.subtracts)
     )
+    default = variable.default_value
+    if isinstance(default, Enum):
+        default = (default.name, default.value, default.index)
     return (
         adds,
         subtracts,
         variable.defined_for,
         variable.end,
         variable.definition_period,
+        variable.entity.key,
+        variable.value_type,
+        variable.dtype,
+        default,
+        variable.quantity_type,
+        variable.is_period_size_independent,
+        variable.uprating,
+        variable.requires_computation_after,
+        variable.calculate_output,
+        variable.min_value,
+        variable.max_value,
+    )
+
+
+def _uprating_history(variable, parameters) -> Optional[tuple]:
+    if variable.uprating is None:
+        return None
+    try:
+        parameter = parameters.get_child(variable.uprating)
+    except (AttributeError, ValueError):
+        return ()
+    return tuple(
+        (entry.instant_str, entry.value)
+        for entry in getattr(parameter, "values_list", ())
     )
 
 
@@ -770,7 +801,11 @@ def _bundled_override_signatures():
 
     # Build independently of the exported US registry, which callers can
     # modify before preparation or even before the first flat-file call.
-    variables = CountryTaxBenefitSystem().variables
+    system = CountryTaxBenefitSystem()
+    names = set().union(
+        *(_override_dependency_closure(name) for name in STATE_ASSIGNMENT_OVERRIDES)
+    )
+    variables = system.variables
     return MappingProxyType(
         {
             name: _OverrideSignature(
@@ -784,8 +819,9 @@ def _bundled_override_signatures():
                     )
                     for date, formula in variable.formulas.items()
                 ),
+                _uprating_history(variable, system.parameters),
             )
-            for name in STATE_ASSIGNMENT_OVERRIDES
+            for name in names
             if (variable := variables.get(name)) is not None
         }
     )
@@ -797,12 +833,14 @@ def _can_keep_in_assigned_state(name: str, variables) -> bool:
         return False
     if variable.is_input_variable():
         return True
-    return _matches_bundled_override(name, variables)
+    return name in STATE_ASSIGNMENT_OVERRIDES and _matches_bundled_override(
+        name, variables
+    )
 
 
 def _matches_bundled_override(name: str, variables) -> bool:
     variable = variables.get(name)
-    if variable is None or name not in STATE_ASSIGNMENT_OVERRIDES:
+    if variable is None:
         return False
     bundled = _bundled_override_signatures().get(name)
     if bundled is None:
@@ -819,16 +857,56 @@ def _matches_bundled_override(name: str, variables) -> bool:
             for date, formula in bundled.formulas
         )
         and all(
-            (
-                _matches_bundled_override(dependency, variables)
-                if dependency in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES
-                else dependency in variables
-                and variables[dependency].is_input_variable()
-                and variables[dependency].defined_for is None
-            )
+            _matches_bundled_override(dependency, variables)
             for dependency in STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.get(name, ())
         )
     )
+
+
+def _override_dependency_closure(name: str) -> set[str]:
+    """Include the retained variable itself and every audited dependency."""
+    pending = [name]
+    dependencies = set()
+    while pending:
+        dependency = pending.pop()
+        if dependency not in dependencies:
+            dependencies.add(dependency)
+            pending.extend(STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES.get(dependency, ()))
+    return dependencies
+
+
+def _refuse_changed_override_policy(names: set[str], system, arm: str) -> None:
+    # Core returns the default before consulting a holder when a variable is
+    # neutralized or abolished. A supplied aggregate, however, never reads
+    # that default from its disabled components. The caller can calculate
+    # periods beyond the input year, so inspect the whole parameter history.
+    abolitions = getattr(getattr(system.parameters, "gov", None), "abolitions", None)
+    changed = []
+    for name in sorted(names.intersection(STATE_ASSIGNMENT_OVERRIDES)):
+        if system.variables[name].is_input_variable():
+            continue
+        if not system.auto_carry_over_input_variables:
+            changed.append(f"{name} (input carry-over is disabled)")
+        for dependency in sorted(_override_dependency_closure(name)):
+            variable = system.variables[dependency]
+            if variable.is_neutralized:
+                changed.append(f"{name} ({dependency} is neutralized)")
+            parameter = getattr(abolitions, dependency, None)
+            if any(entry.value for entry in getattr(parameter, "values_list", ())):
+                changed.append(f"{name} ({dependency} is abolished)")
+            # Inputs may also read a policy index when Core carries them to a
+            # later period, even though the variable has no formula.
+            if (
+                _uprating_history(variable, system.parameters)
+                != _bundled_override_signatures()[dependency].uprating_history
+            ):
+                changed.append(f"{name} ({dependency} has changed uprating)")
+    if changed:
+        raise ValueError(
+            f"State assignment cannot keep retained overrides under the {arm} "
+            f"policy: {', '.join(changed)}. Remove the supplied overrides "
+            "or run in recorded states."
+        )
 
 
 def _state_derived_columns(frame: pd.DataFrame, variables, assigned: bool) -> list[str]:
@@ -929,9 +1007,12 @@ def prepare_flat_file(
     code as `state` to assign every household to that state and clear their
     recorded locations. Both modes clear stored state flags and designated
     state lookups. State assignment also clears residence inputs and
-    formula overrides outside the audited set. The audited set includes
-    reported income totals and child-care provider areas. Pure inputs
-    outside those geography and state rules also stay fixed.
+    formula overrides outside the audited set. It retains audited provider
+    areas, source IDs and roles, and observations whose bundled definitions
+    pass through or sum/subtract fixed terms with only pure input leaves
+    and no cleared geography, state flags or policy parameters. Calculated
+    outcomes such as `eitc` are dropped. Pure inputs outside the geography
+    and state rules also stay fixed.
     """
     from policyengine_us.system import system
 
@@ -1028,9 +1109,13 @@ def flat_file_microsimulation(
     constructor. A supplied `reform` is applied once, and `sim.baseline`
     retains the starting system's policy, the same normalized inputs and
     the same resolved SPM selection. State assignment checks any audited
-    overrides on the explicit and effective systems against independent
-    bundled definitions. It refuses a run if the effective policy makes a
-    retained override unaudited, including through changed dependencies.
+    overrides on the starting system against independent bundled definitions.
+    It checks the final run and baseline systems after structural reforms
+    and refuses a retained formula-backed override if its definition or
+    audited dependency definitions change, if it or an audited dependency is
+    neutralized or abolished at any instant, or if their uprating changes.
+    It also refuses those overrides with input carry-over disabled. These
+    checks apply at construction, not to later reforms.
 
     After state assignment, pass `spm={"geography_kind": "national"}` to
     calculate national SPM thresholds. The simulation's `policyengine_bundle`
@@ -1069,6 +1154,14 @@ def flat_file_microsimulation(
         starting_system = system
     fips = None if state is None else _state_fips(state)
     prepared = _prepare_flat_file(people, year, fips, starting_system)
+    names = {_variable_of(column) for column in prepared}.intersection(
+        starting_system.variables
+    )
+    retained_overrides = {
+        name
+        for name in names
+        if not starting_system.variables[name].is_input_variable()
+    }
     microsim = FlatFileMicrosimulation(
         dataset=Dataset.from_dataframe(prepared, year),
         spm=resolve_spm_selection(spm),
@@ -1080,19 +1173,27 @@ def flat_file_microsimulation(
     if fips is not None:
         # Inspect the policy Core actually built, including formula changes
         # from the caller's reform and the US constructor's structural reforms.
-        names = {_variable_of(column) for column in prepared}
-        effective_variables = microsim.tax_benefit_system.variables
-        unsafe = sorted(
-            name
-            for name in names.intersection(starting_system.variables)
-            if not _can_keep_in_assigned_state(name, effective_variables)
-        )
-        if unsafe:
-            raise ValueError(
-                "State assignment cannot keep inputs with unaudited formulas "
-                f"under the run's policy: {', '.join(unsafe)}. Remove the "
-                "supplied overrides or run in recorded states."
+        arms = [("run's", microsim.tax_benefit_system)]
+        if microsim.baseline is not None:
+            arms.append(("baseline", microsim.baseline.tax_benefit_system))
+        for arm, effective_system in arms:
+            effective_variables = effective_system.variables
+            unsafe = sorted(
+                name
+                for name in names
+                if not _can_keep_in_assigned_state(name, effective_variables)
+                or (
+                    name in retained_overrides
+                    and not _matches_bundled_override(name, effective_variables)
+                )
             )
+            if unsafe:
+                raise ValueError(
+                    "State assignment cannot keep inputs with unaudited formulas "
+                    f"under the {arm} policy: {', '.join(unsafe)}. Remove the "
+                    "supplied overrides or run in recorded states."
+                )
+            _refuse_changed_override_policy(names, effective_system, arm)
     microsim.policyengine_bundle = dict(us_latest.release_bundle)
     microsim.policyengine_bundle.update(
         build_runtime_dataset_provenance(
