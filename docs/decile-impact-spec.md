@@ -265,8 +265,8 @@ This remains correct when:
 - one observation has an unusually large weight; or
 - precomputed groups exclude observations.
 
-If no included observation has positive effective weight, all overall
-proportions are null.
+If grouping and weight validation succeed and no included observation has
+positive effective weight, all overall proportions are null.
 
 ## Grouping versus the measured outcome
 
