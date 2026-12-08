@@ -615,12 +615,25 @@ def resolve_household_geography(
     out = dict(household)
     if resolved.is_passthrough or not model_supports_anchor:
         # Preserve passthrough territory fields or pre-spine model inputs,
-        # forwarding the validated 5-digit county_fips (preserving caller type)
-        # and resolved state_code when no effective state was supplied.
-        if expanded_short_cf is not None:
-            resolved_cf = str(
-                resolved.attributes.get("county_fips") or expanded_short_cf
+        # forwarding the validated 5-digit legacy county_fips (preserving caller type)
+        # and resolved state_code/state_fips when no effective state was supplied.
+        resolved_cf = str(
+            resolved.attributes.get("county_fips") or expanded_short_cf or ""
+        ).strip()
+        needs_cf_rewrite = (
+            country.lower() == "us"
+            and "county_fips" in household
+            and (
+                expanded_short_cf is not None
+                or (
+                    not model_supports_anchor
+                    and bool(resolved_cf)
+                    and str(constraints.get("county_fips") or "").strip().zfill(5)
+                    != resolved_cf
+                )
             )
+        )
+        if needs_cf_rewrite and resolved_cf:
             orig_hh_cf = household.get("county_fips")
             if (
                 orig_hh_cf is not None
@@ -653,9 +666,18 @@ def resolve_household_geography(
                     if st_txt and st_txt.upper() != "UNKNOWN":
                         has_effective_state = True
                         break
-            resolved_sc = str(resolved.attributes.get("state_code") or "").strip()
-            if not has_effective_state and resolved_sc:
-                out["state_code"] = resolved_sc
+            if not has_effective_state:
+                resolved_sc = str(resolved.attributes.get("state_code") or "").strip()
+                if resolved_sc:
+                    out["state_code"] = resolved_sc
+                raw_rsf = resolved.attributes.get("state_fips")
+                if raw_rsf is not None and not isinstance(raw_rsf, bool):
+                    try:
+                        rsf_i = int(raw_rsf)
+                        if 1 <= rsf_i <= 99:
+                            out["state_fips"] = rsf_i
+                    except (TypeError, ValueError):
+                        pass
         return out, resolved
 
     country_norm = country.lower()

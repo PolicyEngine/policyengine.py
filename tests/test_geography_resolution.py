@@ -549,3 +549,26 @@ def test_us_round50_legacy_state_forwarding_type_preservation_and_postal_ambigui
     # #2b: ZIP+4 non-ZCTA '02800-1234' + short county '005' applies ZIP3 ambiguity rule.
     with pytest.raises(GeographyConflictError):
         resolve_geography("us", {"zip_code": "02800-1234", "county_fips": "005"})
+
+
+def test_us_round51_ct_planning_region_and_state_fips_forwarding():
+    """Round 51 #6-#7: 5-digit CT planning region rewrites to legacy county; inferred state forwards state_fips."""
+    # #6: 5-digit CT planning region '09130' rewrites to legacy '09007' on pre-spine engine.
+    norm_ct, res_ct = resolve_household_geography(
+        "us",
+        {"state_code": "CT", "county_fips": "09130"},
+        model_supports_anchor=False,
+    )
+    assert res_ct is not None
+    assert res_ct.attributes["county_fips"] == "09007"
+    assert norm_ct["county_fips"] == "09007"
+
+    # #7: Inferred state from zip_code + county_fips forwards BOTH state_code='NY' and state_fips=36.
+    norm_ny, _ = resolve_household_geography(
+        "us",
+        {"zip_code": "10001", "county_fips": "061"},
+        model_supports_anchor=False,
+    )
+    assert norm_ny["state_code"] == "NY"
+    assert norm_ny["state_fips"] == 36
+    assert norm_ny["county_fips"] == "36061"
