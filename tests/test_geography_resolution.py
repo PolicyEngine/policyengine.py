@@ -1971,6 +1971,34 @@ def test_round59_us_and_uk_scoping_regressions(monkeypatch):
             sim_mix.output_dataset.data.household["household_id"].tolist()
         ) == [1, 2]
 
+    # Round 64 P1 #1: UK region_name alias normalizes across numeric/string filter and column representations.
+    for stored_rn, filter_rn in (([11], "SCOTLAND"), (["SCOTLAND"], 11)):
+        hh_rn = MicroDataFrame(
+            {
+                "household_id": [1],
+                "household_weight": [1.0],
+                "council_tax": [2_000.0],
+                "rent": [0.0],
+                "tenure_type": ["OWNED_OUTRIGHT"],
+                "region_name": stored_rn,
+            }
+        )
+        ds_rn = PolicyEngineUKDataset(
+            name=f"r64_uk_region_name_{type(stored_rn[0]).__name__}",
+            description="Round 64 UK region_name alias enum normalization",
+            year=2026,
+            data=UKYearData(person=person1_30k, benunit=benunit1, household=hh_rn),
+        )
+        sim_rn = Simulation(
+            dataset=ds_rn,
+            tax_benefit_model_version=uk_latest,
+            scoping_strategy=RowFilterStrategy(
+                variable_name="region_name", variable_value=filter_rn
+            ),
+        )
+        sim_rn.ensure()
+        assert sim_rn.output_dataset.data.household["household_id"].tolist() == [1]
+
 
 def test_us_round63_enum_scoping_regressions(monkeypatch):
     """Round 63 P1 #7: US enum filters work across string and numeric stored representations (managed & unmanaged)."""

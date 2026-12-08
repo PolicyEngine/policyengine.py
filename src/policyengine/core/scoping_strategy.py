@@ -305,6 +305,8 @@ def normalize_enum_scoping_inputs(
     strategy: object,
     hh_df: pd.DataFrame,
     variables: dict,
+    *,
+    column_aliases: dict[str, str] | None = None,
 ) -> tuple[object, pd.DataFrame]:
     """Canonicalize enum household columns and filter values to member names.
 
@@ -318,9 +320,12 @@ def normalize_enum_scoping_inputs(
     requested_cols = scoping_requested_columns(strategy)
     enum_cols: dict[str, object] = {}
     for col in requested_cols:
-        if col not in hh_df.columns or col not in variables:
+        if col not in hh_df.columns:
             continue
-        enum_cls = getattr(variables[col], "possible_values", None)
+        live_var = (column_aliases or {}).get(col, col)
+        if live_var not in variables:
+            continue
+        enum_cls = getattr(variables[live_var], "possible_values", None)
         if enum_cls is not None and hasattr(enum_cls, "_member_names_"):
             enum_cols[col] = enum_cls
 

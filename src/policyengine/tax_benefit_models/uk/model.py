@@ -242,6 +242,7 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                                 simulation.scoping_strategy,
                                 hh_reconciled,
                                 uk_system.variables,
+                                column_aliases={"region_name": "region"},
                             )
                         )
                         entity_data_for_scoping = {
