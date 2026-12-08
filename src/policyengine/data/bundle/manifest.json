@@ -21,9 +21,10 @@
       "certification": {
         "built_with_model_version": "2.179.2",
         "certified_by": "policyengine.py bundle certification",
-        "certified_for_model_version": "2.179.2",
-        "compatibility_basis": "built_with_model_package",
-        "core_binding": "bundle_pin",
+        "certified_for_core_version": "3.34.10",
+        "certified_for_model_version": "2.182.0",
+        "compatibility_basis": "compatibility_checked_exact_pair",
+        "core_binding": "certified",
         "data_build_id": "uk-frs-calibration-attempt-20261203T195135Z-6608c43f"
       },
       "certified_data_artifact": {
@@ -107,9 +108,9 @@
       "default_dataset_uri": "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25.h5@80834866d45da9965518c4dc5561a0dd523549d3",
       "model_package": {
         "name": "policyengine-uk",
-        "sha256": "a1da93b521408fd4aee7e85f6550d33fb392f0291bcab0eaba631533e3cc0836",
-        "version": "2.179.2",
-        "wheel_url": "https://files.pythonhosted.org/packages/c6/55/84a5f328cff944fae92dc64d49ca139fe51b0f06b0217063ff87e3ea9779/policyengine_uk-2.179.2-py3-none-any.whl"
+        "sha256": "118cbaf8822bb70f2a531e20ff940009ccc85562e4a0c01f30fc129de7a6ae23",
+        "version": "2.182.0",
+        "wheel_url": "https://files.pythonhosted.org/packages/9f/14/dd3be02ba583547c29704987db6fbd3214238d4ee8061bbd0f88e0765cab/policyengine_uk-2.182.0-py3-none-any.whl"
       },
       "policyengine_version": "6.23.0",
       "region_datasets": {
@@ -123,6 +124,7 @@
           "path_template": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25.h5"
         }
       },
+      "regional_compatibility_basis": "compatibility_checked_exact_pair",
       "regional_release_kind": "local_area",
       "regional_release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/9da099465da06f020d9125f60e49c88180a9e607/releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261123T075147Z-7081d968/release_manifest.json",
       "regional_source_manifest_sha256": "b6e7784213c6de1c081f3cbece1c2cbe65879a47984f449ceaeb3aeb22c63153",
@@ -15907,10 +15909,10 @@
     "policyengine-uk": {
       "country": "uk",
       "import_name": "policyengine_uk",
-      "install_requirement": "policyengine-uk==2.179.2",
+      "install_requirement": "policyengine-uk==2.182.0",
       "name": "policyengine-uk",
       "role": "country_model",
-      "version": "2.179.2"
+      "version": "2.182.0"
     },
     "policyengine-us": {
       "country": "us",

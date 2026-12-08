@@ -61,7 +61,7 @@
               "trov:hasArtifact": {
                 "@id": "composition/1/artifact/model_wheel"
               },
-              "trov:hasLocation": "https://files.pythonhosted.org/packages/c6/55/84a5f328cff944fae92dc64d49ca139fe51b0f06b0217063ff87e3ea9779/policyengine_uk-2.179.2-py3-none-any.whl"
+              "trov:hasLocation": "https://files.pythonhosted.org/packages/9f/14/dd3be02ba583547c29704987db6fbd3214238d4ee8061bbd0f88e0765cab/policyengine_uk-2.182.0-py3-none-any.whl"
             }
           ]
         }
@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for uk",
             "trov:mimeType": "application/json",
-            "trov:sha256": "517c51d31e01f1b7570eef5273bfd46f36709cb64d70073203d5e732633da0a2"
+            "trov:sha256": "6e8eb24e218dfae8d04ead6b377b2db8ac25190aaeb3e1a18f6afebb99afd1bf"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -94,15 +94,15 @@
           {
             "@id": "composition/1/artifact/model_wheel",
             "@type": "trov:ResearchArtifact",
-            "schema:name": "policyengine-uk==2.179.2 wheel",
+            "schema:name": "policyengine-uk==2.182.0 wheel",
             "trov:mimeType": "application/zip",
-            "trov:sha256": "a1da93b521408fd4aee7e85f6550d33fb392f0291bcab0eaba631533e3cc0836"
+            "trov:sha256": "118cbaf8822bb70f2a531e20ff940009ccc85562e4a0c01f30fc129de7a6ae23"
           }
         ],
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "fbe1fd5cd8b0c0bab45f8be66ffa8124d76b947dc4d8597953bf6c2afea63f07"
+          "trov:sha256": "7c9490df76956ca8d0967ef2145a4c8f7facb3efa20768de1c8e52e403251708"
         }
       },
       "trov:hasPerformance": {
@@ -110,12 +110,13 @@
         "@type": "trov:TransparentResearchPerformance",
         "pe:builtWithModelVersion": "2.179.2",
         "pe:certifiedBy": "policyengine.py bundle certification",
-        "pe:certifiedForModelVersion": "2.179.2",
-        "pe:compatibilityBasis": "built_with_model_package",
-        "pe:coreBinding": "bundle_pin",
+        "pe:certifiedForCoreVersion": "3.34.10",
+        "pe:certifiedForModelVersion": "2.182.0",
+        "pe:compatibilityBasis": "compatibility_checked_exact_pair",
+        "pe:coreBinding": "certified",
         "pe:dataBuildId": "uk-frs-calibration-attempt-20261203T195135Z-6608c43f",
         "pe:emittedIn": "repository-bundle",
-        "rdfs:comment": "Certification of build uk-frs-calibration-attempt-20261203T195135Z-6608c43f for policyengine-uk 2.179.2.",
+        "rdfs:comment": "Certification of build uk-frs-calibration-attempt-20261203T195135Z-6608c43f for policyengine-uk 2.182.0.",
         "trov:accessedArrangement": {
           "@id": "arrangement/1"
         },

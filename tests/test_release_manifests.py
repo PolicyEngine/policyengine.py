@@ -316,7 +316,10 @@ class TestReleaseManifests:
         assert manifest.certified_data_artifact.uri == UK_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == UK_DATA_RELEASE_ID
-        assert manifest.certification.compatibility_basis == "built_with_model_package"
+        assert (
+            manifest.certification.compatibility_basis
+            == "compatibility_checked_exact_pair"
+        )
         assert manifest.certification.certified_by == UK_CERTIFICATION_SOURCE
         assert (
             manifest.certification.built_with_model_version
@@ -1054,7 +1057,7 @@ class TestReleaseManifests:
         assert bundle["default_dataset_uri"] == manifest.default_dataset_uri
         assert bundle["certified_data_build_id"] == UK_DATA_RELEASE_ID
         assert bundle["data_build_model_version"] == UK_BUILT_WITH_MODEL_VERSION
-        assert bundle["compatibility_basis"] == "built_with_model_package"
+        assert bundle["compatibility_basis"] == "compatibility_checked_exact_pair"
         assert bundle["certified_by"] == UK_CERTIFICATION_SOURCE
 
     def test__given_runtime_certification__then_release_bundle_prefers_runtime_value(
