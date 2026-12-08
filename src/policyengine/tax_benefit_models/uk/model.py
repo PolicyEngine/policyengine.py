@@ -230,6 +230,61 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                             obs_hh_df=obs_hh_df,
                             obs_year=dataset.data_year,
                         )
+                        if isinstance(simulation.scoping_strategy, RowFilterStrategy):
+                            from policyengine_uk.system import system as uk_system
+
+                            filter_pairs = [
+                                (
+                                    simulation.scoping_strategy.variable_name,
+                                    simulation.scoping_strategy.variable_value,
+                                ),
+                                *(
+                                    simulation.scoping_strategy.additional_filters or {}
+                                ).items(),
+                            ]
+                            for f_col, f_val in filter_pairs:
+                                if (
+                                    f_col not in hh_reconciled.columns
+                                    or f_col not in uk_system.variables
+                                ):
+                                    continue
+                                enum_cls = getattr(
+                                    uk_system.variables[f_col], "possible_values", None
+                                )
+                                if enum_cls is None:
+                                    continue
+                                sample = (
+                                    f_val[0]
+                                    if isinstance(f_val, list) and f_val
+                                    else f_val
+                                )
+                                col_is_num = pd.api.types.is_numeric_dtype(
+                                    hh_reconciled[f_col].dtype
+                                )
+                                if isinstance(sample, str) and col_is_num:
+                                    names = enum_cls._member_names_
+                                    hh_reconciled[f_col] = np.array(
+                                        [
+                                            names[int(v)]
+                                            if 0 <= int(v) < len(names)
+                                            else ""
+                                            for v in hh_reconciled[f_col]
+                                            .to_numpy()
+                                            .tolist()
+                                        ],
+                                        dtype=object,
+                                    )
+                                elif (
+                                    isinstance(sample, (int, float))
+                                    and not isinstance(sample, bool)
+                                    and not col_is_num
+                                ):
+                                    encoded = enum_cls.encode(
+                                        np.asarray(hh_reconciled[f_col], dtype=str)
+                                    )
+                                    hh_reconciled[f_col] = np.asarray(
+                                        encoded.view(np.ndarray), dtype=np.int64
+                                    )
                         entity_data_for_scoping = {
                             **orig_entity_data,
                             "household": hh_reconciled,

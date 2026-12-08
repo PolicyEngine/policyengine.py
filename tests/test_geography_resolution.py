@@ -1874,3 +1874,39 @@ def test_round59_us_and_uk_scoping_regressions(monkeypatch):
     assert float(
         sim_legacy_la.output_dataset.data.person["income_tax"].iloc[0]
     ) == pytest.approx(3_451.07, abs=5.0)
+
+    # Round 62 P1 #8: Numeric RowFilterStrategy(region=11) matches Float64 region=[11.0].
+    hh_float_reg = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "region": [11.0],
+        }
+    )
+    ds_float_reg = PolicyEngineUKDataset(
+        name="r62_uk_float_region_filter",
+        description="Round 62 UK numeric region filter on float ordinal",
+        year=2026,
+        data=UKYearData(person=person1_30k, benunit=benunit1, household=hh_float_reg),
+    )
+    sim_float_reg = Simulation(
+        dataset=ds_float_reg,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(variable_name="region", variable_value=11),
+    )
+    sim_float_reg.ensure()
+    assert sim_float_reg.output_dataset.data.household["household_id"].tolist() == [1]
+    sim_float_reg_str = Simulation(
+        dataset=ds_float_reg,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    sim_float_reg_str.ensure()
+    assert sim_float_reg_str.output_dataset.data.household["household_id"].tolist() == [
+        1
+    ]
