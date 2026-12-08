@@ -751,3 +751,114 @@ def test_ordinary_annual_run_rejects_missing_or_changed_history(monkeypatch, tmp
     with pytest.raises(ValueError, match="history differs"):
         model._ordinary_annual_inputs(dataset, dataset)
     download.assert_not_called()
+
+
+def test_annual_paths_map_renamed_stored_inputs(monkeypatch, tmp_path):
+    """Both annual routes map a stored legacy column onto its live input."""
+    import hashlib
+    import importlib
+    from pathlib import Path
+
+    import pandas as pd
+    import policyengine_us
+
+    import policyengine.tax_benefit_models.us.datasets as us_datasets
+    from policyengine.core import Simulation
+    from policyengine.provenance.dataset_materialization import DatasetSource
+
+    us_model = importlib.import_module("policyengine.tax_benefit_models.us.model")
+    sources = {}
+    for year, draws in ((2024, [True, False]), (2025, [False, True])):
+        frames = {
+            "person": pd.DataFrame(
+                {
+                    "person_id": [1, 2],
+                    **{
+                        f"person_{entity}_id": [1, 2]
+                        for entity in (
+                            "household",
+                            "tax_unit",
+                            "spm_unit",
+                            "family",
+                            "marital_unit",
+                        )
+                    },
+                    "age": [30, 31],
+                    "would_claim_wic": draws,
+                }
+            ),
+            "household": pd.DataFrame(
+                {
+                    "household_id": [1, 2],
+                    "household_weight": [1.0, 1.0],
+                    "state_fips": [39, 39],
+                }
+            ),
+            **{
+                entity: pd.DataFrame({f"{entity}_id": [1, 2]})
+                for entity in ("tax_unit", "spm_unit", "family", "marital_unit")
+            },
+        }
+        path = tmp_path / f"population-{year}.h5"
+        with pd.HDFStore(path, "w") as store:
+            for entity, frame in frames.items():
+                store[entity] = frame
+            store["_time_period"] = pd.Series([year])
+        sources[year] = DatasetSource(
+            source_uri=f"hf://policyengine/populace-us/annual/populace_us_{year}.h5@annual-release",
+            path=str(path),
+        )
+    manifest = annual_manifest()
+    for year, source in sources.items():
+        manifest.datasets[f"populace_us_{year}"].sha256 = hashlib.sha256(
+            Path(source.path).read_bytes()
+        ).hexdigest()
+    for module in (us_model, us_datasets):
+        monkeypatch.setattr(module, "get_release_manifest", lambda country: manifest)
+        monkeypatch.setattr(
+            module,
+            "materialize_dataset",
+            lambda *args, **kwargs: sources[kwargs["year"]],
+        )
+    renames = {"would_claim_wic": "takes_up_wic_if_eligible"}
+
+    sim = us_model.managed_microsimulation(dataset="populace_us_2024", years=[2025])
+    assert sim.policyengine_bundle["legacy_input_renames"] == renames
+    assert sim.calculate("takes_up_wic_if_eligible", "2025-01").tolist() == [
+        False,
+        True,
+    ]
+
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2025]
+            ).values()
+        )
+    )
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "resolve_entity_variables",
+        lambda self, simulation: {"person": ["age"]},
+    )
+    country_instances = []
+
+    class CaptureMicrosimulation(policyengine_us.Microsimulation):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            country_instances.append(self)
+
+    monkeypatch.setattr(policyengine_us, "Microsimulation", CaptureMicrosimulation)
+    run = Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest)
+    run.run()
+    assert run.output_dataset.metadata["legacy_input_renames"] == renames
+    country = country_instances[-1]
+    assert country.calculate("takes_up_wic_if_eligible", "2025-01").tolist() == [
+        False,
+        True,
+    ]
+    # Earlier input years keep their own stored draws for lookbacks.
+    assert country.calculate("takes_up_wic_if_eligible", "2024-01").tolist() == [
+        True,
+        False,
+    ]
