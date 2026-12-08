@@ -415,7 +415,8 @@ def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
     assert sim_ae.calculate("state_code_str", 2026).tolist() == ["TX", "AE"]
     assert float(sim_ae.calculate("state_income_tax", 2026)[1]) == pytest.approx(0.0)
 
-    # Round 53 #3: Unanchored Manhattan dataset with missing in_nyc=[None, True] loads cleanly and derives [True, True].
+    # Round 53 #3 & Round 54 #4: Unanchored Manhattan dataset with missing in_nyc=[None, True]
+    # and nullable pandas boolean Series [pd.NA, True] both load cleanly and derive [True, True].
     sim_null_nyc = _run_mixed(
         {
             "state_code": ["NY", "NY"],
@@ -425,6 +426,16 @@ def test_us_dataset_loader_mixed_rows_stay_in_dataset_mode():
     )
     assert sim_null_nyc.calculate("in_nyc", 2026).tolist() == [True, True]
     assert float(sim_null_nyc.calculate("nyc_income_tax", 2026)[0]) > 1_000.0
+
+    sim_pdna_nyc = _run_mixed(
+        {
+            "state_code": ["NY", "NY"],
+            "county_fips": ["36061", "36061"],
+            "in_nyc": pd.Series([pd.NA, True], dtype="boolean"),
+        }
+    )
+    assert sim_pdna_nyc.calculate("in_nyc", 2026).tolist() == [True, True]
+    assert float(sim_pdna_nyc.calculate("nyc_income_tax", 2026)[0]) > 1_000.0
 
 
 def test_us_dataset_loader_calls_reconcile_while_loading_dataset(monkeypatch):
@@ -598,3 +609,95 @@ def test_us_round51_ct_planning_region_and_state_fips_forwarding():
     assert norm_ny2["state_code"] == "NY"
     assert norm_ny2["state_fips"] == 36
     assert norm_ny2["county_fips"] == "36061"
+
+
+def test_uk_model_passthrough_uses_reconciled_oa_geography(monkeypatch):
+    """Round 54 #7: UK passthrough columns (e.g. la_code_oa) use OA-reconciled calculated values when OA spine is installed."""
+    pytest.importorskip("policyengine_uk")
+    import importlib.metadata
+
+    import policyengine_uk
+
+    if "oa_code" not in policyengine_uk.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-uk with OA geography spine")
+
+    orig_version = importlib.metadata.version
+
+    def _patched_version(pkg: str) -> str:
+        if pkg == "policyengine-uk":
+            return "2.179.2"
+        return orig_version(pkg)
+
+    monkeypatch.setattr(importlib.metadata, "version", _patched_version)
+
+    from microdf import MicroDataFrame
+
+    from policyengine.core import ParameterValue, Policy, Simulation
+    from policyengine.outputs.local_authority_impact import LocalAuthorityImpact
+    from policyengine.tax_benefit_models.uk import PolicyEngineUKDataset, UKYearData
+    from policyengine.tax_benefit_models.uk.model import uk_latest
+
+    person = MicroDataFrame(
+        {
+            "person_id": [1],
+            "age": [35.0],
+            "employment_income": [50_000.0],
+            "person_benunit_id": [1],
+            "person_household_id": [1],
+        }
+    )
+    benunit = MicroDataFrame({"benunit_id": [1]})
+    household = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": ["E00000001"],
+            "la_code_oa": ["S12000033"],
+            "region": ["SCOTLAND"],
+        }
+    )
+    ds = PolicyEngineUKDataset(
+        name="r54_uk_test",
+        description="Round 54 UK passthrough test",
+        year=2026,
+        data=UKYearData(person=person, benunit=benunit, household=household),
+    )
+    base = Simulation(
+        dataset=ds,
+        tax_benefit_model_version=uk_latest,
+        extra_variables={"household": ["local_authority_code"]},
+    )
+    base.ensure()
+    assert str(base.output_dataset.data.household["la_code_oa"].iloc[0]) == "E09000001"
+    assert str(base.output_dataset.data.household["region"].iloc[0]) == "LONDON"
+
+    from datetime import datetime
+
+    pa_param = uk_latest.get_parameter(
+        "gov.hmrc.income_tax.allowances.personal_allowance.amount"
+    )
+    reform_policy = Policy(
+        name="pa_15k",
+        parameter_values=[
+            ParameterValue(
+                parameter=pa_param,
+                value=15_000,
+                start_date=datetime(2026, 1, 1),
+                end_date=datetime(2026, 12, 31),
+            )
+        ],
+    )
+    ref = Simulation(
+        dataset=ds,
+        tax_benefit_model_version=uk_latest,
+        policy=reform_policy,
+        extra_variables={"household": ["local_authority_code"]},
+    )
+    ref.ensure()
+    impact = LocalAuthorityImpact(baseline_simulation=base, reform_simulation=ref)
+    impact.run()
+    codes = [r["local_authority_code"] for r in (impact.local_authority_results or [])]
+    assert codes == ["E09000001"]

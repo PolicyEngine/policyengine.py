@@ -284,9 +284,28 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 ).values
 
         household_input_df = pd.DataFrame(dataset.data.household)
+        has_oa_spine = "oa_code" in microsim.tax_benefit_system.variables
+        uk_passthrough_model_vars = {
+            "oa_code": "oa_code",
+            "lsoa_code": "lsoa_code",
+            "msoa_code": "msoa_code",
+            "constituency_code_oa": "constituency_code",
+            "la_code_oa": "local_authority_code",
+            "region_code_oa": "region_code",
+            "region": "region",
+        }
         for column in UK_HOUSEHOLD_PASSTHROUGH_COLUMNS:
             if column in household_input_df.columns and column not in data["household"]:
-                data["household"][column] = household_input_df[column].values
+                model_var = uk_passthrough_model_vars.get(column, column)
+                if has_oa_spine and model_var in microsim.tax_benefit_system.variables:
+                    calc_vals = microsim.calculate(
+                        model_var, period=simulation.dataset.year, map_to="household"
+                    ).values
+                    if hasattr(calc_vals, "decode_to_str"):
+                        calc_vals = calc_vals.decode_to_str()
+                    data["household"][column] = calc_vals
+                else:
+                    data["household"][column] = household_input_df[column].values
 
         data["person"] = MicroDataFrame(data["person"], weights="person_weight")
         data["benunit"] = MicroDataFrame(data["benunit"], weights="benunit_weight")

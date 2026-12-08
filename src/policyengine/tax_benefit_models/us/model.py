@@ -735,6 +735,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                         column not in _POPULATION_ID_COLUMNS
                         and column in system.variables
                     ):
+                        col_values = df[column].values
                         if entity_name == "household" and column.startswith("in_"):
                             col_series = df[column]
                             na_mask = pd.isna(col_series).to_numpy()
@@ -748,7 +749,15 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                                 null_map[(str(dataset.year), str(column))] = set(
                                     np.flatnonzero(na_mask).tolist()
                                 )
-                        microsim.set_input(column, dataset.year, df[column].values)
+                                obj_vals = np.asarray(col_series, dtype=object).tolist()
+                                col_values = np.array(
+                                    [
+                                        False if is_na else bool(v)
+                                        for is_na, v in zip(na_mask.tolist(), obj_vals)
+                                    ],
+                                    dtype=bool,
+                                )
+                        microsim.set_input(column, dataset.year, col_values)
                         stored_inputs.append(column)
 
             try:
