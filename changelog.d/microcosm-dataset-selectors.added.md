@@ -1,0 +1,1 @@
+Add `microcosm_us_2024` and `microcosm_us_2024_acs_local` alongside the existing `populace_` US dataset selectors, with exact bundle keys taking precedence. Accept `--data-producer microcosm` as an alias for `populace` in the release certification CLI.
