@@ -74,7 +74,8 @@ from typing import Any, NamedTuple, Optional
 import requests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "src"))
+if __name__ == "__main__":
+    sys.path.insert(0, str(REPO_ROOT / "src"))
 
 # This process reads builds and runs .py's commands, and needs no country
 # model, so it skips them while importing .py. The setting is read once, at

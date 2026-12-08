@@ -30,10 +30,17 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "src"))
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from generate_bundle_artifacts import generate  # noqa: E402
+if __name__ == "__main__":
+    # Certify with the checkout's policyengine and default to skipping country
+    # imports.
+    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
+    sys.path[:0] = [str(REPO_ROOT / "src"), str(REPO_ROOT / "scripts")]
+
+if __package__:
+    from . import generate_bundle_artifacts
+else:
+    import generate_bundle_artifacts
 
 from policyengine.provenance.certification import (  # noqa: E402
     REGIONAL_RELEASE_KINDS,
@@ -48,6 +55,9 @@ def _read_record(path: Path | None) -> CompatibilityRecord | None:
     if path is None:
         return None
     return CompatibilityRecord.model_validate_json(path.read_bytes())
+
+
+generate = generate_bundle_artifacts.generate
 
 
 def main(argv=None) -> int:
@@ -164,6 +174,11 @@ def main(argv=None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+
+    source = getattr(generate_bundle_artifacts, "__file__", None)
+    local_helper = Path(__file__).resolve().with_name("generate_bundle_artifacts.py")
+    if not args.no_generate and source and Path(source).resolve() != local_helper:
+        parser.error("generate_bundle_artifacts must come from this checkout.")
 
     token = os.environ.get("HUGGING_FACE_TOKEN") or os.environ.get("HF_TOKEN")
 

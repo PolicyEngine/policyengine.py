@@ -482,10 +482,12 @@ def _build_model_surface(
         "-c",
         probe,
     ]
+    # The probe loads the country package directly. Keep the wrapper's
+    # import-time switch in the parent audit or certification process.
     env = {
         key: value
         for key, value in os.environ.items()
-        if key != "VIRTUAL_ENV"
+        if key not in {"VIRTUAL_ENV", "POLICYENGINE_SKIP_COUNTRY_IMPORTS"}
         and (not key.startswith("UV_") or key in BUILD_MODEL_KEPT_UV_SETTINGS)
     }
     try:

@@ -6,10 +6,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -186,11 +188,38 @@ def hub_for(certify_build, country, *, national_build="nat-b1", local_build="loc
 # --- bundle.py and the arguments ---------------------------------------------
 
 
-def test_bundle_hands_certify_build_to_its_own_parser(bundle_script, capsys):
+@pytest.mark.parametrize("cached_foreign", [False, True], ids=["cold", "foreign"])
+def test_bundle_hands_certify_build_to_its_own_parser(
+    bundle_script, capsys, monkeypatch, tmp_path, cached_foreign
+):
+    scripts = ROOT / "scripts"
+    monkeypatch.setattr(
+        sys, "path", [entry for entry in sys.path if Path(entry).resolve() != scripts]
+    )
+    path, entries = sys.path, sys.path[:]
+    environment = dict(os.environ)
+    name = "certify_build"
+    foreign = ModuleType(name)
+    foreign.__file__ = str(tmp_path / "scripts" / "certify_build.py")
+
+    def wrong_parser(argv):
+        pytest.fail("Dispatched another checkout's certifier")
+
+    foreign.main = wrong_parser
+    monkeypatch.setitem(sys.modules, name, foreign)
+    if not cached_foreign:
+        del sys.modules[name]
+
     with pytest.raises(SystemExit) as raised:
         bundle_script.main(["certify-build", "--help"])
 
     assert raised.value.code == 0
+    assert sys.path is path and sys.path == entries
+    assert dict(os.environ) == environment
+    if cached_foreign:
+        assert sys.modules[name] is foreign
+    else:
+        assert name not in sys.modules
     help_text = capsys.readouterr().out
     for option in (
         "--national-build",
@@ -715,6 +744,74 @@ def bundle_checkout(tmp_path: Path) -> Path:
     bundle_path.write_text(json.dumps(BUNDLE))
     commit_all(checkout)
     return checkout
+
+
+@pytest.mark.parametrize("skip_setting", [None, "0"])
+def test_bundle_cli_passes_the_callers_country_setting_to_household_snapshots(
+    certify_build, monkeypatch, tmp_path, skip_setting
+):
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "uk")
+    skip_key = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+    monkeypatch.setenv(skip_key, "0")
+    if skip_setting is None:
+        monkeypatch.delenv(skip_key)
+    snapshot_environments = []
+
+    def snapshot_process(argv, *, env, **kwargs):
+        assert argv[1:] == [
+            "-m",
+            "pytest",
+            "tests/test_household_calculator_snapshot.py",
+            "-q",
+        ]
+        snapshot_environments.append(env)
+        process = SimpleNamespace(stdout=(), wait=lambda: 0)
+        return nullcontext(process)
+
+    class SnapshotShell(FakeShell):
+        def __init__(self, cwd, log):
+            super().__init__(cwd, log)
+            self.snapshot_shell = certify_build.Shell(cwd, log)
+
+        def __call__(self, argv, *, step, **kwargs):
+            if step == "household snapshots":
+                with monkeypatch.context() as patch:
+                    patch.setattr(subprocess, "Popen", snapshot_process)
+                    return self.snapshot_shell(argv, step=step, **kwargs)
+            return super().__call__(argv, step=step, **kwargs)
+
+    certify = certify_build.certify
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    monkeypatch.setattr(
+        certify_build,
+        "certify",
+        lambda args: certify(args, hub=hub, shell_factory=SnapshotShell, repo=checkout),
+    )
+    monkeypatch.setitem(sys.modules, "certify_build", certify_build)
+    bundle = ROOT / "scripts" / "bundle.py"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(bundle),
+            "certify-build",
+            *BASE_ARGUMENTS,
+            "--drop-regional-release",
+            "--in-place",
+            "--output-dir",
+            str(tmp_path / "out"),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        runpy.run_path(str(bundle), run_name="__main__")
+
+    assert raised.value.code == 0
+    (environment,) = snapshot_environments
+    assert environment.get(skip_key) == skip_setting
+    assert environment["PE_UPDATE_SNAPSHOTS"] == "1"
+    assert os.environ.get(skip_key) == skip_setting
 
 
 def step_names(runs):
@@ -1244,10 +1341,12 @@ def test_importing_the_script_skips_the_country_models_only_while_importing():
     }
     probe = (
         "import importlib.util, os, sys\n"
+        "path, entries = sys.path, list(sys.path)\n"
         f"spec = importlib.util.spec_from_file_location('probe', {str(SCRIPT)!r})\n"
         "module = importlib.util.module_from_spec(spec)\n"
         "sys.modules['probe'] = module\n"
         "spec.loader.exec_module(module)\n"
+        "assert sys.path is path and sys.path == entries\n"
         "import policyengine\n"
         "print(policyengine._SKIP_COUNTRY_IMPORTS,"
         " 'POLICYENGINE_SKIP_COUNTRY_IMPORTS' in os.environ)\n"
@@ -1258,6 +1357,7 @@ def test_importing_the_script_skips_the_country_models_only_while_importing():
         env=environment,
         capture_output=True,
         text=True,
+        timeout=120,
         check=True,
     ).stdout.split()
 

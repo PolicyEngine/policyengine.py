@@ -1,17 +1,22 @@
 """Repository TRO generation must validate complete payloads before any writes."""
 
 import json
+import os
+import shutil
+import subprocess
 import sys
 from importlib.resources import files
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
 from policyengine.provenance.manifest import DataReleaseManifestUnavailableError
+from tests.fixtures.import_path import scripts_importable
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import generate_trace_tros as generator  # noqa: E402
+with scripts_importable():
+    import generate_trace_tros as generator
 
 
 @pytest.fixture
@@ -47,6 +52,45 @@ def test_real_generated_country_payloads_validate(offline_generator, schema):
             == "repository-bundle"
         )
         Draft202012Validator(schema).validate(tro)
+
+
+def test_standalone_generator_imports_the_checkout_runtime(tmp_path):
+    scripts = tmp_path / "checkout" / "scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "generate_trace_tros.py"
+    shutil.copyfile(Path(generator.__file__), script)
+    (scripts / "release_lock.py").touch()
+    foreign_src = tmp_path / "installed"
+    for src, code in [
+        (scripts.parent / "src", "print('checkout runtime')\nraise SystemExit(0)\n"),
+        (foreign_src, "print('foreign runtime')\nraise SystemExit(99)\n"),
+    ]:
+        package = src / "policyengine"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(code)
+
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        env=dict(os.environ, PYTHONPATH=str(foreign_src)),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "checkout runtime"
+
+
+def test_standalone_generator_refuses_foreign_runtime(
+    offline_generator, tmp_path, monkeypatch
+):
+    foreign = ModuleType("policyengine")
+    foreign.__file__ = str(tmp_path / "installed" / "policyengine" / "__init__.py")
+    monkeypatch.setattr(generator, "policyengine", foreign, raising=False)
+
+    with pytest.raises(ValueError, match="requires policyengine from this checkout"):
+        offline_generator.generated_tros()
 
 
 @pytest.mark.parametrize("country", ["us", "uk"])

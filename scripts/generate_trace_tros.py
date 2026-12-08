@@ -19,19 +19,24 @@ import sys
 from importlib.resources import files
 from pathlib import Path
 
+import release_lock
 from jsonschema import Draft202012Validator
-from release_lock import PYPI, load_toml, validate_registry_artifacts
 
-from policyengine.provenance.certification import (
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+
+import policyengine  # noqa: E402
+from policyengine.provenance.certification import (  # noqa: E402
     core_claim_warning,
     validate_release_manifest,
 )
-from policyengine.provenance.compatibility_record import (
+from policyengine.provenance.compatibility_record import (  # noqa: E402
     BASIS_COMPATIBILITY_CHECKED,
     bundled_compatibility_records,
     matching_compatibility_record,
 )
-from policyengine.provenance.manifest import (
+from policyengine.provenance.manifest import (  # noqa: E402
     RETIRED_QUALIFIED_PAIR_BASIS,
     CountryReleaseManifest,
     DataReleaseManifest,
@@ -40,17 +45,20 @@ from policyengine.provenance.manifest import (
     get_release_manifest,
     https_release_manifest_uri,
 )
-from policyengine.provenance.trace import (
+from policyengine.provenance.trace import (  # noqa: E402
     build_trace_tro_from_release_bundle,
     serialize_trace_tro,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 BUNDLE_MANIFEST = (
     REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest.json"
 )
 BUNDLE_TRO_DIR = REPO_ROOT / "src" / "policyengine" / "data" / "bundle"
 BUNDLE_LOCK = REPO_ROOT / "uv.lock"
+
+PYPI = release_lock.PYPI
+load_toml = release_lock.load_toml
+validate_registry_artifacts = release_lock.validate_registry_artifacts
 
 
 def regenerate_all(
@@ -245,6 +253,15 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
 
 def generated_tros(*, strict: bool = False) -> list[tuple[Path, bytes]]:
     """Prepare and schema-validate every serialized country TRO without writes."""
+    source = getattr(policyengine, "__file__", None)
+    if (
+        not source
+        or Path(source).resolve().parent != REPO_ROOT / "src" / "policyengine"
+    ):
+        raise ValueError(
+            "TRO generation requires policyengine from this checkout. "
+            "Run this command in a fresh Python process."
+        )
     payloads: list[tuple[Path, bytes]] = []
     bundle = json.loads(BUNDLE_MANIFEST.read_text())
     schema = json.loads(

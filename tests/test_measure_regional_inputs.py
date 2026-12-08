@@ -319,6 +319,7 @@ def test_build_model_is_read_at_its_manifest_pins_without_the_callers_settings(
         monkeypatch.setenv(name, "from the caller")
     monkeypatch.setenv("UV_CACHE_DIR", "/kept/cache")
     monkeypatch.setenv("KEPT_SETTING", "1")
+    monkeypatch.setenv("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     run = FakeRunner()
     _measure(model, {"dense": _h5(tmp_path / "dense.h5")}, run=run)
     ((command, kwargs),) = run.calls
@@ -345,6 +346,8 @@ def test_build_model_is_read_at_its_manifest_pins_without_the_callers_settings(
     assert command[-1] == model.BUILD_MODEL_PROBE
     assert kwargs["check"] is True
     assert "VIRTUAL_ENV" not in kwargs["env"]
+    assert "POLICYENGINE_SKIP_COUNTRY_IMPORTS" not in kwargs["env"]
+    assert os.environ["POLICYENGINE_SKIP_COUNTRY_IMPORTS"] == "1"
     assert {name for name in kwargs["env"] if name.startswith("UV_")} == {
         "UV_CACHE_DIR"
     }
@@ -702,19 +705,31 @@ def test_audit_cli_bootstraps_before_target_model_is_certified(tmp_path):
     """The target must be auditable before it matches the current bundle."""
     script = Path(__file__).parents[1] / "scripts" / "audit_regional_input_surface.py"
     code = """
+import argparse
 import importlib.util
 import os
 import runpy
 import sys
-os.environ.pop('POLICYENGINE_SKIP_COUNTRY_IMPORTS', None)
+skip_flag = 'POLICYENGINE_SKIP_COUNTRY_IMPORTS'
+os.environ.pop(skip_flag, None)
 original = importlib.util.find_spec
 def refuse_country_autoload(name, *args, **kwargs):
     if name in {'policyengine_uk', 'policyengine_us'}:
         raise RuntimeError('audit triggered automatic country import')
     return original(name, *args, **kwargs)
 importlib.util.find_spec = refuse_country_autoload
+parse_args = argparse.ArgumentParser.parse_args
+def parse_without_inherited_default(self, *args, **kwargs):
+    assert skip_flag not in os.environ
+    return parse_args(self, *args, **kwargs)
+argparse.ArgumentParser.parse_args = parse_without_inherited_default
 sys.argv = [sys.argv[1], '--help']
-runpy.run_path(sys.argv[0], run_name='__main__')
+try:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+except SystemExit as error:
+    assert error.code == 0
+assert sys.modules['policyengine']._SKIP_COUNTRY_IMPORTS
+assert skip_flag not in os.environ
 """
     result = subprocess.run(
         [sys.executable, "-c", code, str(script)],
