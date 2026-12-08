@@ -1234,3 +1234,300 @@ def test_uk_round57_scoping_regressions(monkeypatch):
         str(sim_lower_oa.output_dataset.data.household["oa_code"].iloc[0]).upper()
         == "S00135307"
     )
+
+    # Round 58 P0 #8: 2025 Scottish OA + stale WALES -> 2026 blank OA + repeated WALES
+    # + London LSOA E01000001 moves to London (rejected by Wales scope, selected by London scope).
+    obs_stale_wales = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": ["S00135307"],
+            "region": ["WALES"],
+        }
+    )
+    tgt_london_move = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "oa_code": [""],
+            "region": ["WALES"],
+            "lsoa_code": ["E01000001"],
+        }
+    )
+    ds_wales_move = PolicyEngineUKDataset(
+        name="r58_uk_wales_move",
+        description="Round 58 UK stale WALES + London LSOA move",
+        year=2026,
+        data_year=2025,
+        data=UKYearData(person=person1, benunit=benunit1, household=tgt_london_move),
+        data_year_data=UKYearData(
+            person=person1, benunit=benunit1, household=obs_stale_wales
+        ),
+    )
+    with pytest.raises(ValueError, match="No households found matching"):
+        Simulation(
+            dataset=ds_wales_move,
+            tax_benefit_model_version=uk_latest,
+            scoping_strategy=RowFilterStrategy(
+                variable_name="region", variable_value="WALES"
+            ),
+        ).ensure()
+    sim_lon_moved = Simulation(
+        dataset=ds_wales_move,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="LONDON"
+        ),
+    )
+    sim_lon_moved.ensure()
+    assert (
+        str(sim_lon_moved.output_dataset.data.household["oa_code"].iloc[0])
+        == "E00000001"
+    )
+
+    # Round 58 P1 #3: UK legacy region="LONDON" matches default-BRMA OA E00003599,
+    # and legacy integer region=11 matches region="SCOTLAND".
+    hh_legacy_lon = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "region": ["LONDON"],
+        }
+    )
+    ds_legacy_lon = PolicyEngineUKDataset(
+        name="r58_uk_legacy_lon",
+        description="Round 58 UK legacy London default-BRMA OA",
+        year=2026,
+        data=UKYearData(person=person1, benunit=benunit1, household=hh_legacy_lon),
+    )
+    sim_brma_oa = Simulation(
+        dataset=ds_legacy_lon,
+        tax_benefit_model_version=uk_latest,
+        extra_variables={"household": ["oa_code"]},
+        scoping_strategy=RowFilterStrategy(
+            variable_name="oa_code", variable_value="E00003599"
+        ),
+    )
+    sim_brma_oa.ensure()
+    assert (
+        str(sim_brma_oa.output_dataset.data.household["oa_code"].iloc[0]) == "E00003599"
+    )
+
+    hh_legacy_ord = MicroDataFrame(
+        {
+            "household_id": [1],
+            "household_weight": [1.0],
+            "council_tax": [2_000.0],
+            "rent": [0.0],
+            "tenure_type": ["OWNED_OUTRIGHT"],
+            "region": [11],
+        }
+    )
+    ds_legacy_ord = PolicyEngineUKDataset(
+        name="r58_uk_legacy_ord",
+        description="Round 58 UK legacy integer region=11",
+        year=2026,
+        data=UKYearData(person=person1, benunit=benunit1, household=hh_legacy_ord),
+    )
+    sim_ord_scot = Simulation(
+        dataset=ds_legacy_ord,
+        tax_benefit_model_version=uk_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="region", variable_value="SCOTLAND"
+        ),
+    )
+    sim_ord_scot.ensure()
+    assert (
+        float(sim_ord_scot.output_dataset.data.person["income_tax"].iloc[0]) > 8_500.0
+    )
+
+
+def test_us_round58_wrapper_and_managed_scoping_regressions(monkeypatch):
+    """Round 58 US regressions in policyengine.py (P0 #6, P0 #7, P1 #4, P1 #5)."""
+    pytest.importorskip("policyengine_us")
+    import pandas as pd
+    import policyengine_us
+
+    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
+        pytest.skip("Requires policyengine-us with block geography spine")
+
+    from microdf import MicroDataFrame
+    from policyengine_us.data import USMultiYearDataset, USSingleYearDataset
+
+    from policyengine.core import Simulation
+    from policyengine.core.scoping_strategy import RowFilterStrategy
+    from policyengine.tax_benefit_models.us import PolicyEngineUSDataset, USYearData
+    from policyengine.tax_benefit_models.us.managed_scope import scope_native_history
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    monkeypatch.setattr(
+        type(us_latest), "require_data_certification", lambda self, *a, **kw: None
+    )
+
+    def _mk_us_ds(name, n, hh_dict, income=50_000.0):
+        ids = list(range(1, n + 1))
+        weights = [1.0] * n
+        return PolicyEngineUSDataset(
+            name=name,
+            description=name,
+            year=2026,
+            data=USYearData(
+                person=MicroDataFrame(
+                    {
+                        "person_id": ids,
+                        "person_weight": weights,
+                        "age": [35.0] * n,
+                        "employment_income": [income] * n,
+                        "person_household_id": ids,
+                        "person_spm_unit_id": ids,
+                        "person_family_id": ids,
+                        "person_tax_unit_id": ids,
+                        "person_marital_unit_id": ids,
+                    }
+                ),
+                household=MicroDataFrame(
+                    {"household_id": ids, "household_weight": weights, **hh_dict}
+                ),
+                spm_unit=MicroDataFrame(
+                    {"spm_unit_id": ids, "spm_unit_weight": weights}
+                ),
+                family=MicroDataFrame({"family_id": ids, "family_weight": weights}),
+                tax_unit=MicroDataFrame(
+                    {"tax_unit_id": ids, "tax_unit_weight": weights}
+                ),
+                marital_unit=MicroDataFrame(
+                    {"marital_unit_id": ids, "marital_unit_weight": weights}
+                ),
+            ),
+        )
+
+    # P0 #6: Text "False" in nullable string in_yonkers does NOT trigger Yonkers tax.
+    ds_yonk = _mk_us_ds(
+        "r58_us_yonk_text_false",
+        2,
+        {
+            "county_fips": ["36119", "36119"],
+            "in_yonkers": pd.Series(["False", pd.NA], dtype="string"),
+        },
+        income=50_000.0,
+    )
+    sim_yonk = Simulation(
+        dataset=ds_yonk,
+        tax_benefit_model_version=us_latest,
+        extra_variables={"tax_unit": ["ny_yonkers_income_tax"]},
+    )
+    sim_yonk.ensure()
+    assert (
+        float(sim_yonk.output_dataset.data.tax_unit["ny_yonkers_income_tax"].iloc[0])
+        == 0.0
+    )
+
+    # P0 #7: Managed scoping reconciles block_geoid before filtering state_fips=36.
+    ids2 = [1, 2]
+    native_single = USSingleYearDataset(
+        time_period=2026,
+        person=pd.DataFrame(
+            {
+                "person_id": ids2,
+                "person_household_id": ids2,
+                "person_spm_unit_id": ids2,
+                "person_family_id": ids2,
+                "person_tax_unit_id": ids2,
+                "person_marital_unit_id": ids2,
+                "age": [35, 35],
+            }
+        ),
+        household=pd.DataFrame(
+            {
+                "household_id": ids2,
+                "household_weight": [1.0, 1.0],
+                "block_geoid": ["481130005021008", "360610001001001"],
+                "state_fips": [36, 48],
+            }
+        ),
+        spm_unit=pd.DataFrame({"spm_unit_id": ids2}),
+        family=pd.DataFrame({"family_id": ids2}),
+        tax_unit=pd.DataFrame({"tax_unit_id": ids2}),
+        marital_unit=pd.DataFrame({"marital_unit_id": ids2}),
+    )
+    managed_scoped, _ = scope_native_history(
+        USMultiYearDataset(datasets=[native_single]),
+        RowFilterStrategy(variable_name="state_fips", variable_value=36),
+    )
+    assert managed_scoped[2026].household["household_id"].tolist() == [2]
+
+    # P1 #4: Compatible zip_code="10008" on block 360610002011000 stays zip_code="10008"
+    # while zcta is "10002".
+    ds_zip = _mk_us_ds(
+        "r58_us_zip_vs_zcta",
+        1,
+        {"block_geoid": ["360610002011000"], "zip_code": ["10008"]},
+    )
+    sim_zip_ok = Simulation(
+        dataset=ds_zip,
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="zip_code",
+            variable_value="10008",
+            additional_filters={"zcta": "10002"},
+        ),
+    )
+    sim_zip_ok.ensure()
+    assert len(sim_zip_ok.output_dataset.data.household) == 1
+    with pytest.raises(ValueError, match="No households found matching"):
+        Simulation(
+            dataset=ds_zip,
+            tax_benefit_model_version=us_latest,
+            scoping_strategy=RowFilterStrategy(
+                variable_name="zip_code", variable_value="10002"
+            ),
+        ).ensure()
+
+    # P1 #5: ZIP3, derived locality flags (in_nyc), and anchorless APO state_fips=0/ZIP3="090".
+    ds_flags = _mk_us_ds(
+        "r58_us_flags_zip3",
+        1,
+        {"block_geoid": ["360610001001001"], "in_nyc": [False]},
+    )
+    sim_zip3 = Simulation(
+        dataset=ds_flags,
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="three_digit_zip_code",
+            variable_value="100",
+            additional_filters={"in_nyc": True},
+        ),
+    )
+    sim_zip3.ensure()
+    assert len(sim_zip3.output_dataset.data.household) == 1
+    with pytest.raises(ValueError, match="No households found matching"):
+        Simulation(
+            dataset=ds_flags,
+            tax_benefit_model_version=us_latest,
+            scoping_strategy=RowFilterStrategy(
+                variable_name="in_nyc", variable_value=False
+            ),
+        ).ensure()
+
+    ds_apo = _mk_us_ds("r58_us_apo", 1, {"zip_code": ["09012"]})
+    sim_apo = Simulation(
+        dataset=ds_apo,
+        tax_benefit_model_version=us_latest,
+        scoping_strategy=RowFilterStrategy(
+            variable_name="state_fips",
+            variable_value=0,
+            additional_filters={"three_digit_zip_code": "090"},
+        ),
+    )
+    scoped_apo = us_latest._scoped_input_tables(sim_apo)
+    assert len(scoped_apo["household"]) == 1
+    assert str(scoped_apo["household"]["zip_code"].iloc[0]) == "09012"
