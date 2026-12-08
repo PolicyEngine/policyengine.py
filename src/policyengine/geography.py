@@ -646,6 +646,7 @@ def resolve_household_geography(
                 out["county_fips"] = resolved_cf
         if country.lower() == "us" and not model_supports_anchor and geo_keys:
             has_effective_state = False
+            has_effective_state_fips = False
             for st_key in ("state_code", "state_name", "state_code_str", "state_fips"):
                 st_val = constraints.get(st_key)
                 if st_val is None or isinstance(st_val, bool):
@@ -654,7 +655,7 @@ def resolve_household_geography(
                     try:
                         if int(st_val) > 0:
                             has_effective_state = True
-                            break
+                            has_effective_state_fips = True
                     except (TypeError, ValueError):
                         pass
                 else:
@@ -665,11 +666,11 @@ def resolve_household_geography(
                     ).strip()
                     if st_txt and st_txt.upper() != "UNKNOWN":
                         has_effective_state = True
-                        break
             if not has_effective_state:
                 resolved_sc = str(resolved.attributes.get("state_code") or "").strip()
                 if resolved_sc:
                     out["state_code"] = resolved_sc
+            if not has_effective_state_fips:
                 raw_rsf = resolved.attributes.get("state_fips")
                 if raw_rsf is not None and not isinstance(raw_rsf, bool):
                     try:

@@ -115,7 +115,12 @@ def test_pre_spine_model_compatibility_preserves_legacy_inputs():
     )
     assert res_us is not None
     assert res_us.attributes["county_fips"] == "06037"
-    assert norm_us == {"state_code": "CA", "county_fips": "06037", "rent": 24_000}
+    assert norm_us == {
+        "state_code": "CA",
+        "state_fips": 6,
+        "county_fips": "06037",
+        "rent": 24_000,
+    }
     assert "block_geoid" not in norm_us
     prov_val_us = geography_provenance_dict(res_us, applied_to_engine=False)
     assert prov_val_us is not None
@@ -572,3 +577,13 @@ def test_us_round51_ct_planning_region_and_state_fips_forwarding():
     assert norm_ny["state_code"] == "NY"
     assert norm_ny["state_fips"] == 36
     assert norm_ny["county_fips"] == "36061"
+
+    # Round 52 #12: Redundant state_code='NY' still backfills missing state_fips=36 on pre-spine engine.
+    norm_ny2, _ = resolve_household_geography(
+        "us",
+        {"state_code": "NY", "zip_code": "10001", "county_fips": "061"},
+        model_supports_anchor=False,
+    )
+    assert norm_ny2["state_code"] == "NY"
+    assert norm_ny2["state_fips"] == 36
+    assert norm_ny2["county_fips"] == "36061"
