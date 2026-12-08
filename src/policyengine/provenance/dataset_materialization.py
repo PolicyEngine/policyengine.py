@@ -123,8 +123,9 @@ def _bundle_destination(data_dir: Path, path: str) -> Path:
             f"Bundle artifact path {path!r} must be relative to its repository."
         )
     # The annual source cache owns this folder of the data directory. A
-    # release path starting with it, in any spelling a case-insensitive
-    # volume treats as the same name, could take an annual entry's place.
+    # release path starting with it, spelled in another letter case or with
+    # characters some volumes ignore, could take an annual entry's place.
+    # (Windows stream syntax and 8.3 short names are not covered.)
     if _volume_name(relative.parts[0]) == ANNUAL_SOURCE_CACHE_DIR:
         raise DatasetMaterializationError(
             f"Bundle artifact path {path!r} starts with the reserved "

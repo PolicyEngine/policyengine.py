@@ -13,8 +13,8 @@ from microdf import MicroDataFrame
 from policyengine.core import TaxBenefitModel
 from policyengine.core.scoping_strategy import RowFilterStrategy
 from policyengine.provenance.dataset_materialization import (
+    ANNUAL_SOURCE_CACHE_DIR,
     DEFAULT_DATA_DIR,
-    _annual_cache_folder,
     materialize_dataset,
 )
 from policyengine.provenance.manifest import _dataset_years, get_release_manifest
@@ -878,23 +878,31 @@ def _annual_data_dir(filepath, manifest, dataset_name: str) -> Path:
 
     A bundle key's file lives at ``<data folder>/.annual-sources/<key>/<release
     path>``, so the data folder is what precedes that entry in the file's
-    path. Earlier years are fetched into, and reused from, it. A file found
-    elsewhere fetches them into the default data folder.
+    path. The entry has a fixed length, so a folder of the cache's name inside
+    the release path cannot move it. The key hashes source fields that the
+    recorded pins leave out (repository type, metadata digest), so any cache
+    key is accepted; the release path must match. Earlier years are fetched
+    into, and reused from, that folder. A file found elsewhere fetches them
+    into the default data folder.
     """
     if not filepath or dataset_name not in manifest.datasets:
         return DEFAULT_DATA_DIR
-    entry = (
-        *_annual_cache_folder(manifest, dataset_name).parts,
-        *PurePosixPath(manifest.datasets[dataset_name].path).parts,
-    )
+    release = PurePosixPath(manifest.datasets[dataset_name].path).parts
     parts = Path(filepath).parts
-    if len(parts) < len(entry) or parts[len(parts) - len(entry) :] != entry:
+    start = len(parts) - len(release) - 2
+    if (
+        start < 0
+        or parts[start] != ANNUAL_SOURCE_CACHE_DIR
+        or not _is_annual_cache_key(parts[start + 1])
+        or parts[start + 2 :] != release
+    ):
         return DEFAULT_DATA_DIR
-    return (
-        Path(*parts[: len(parts) - len(entry)])
-        if len(parts) > len(entry)
-        else Path(".")
-    )
+    return Path(*parts[:start]) if start else Path(".")
+
+
+def _is_annual_cache_key(name: str) -> bool:
+    """Whether a folder name is an annual cache key (a SHA-256 hex digest)."""
+    return len(name) == 64 and all(c in "0123456789abcdef" for c in name)
 
 
 def _ordinary_annual_inputs(source_dataset, scoped_dataset):

@@ -1529,6 +1529,8 @@ def test_annual_routes_refuse_a_record_linked_from_another_file(monkeypatch, tmp
 
 def test_projected_year_record_must_name_real_series(tmp_path):
     """A record that names no series, or not as numbers by year, checks nothing."""
+    import re
+
     from policyengine.tax_benefit_models.us.datasets import (
         _validate_annual_materialization,
     )
@@ -1555,7 +1557,7 @@ def test_projected_year_record_must_name_real_series(tmp_path):
         ({"version": " "}, "no readable materialization record"),
         (
             {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "2025": str(cpi["2025"])}}},
-            "series 'gov.bls.cpi.cpi_u' is",
+            f"series 'gov.bls.cpi.cpi_u' is .* gives {re.escape(repr(cpi['2025']))}",
         ),
         # The flat basic income is 0, which a boolean false equals.
         (
@@ -1567,10 +1569,11 @@ def test_projected_year_record_must_name_real_series(tmp_path):
             {"totals": {salt: {**salt_values, "2017": float("inf")}}},
             f"series {salt!r} is",
         ),
-        # A JSON integer too large for a float.
+        # A JSON integer too large for a float; the message keeps the
+        # engine's value.
         (
             {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "2025": 10**400}}},
-            "series 'gov.bls.cpi.cpi_u' is",
+            f"series 'gov.bls.cpi.cpi_u' is .* gives {re.escape(repr(cpi['2025']))}",
         ),
         (
             {"indices": {"gov.bls.cpi.cpi_u": {**cpi, "02025": cpi["2025"]}}},
@@ -1762,9 +1765,19 @@ def test_annual_data_folder_is_what_precedes_the_cache_entry(tmp_path):
     data = tmp_path / "data"
     assert us_model._annual_data_dir(str(data.joinpath(*entry)), manifest, key) == data
     assert us_model._annual_data_dir(str(Path(*entry)), manifest, key) == Path(".")
+    # A file cached under another key (a release that added a metadata digest
+    # or changed the repository type) still names its data folder.
     other_key = data.joinpath(".annual-sources", "0" * 64, *entry[2:])
+    assert us_model._annual_data_dir(str(other_key), manifest, key) == data
     default = materialization.DEFAULT_DATA_DIR
-    for filepath in (None, str(tmp_path / "elsewhere.h5"), entry[-1], str(other_key)):
+    for filepath in (
+        None,
+        str(tmp_path / "elsewhere.h5"),
+        entry[-1],
+        str(data.joinpath(".annual-sources", "not-a-cache-key", *entry[2:])),
+        str(data.joinpath("annual-sources", *entry[1:])),
+        str(data.joinpath(*entry[:-1], "populace_us_2024.h5")),
+    ):
         assert us_model._annual_data_dir(filepath, manifest, key) == default
     assert us_model._annual_data_dir(str(data.joinpath(*entry)), manifest, "x") == (
         default
@@ -1804,18 +1817,32 @@ def test_a_release_with_annual_families_refuses_uri_spelled_keys(shape):
 def test_annual_routes_refuse_a_file_other_than_the_year_pin(
     monkeypatch, tmp_path, mismatch
 ):
-    """Both routes check that each year's file is the one its family pins."""
+    """Every route checks that each year's file is the one its family pins."""
     import hashlib
     from pathlib import Path
 
     import pandas as pd
 
+    from policyengine.core import Simulation
     from policyengine.provenance.dataset_materialization import (
         DatasetSource,
         MaterializedDataset,
     )
 
     us_model, us_datasets, _ = _serve_two_year_annual_family(monkeypatch, tmp_path, {})
+    monkeypatch.setattr(
+        us_model.PolicyEngineUSLatest,
+        "resolve_entity_variables",
+        lambda self, simulation: {"person": ["age"]},
+    )
+    # Built before the substitution; Simulation.run() fetches 2024 as history.
+    annual = next(
+        iter(
+            us_datasets.ensure_datasets(
+                datasets=["populace_us_2024"], years=[2025], data_folder=str(tmp_path)
+            ).values()
+        )
+    )
     served = us_datasets.materialize_dataset
     genuine = served(year=2024)
     if mismatch == "sha256":
@@ -1857,6 +1884,8 @@ def test_annual_routes_refuse_a_file_other_than_the_year_pin(
         )
     with pytest.raises(ValueError, match="does not match the pin"):
         us_model.managed_microsimulation(dataset="populace_us_2024", years=[2024])
+    with pytest.raises(ValueError, match="no longer matches recorded history pins"):
+        Simulation(dataset=annual, tax_benefit_model_version=us_model.us_latest).run()
 
 
 def test_a_rebuilt_annual_dataset_checks_its_file_before_reading_it(

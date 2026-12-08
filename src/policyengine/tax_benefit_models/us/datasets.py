@@ -561,6 +561,7 @@ def _validate_annual_materialization(
                 # A finite number under a canonical year key. A key such as
                 # "02025", a boolean, an infinity or an integer too large for
                 # a float is refused here; a string fails the comparison.
+                current = None
                 try:
                     current = float(parameter(f"{int(value_year)}-01-01"))
                     matches = (
@@ -572,7 +573,8 @@ def _validate_annual_materialization(
                         )
                     )
                 except (TypeError, ValueError, OverflowError):
-                    current, matches = None, False
+                    # The engine's value, if read, still goes in the message.
+                    matches = False
                 if not matches:
                     raise ValueError(
                         f"Annual {year} file {path} was materialized for "

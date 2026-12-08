@@ -737,14 +737,15 @@ Annual files have their own source cache entries. Each is cached under
 the artifact's repository, repository type, path, revision, SHA-256 and metadata
 SHA-256. Two years at one release path and different revisions therefore never
 replace each other's file while a run loads both. The release-path guards apply
-inside the key folder, and no release path may start with the
-`.annual-sources` folder in any spelling a case-insensitive volume treats as
-that name (letter case, format characters such as U+200D, trailing dots or
-spaces), so an ordinary artifact never lands in an annual entry. A release
-path may hold a folder of that name further down. `Simulation.run()` finds the
-data folder from the selected year's exact cache entry, the part of its path
-before `.annual-sources/<key>/<release path>`, and fetches earlier years there;
-a file found anywhere else fetches them into `./data`. A cached file is reused
+inside the key folder, and no release path may start with a
+`.annual-sources` folder, whether spelled in another letter case, with format
+characters such as U+200D, or with trailing dots or spaces, so an ordinary
+artifact never lands in an annual entry. A release path may hold a folder of
+that name further down. `Simulation.run()` finds the data folder from the
+selected year's cache entry, the part of its path before
+`.annual-sources/<key>/<release path>`, with the release path matched exactly
+and any cache key accepted, and fetches earlier years there; a file found
+anywhere else fetches them into `./data`. A cached file is reused
 only while its SHA-256, and
 its metadata sidecar's SHA-256 when the manifest records one, match the
 manifest. Loading never rewrites annual native files, and annual families write
