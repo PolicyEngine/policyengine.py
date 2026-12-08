@@ -23,14 +23,23 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_SKIP_COUNTRY_IMPORTS = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+_defaulted_skip_country_imports = (
+    __name__ == "__main__" and _SKIP_COUNTRY_IMPORTS not in os.environ
+)
 if __name__ == "__main__":
-    # The target model must be auditable before the current bundle certifies it.
-    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from policyengine.provenance.regional_input_surface import (  # noqa: E402
-    measure_regional_input_surface,
-)
+try:
+    if _defaulted_skip_country_imports:
+        # The target model must be auditable before the current bundle certifies it.
+        os.environ[_SKIP_COUNTRY_IMPORTS] = "1"
+    from policyengine.provenance.regional_input_surface import (
+        measure_regional_input_surface,
+    )
+finally:
+    if _defaulted_skip_country_imports:
+        os.environ.pop(_SKIP_COUNTRY_IMPORTS, None)
 
 
 def main(argv: list[str] | None = None) -> int:

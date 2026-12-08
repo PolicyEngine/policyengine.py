@@ -14,7 +14,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 import types
 from pathlib import Path
 
@@ -550,15 +549,27 @@ def test_narrate_cold_litellm_import_leaves_sys_path_unchanged(tmp_path):
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+@pytest.mark.parametrize("cache_present", [False, True], ids=["absent", "populated"])
 def test_import_litellm_serializes_concurrent_cold_imports_and_preserves_edits(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, cache_present
 ):
     """Overlapping cold imports must serialize cleanup and keep unrelated edits."""
     monkeypatch.chdir(tmp_path)
     cwd = os.getcwd()
     unrelated = str(tmp_path / "unrelated-import-path-entry")
     dirty_seen = threading.Event()
-    second_entering = threading.Event()
+    second_contended = threading.Event()
+    narration_module = importlib.import_module("policyengine.derivations.narrate")
+    import_lock = narration_module._LITELLM_IMPORT_LOCK
+
+    class ObservedImportLock:
+        def __enter__(self):
+            if not import_lock.acquire(blocking=False):
+                second_contended.set()
+                import_lock.acquire()
+
+        def __exit__(self, *_):
+            import_lock.release()
 
     class FakeLoader(importlib.abc.Loader):
         def create_module(self, spec):
@@ -567,10 +578,9 @@ def test_import_litellm_serializes_concurrent_cold_imports_and_preserves_edits(
         def exec_module(self, module):
             sys.path.append(cwd)
             dirty_seen.set()
-            assert second_entering.wait(timeout=5)
-            # Yield briefly so the second caller blocks on _LITELLM_IMPORT_LOCK
-            # while cwd is transiently on sys.path.
-            time.sleep(0.02)
+            assert second_contended.wait(timeout=5), (
+                "the second import never encountered the held LiteLLM lock"
+            )
 
     class FakeFinder(importlib.abc.MetaPathFinder):
         def find_spec(self, fullname, path=None, target=None):
@@ -578,7 +588,7 @@ def test_import_litellm_serializes_concurrent_cold_imports_and_preserves_edits(
                 return importlib.util.spec_from_loader(fullname, FakeLoader())
             return None
 
-    monkeypatch.delitem(sys.modules, "litellm", raising=False)
+    monkeypatch.setattr(narration_module, "_LITELLM_IMPORT_LOCK", ObservedImportLock())
     monkeypatch.setattr(sys, "meta_path", [FakeFinder(), *sys.meta_path])
     # Pre-seed one cwd entry to verify only LiteLLM's extra occurrence is removed.
     monkeypatch.setattr(sys, "path", [cwd, *sys.path])
@@ -597,22 +607,36 @@ def test_import_litellm_serializes_concurrent_cold_imports_and_preserves_edits(
         try:
             assert dirty_seen.wait(timeout=5)
             sys.path.append(unrelated)
-            second_entering.set()
             results.append(_import_litellm())
         except BaseException as exc:  # pragma: no cover - surfaced below
             errors.append(exc)
 
-    t1 = threading.Thread(target=first_caller)
-    t2 = threading.Thread(target=second_caller)
-    t1.start()
-    t2.start()
-    t1.join(timeout=10)
-    t2.join(timeout=10)
+    cached_module = types.ModuleType("litellm") if cache_present else None
+    monkeypatch.setitem(sys.modules, "litellm", cached_module)
+    if not cache_present:
+        del sys.modules["litellm"]
 
-    assert not t1.is_alive() and not t2.is_alive()
-    assert errors == []
-    assert len(results) == 2
-    assert results[0] is results[1]
-    assert sys.path.count(cwd) == initial_cwd_count
-    assert sys.path[0] == cwd
-    assert unrelated in sys.path
+    with monkeypatch.context() as cold_import:
+        # Record the original cache state even if the module is absent.
+        cold_import.setitem(sys.modules, "litellm", None)
+        del sys.modules["litellm"]
+
+        t1 = threading.Thread(target=first_caller, daemon=True)
+        t2 = threading.Thread(target=second_caller, daemon=True)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+
+        assert not t1.is_alive() and not t2.is_alive()
+        assert errors == []
+        assert len(results) == 2
+        assert results[0] is results[1]
+        assert sys.path.count(cwd) == initial_cwd_count
+        assert sys.path[0] == cwd
+        assert unrelated in sys.path
+
+    if cache_present:
+        assert sys.modules["litellm"] is cached_module
+    else:
+        assert "litellm" not in sys.modules

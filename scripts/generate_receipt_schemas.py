@@ -28,12 +28,13 @@ if __name__ == "__main__":
     os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from policyengine.provenance.ordered_scenario import OrderedScenarioPlan  # noqa: E402
-from policyengine.provenance.receipt import ExecutionReceipt  # noqa: E402
+from policyengine.provenance import ordered_scenario, receipt  # noqa: E402
 
 SCHEMAS = {
-    "execution_receipt.v1.schema.json": ExecutionReceipt.json_schema,
-    "ordered_scenario_plan.v1.schema.json": OrderedScenarioPlan.json_schema,
+    "execution_receipt.v1.schema.json": receipt.ExecutionReceipt.json_schema,
+    "ordered_scenario_plan.v1.schema.json": (
+        ordered_scenario.OrderedScenarioPlan.json_schema
+    ),
 }
 
 
@@ -45,6 +46,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
+    provenance_dir = REPO_ROOT / "src" / "policyengine" / "provenance"
+    if any(
+        not (source := getattr(module, "__file__", None))
+        or Path(source).resolve().parent != provenance_dir
+        for module in (ordered_scenario, receipt)
+    ):
+        raise ValueError(
+            "policyengine provenance was imported from outside this checkout. "
+            "Run this command in a fresh Python process."
+        )
     stale = []
     for filename, builder in SCHEMAS.items():
         path = SCHEMA_DIR / filename

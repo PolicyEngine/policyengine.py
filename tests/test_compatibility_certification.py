@@ -805,13 +805,20 @@ def _load_script(monkeypatch, name: str):
 
 
 class TestScripts:
+    @pytest.mark.parametrize("skip_setting", [None, "0"])
     def test__given_check_compatibility__then_runs_the_check_and_writes_record(
-        self, monkeypatch, tmp_path
+        self, monkeypatch, tmp_path, skip_setting
     ):
         bundle_script = _load_script(monkeypatch, "bundle")
+        skip_key = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+        monkeypatch.setenv(skip_key, "0")
+        if skip_setting is None:
+            monkeypatch.delenv(skip_key)
+        command_setting = "1" if skip_setting is None else skip_setting
         calls = []
 
         def check(**kwargs):
+            assert os.environ[skip_key] == command_setting
             calls.append(kwargs)
             return _record()
 
@@ -842,6 +849,7 @@ class TestScripts:
             == 0
         )
 
+        assert os.environ.get(skip_key) == skip_setting
         (call,) = calls
         assert call["country"] == "uk"
         assert call["manifest_uri"] == UK_MANIFEST_URI
@@ -852,44 +860,47 @@ class TestScripts:
             _record()
         )
 
-    def test__given_check_compatibility__then_skips_country_model_imports(
-        self, monkeypatch, tmp_path
+    @pytest.mark.parametrize("skip_setting", [None, "0"])
+    def test__given_check_compatibility_failure__then_restores_country_imports(
+        self, monkeypatch, tmp_path, skip_setting
     ):
-        """Importing .py must not build the installed country models: their
-        bundle certificate need not cover the installed model version."""
+        from policyengine.provenance import compatibility_check
 
-        # setenv first, so teardown removes the value the script sets.
-        monkeypatch.setenv("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "unset by the test")
-        monkeypatch.delenv("POLICYENGINE_SKIP_COUNTRY_IMPORTS")
+        skip_key = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+        monkeypatch.setenv(skip_key, "0")
+        if skip_setting is None:
+            monkeypatch.delenv(skip_key)
         bundle_script = _load_script(monkeypatch, "bundle")
         skip_values = []
 
         def check(**kwargs):
-            skip_values.append(os.environ.get("POLICYENGINE_SKIP_COUNTRY_IMPORTS"))
-            return _record()
+            skip_values.append(os.environ[skip_key])
+            raise compatibility_check.CompatibilityCheckError("synthetic refusal")
 
-        monkeypatch.setattr(
-            "policyengine.provenance.compatibility_check.check_build_compatibility",
-            check,
+        monkeypatch.setattr(compatibility_check, "check_build_compatibility", check)
+
+        assert (
+            bundle_script.main(
+                [
+                    "check-compatibility",
+                    "--country",
+                    "uk",
+                    "--manifest-uri",
+                    UK_MANIFEST_URI,
+                    "--model-version",
+                    TARGET_MODEL,
+                    "--work-dir",
+                    str(tmp_path / "work"),
+                    "--output",
+                    str(tmp_path / "record.json"),
+                ]
+            )
+            == 1
         )
 
-        bundle_script.main(
-            [
-                "check-compatibility",
-                "--country",
-                "uk",
-                "--manifest-uri",
-                UK_MANIFEST_URI,
-                "--model-version",
-                TARGET_MODEL,
-                "--work-dir",
-                str(tmp_path / "work"),
-                "--output",
-                str(tmp_path / "record.json"),
-            ]
-        )
-
-        assert skip_values == ["1"]
+        assert skip_values == ["1" if skip_setting is None else skip_setting]
+        assert os.environ.get(skip_key) == skip_setting
+        assert not (tmp_path / "record.json").exists()
 
     def test__given_certify_data_records__then_forwards_them(self, monkeypatch):
         bundle_script = _load_script(monkeypatch, "bundle")

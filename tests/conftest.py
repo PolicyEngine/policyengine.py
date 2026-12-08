@@ -1,7 +1,5 @@
 """Pytest configuration and shared fixtures."""
 
-import sys
-
 import pytest
 
 # Import fixtures from fixtures module so pytest can discover them
@@ -17,9 +15,9 @@ from tests.fixtures.filtering_fixtures import (  # noqa: F401
     us_test_dataset,
 )
 from tests.fixtures.import_path import (  # noqa: F401
-    COLLECTION_IMPORT_PATH_CHANGES,
-    checkout_stays_off_import_path,
-    import_path_changes,
+    pytest_collection,
+    pytest_runtest_setup,
+    pytest_runtest_teardown,
     scripts_on_path,
 )
 from tests.fixtures.parametric_reforms_fixtures import (  # noqa: F401
@@ -39,22 +37,6 @@ from tests.fixtures.us_reform_fixtures import (  # noqa: F401
     high_income_single_filer,
     married_couple_with_kids,
 )
-
-#: The import path before any test module is collected.
-_IMPORT_PATH_BEFORE_COLLECTION = list(sys.path)
-
-
-def pytest_collection_finish(session):
-    """Record how importing the test modules changed ``sys.path``.
-
-    ``tests/test_script_imports.py`` checks for added checkout directories and
-    changes to the existing entries.
-    """
-
-    session.config.stash[COLLECTION_IMPORT_PATH_CHANGES] = import_path_changes(
-        _IMPORT_PATH_BEFORE_COLLECTION, sys.path
-    )
-
 
 # Group (non-person) entities per country, and a helper to extract the
 # entity_data dict a scoping strategy / filter operates on. Shared so the filter

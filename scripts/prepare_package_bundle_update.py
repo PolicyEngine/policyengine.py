@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 from typing import Any, Mapping
 
 import generate_bundle_artifacts
@@ -60,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Changelog fragment filename under changelog.d/.",
     )
     args = parser.parse_args(argv)
+
+    source = getattr(generate_bundle_artifacts, "__file__", None)
+    local_helper = Path(__file__).resolve().with_name("generate_bundle_artifacts.py")
+    if source and Path(source).resolve() != local_helper:
+        parser.error("generate_bundle_artifacts must come from this checkout.")
 
     bundle = update_package_pins(load_bundle_manifest(), args)
     write_bundle_manifest(bundle)

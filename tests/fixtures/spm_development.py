@@ -177,10 +177,18 @@ def activate_spm_development_manifest(path):
         if metadata.version(name) != payload["packages"][name]["version"]:
             raise ValueError(f"Installed {name} does not match the development fixture")
     packages = _verify_local_wheel_installations(payload)
-    os.environ["POLICYENGINE_SKIP_COUNTRY_IMPORTS"] = "1"
-    import policyengine
-    from policyengine import bundle
-    from policyengine.provenance import manifest
+    skip_country_imports = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+    original_skip_setting = os.environ.get(skip_country_imports)
+    os.environ[skip_country_imports] = "1"
+    try:
+        import policyengine
+        from policyengine import bundle
+        from policyengine.provenance import manifest
+    finally:
+        if original_skip_setting is None:
+            os.environ.pop(skip_country_imports, None)
+        else:
+            os.environ[skip_country_imports] = original_skip_setting
 
     _DEVELOPMENT_MANIFEST = payload
     original_release = manifest.get_release_manifest

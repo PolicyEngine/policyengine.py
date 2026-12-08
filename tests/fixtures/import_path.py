@@ -27,9 +27,9 @@ SCRIPTS_DIR = CHECKOUT / "scripts"
 #: Set by the maintenance scripts' entry points; no test may leave it changed.
 SKIP_COUNTRY_IMPORTS = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
 
-#: How collecting the test modules changed ``sys.path``, recorded by
-#: ``tests/conftest.py`` when collection finishes.
-COLLECTION_IMPORT_PATH_CHANGES = pytest.StashKey[list[str]]()
+#: How collection changed the import path or country-import switch.
+COLLECTION_IMPORT_STATE_CHANGES = pytest.StashKey[list[str]]()
+_IMPORT_STATE_BEFORE_SETUP = pytest.StashKey[tuple[list[str], str | None]]()
 
 
 def _inside_checkout(entry: object) -> bool:
@@ -65,16 +65,78 @@ def import_path_changes(before: Iterable[str], after: Iterable[str]) -> list[str
     return changes
 
 
+def _import_state() -> tuple[list[str], str | None]:
+    return list(sys.path), os.environ.get(SKIP_COUNTRY_IMPORTS)
+
+
+def _import_state_changes(before: tuple[list[str], str | None]) -> list[str]:
+    path, switch = before
+    problems = import_path_changes(path, sys.path)
+    current_switch = os.environ.get(SKIP_COUNTRY_IMPORTS)
+    if current_switch != switch:
+        problems.append(
+            f"changed {SKIP_COUNTRY_IMPORTS} from {switch!r} to {current_switch!r}"
+        )
+    return problems
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_collection(session):
+    """Record import state changes made while collecting the test modules."""
+
+    before = _import_state()
+    result = yield
+    session.config.stash[COLLECTION_IMPORT_STATE_CHANGES] = _import_state_changes(
+        before
+    )
+    return result
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item):
+    """Snapshot import state before pytest sets up fixtures of any scope."""
+
+    item.stash[_IMPORT_STATE_BEFORE_SETUP] = _import_state()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """Check import state after all fixture finalizers have run."""
+
+    before = item.stash[_IMPORT_STATE_BEFORE_SETUP]
+    del item.stash[_IMPORT_STATE_BEFORE_SETUP]
+    teardown_error = None
+    try:
+        return (yield)
+    except BaseException as error:
+        teardown_error = error
+        raise
+    finally:
+        if problems := _import_state_changes(before):
+            message = (
+                "The test left the interpreter changed for later tests: "
+                + "; ".join(problems)
+                + ". Import scripts inside tests.fixtures.import_path."
+                "scripts_importable() or use the scripts_on_path fixture, and set "
+                "environment variables with monkeypatch."
+            )
+            if teardown_error is None:
+                pytest.fail(message, pytrace=False)
+            teardown_error.add_note(message)
+
+
 @contextmanager
 def scripts_importable() -> Iterator[None]:
     """Put ``scripts/`` on ``sys.path`` for the block, then restore it exactly."""
 
-    saved = list(sys.path)
-    sys.path.insert(0, str(SCRIPTS_DIR))
+    path, saved = sys.path, list(sys.path)
+    path.insert(0, str(SCRIPTS_DIR))
     try:
         yield
     finally:
-        sys.path[:] = saved
+        path[:] = saved
+        sys.path = path
 
 
 @pytest.fixture
@@ -86,26 +148,3 @@ def scripts_on_path(monkeypatch):
     """
 
     monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
-
-
-@pytest.fixture(autouse=True)
-def checkout_stays_off_import_path():
-    """Fail a test that leaves ``sys.path`` or the country-import switch changed."""
-
-    path, switch = list(sys.path), os.environ.get(SKIP_COUNTRY_IMPORTS)
-    yield
-    problems = import_path_changes(path, sys.path)
-    if os.environ.get(SKIP_COUNTRY_IMPORTS) != switch:
-        problems.append(
-            f"changed {SKIP_COUNTRY_IMPORTS} from {switch!r} to "
-            f"{os.environ.get(SKIP_COUNTRY_IMPORTS)!r}"
-        )
-    if problems:
-        pytest.fail(
-            "The test left the interpreter changed for later tests: "
-            + "; ".join(problems)
-            + ". Import scripts inside tests.fixtures.import_path."
-            "scripts_importable() or use the scripts_on_path fixture, and set "
-            "environment variables with monkeypatch.",
-            pytrace=False,
-        )

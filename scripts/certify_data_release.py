@@ -175,6 +175,11 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
 
+    source = getattr(generate_bundle_artifacts, "__file__", None)
+    local_helper = Path(__file__).resolve().with_name("generate_bundle_artifacts.py")
+    if not args.no_generate and source and Path(source).resolve() != local_helper:
+        parser.error("generate_bundle_artifacts must come from this checkout.")
+
     token = os.environ.get("HUGGING_FACE_TOKEN") or os.environ.get("HF_TOKEN")
 
     result = certify_data_release(

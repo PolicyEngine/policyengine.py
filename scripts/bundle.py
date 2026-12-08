@@ -29,6 +29,13 @@ from threading import RLock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
+_SKIP_COUNTRY_IMPORTS = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+_RUNTIME_COMMANDS = {
+    "certify-data",
+    "check-compatibility",
+    "development-manifest",
+    "set-spm",
+}
 # Bare, package and file-path imports can create separate dispatcher modules.
 # Keep the lock with the interpreter state that every dispatcher shares.
 _COMMAND_IMPORT_LOCK = vars(sys).setdefault(
@@ -37,6 +44,7 @@ _COMMAND_IMPORT_LOCK = vars(sys).setdefault(
 
 # These are the bare sibling imports used by the commands and their helpers.
 _SIBLING_HELPERS = (
+    "certify_build",
     "certify_data_release",
     "generate_bundle_artifacts",
     "generate_trace_tros",
@@ -69,23 +77,39 @@ def _is_foreign_helper(name: str, module: object) -> bool:
 
 
 @contextmanager
-def _checkout_imports():
+def _checkout_imports(*, needs_runtime: bool = False):
     """Use this checkout's helpers for a command and restore the caller's imports."""
     with _COMMAND_IMPORT_LOCK:
-        original_path = sys.path[:]
+        original_path = sys.path
+        original_entries = original_path[:]
         cached = {
             name: sys.modules[name] for name in _SIBLING_HELPERS if name in sys.modules
         }
         try:
-            scripts_dir = str(SCRIPTS_DIR)
-            if original_path[:1] != [scripts_dir]:
-                sys.path.insert(0, scripts_dir)
+            paths = [str(SCRIPTS_DIR)]
+            if needs_runtime:
+                src = SCRIPTS_DIR.parent / "src"
+                runtime = sys.modules.get("policyengine")
+                if runtime is not None:
+                    source = getattr(runtime, "__file__", None)
+                    if (
+                        not source
+                        or Path(source).resolve().parent != src / "policyengine"
+                    ):
+                        raise ValueError(
+                            "policyengine is already loaded from outside this checkout. "
+                            "Run this command in a fresh Python process."
+                        )
+                paths.append(str(src))
+            if original_entries[: len(paths)] != paths:
+                original_path[:0] = paths
             for name, module in cached.items():
                 if _is_foreign_helper(name, module):
                     del sys.modules[name]
             yield
         finally:
-            sys.path[:] = original_path
+            original_path[:] = original_entries
+            sys.path = original_path
             for name in _SIBLING_HELPERS:
                 if name in cached:
                     sys.modules[name] = cached[name]
@@ -141,12 +165,25 @@ def _certify_data(args: argparse.Namespace) -> int:
     return certify_data_release_main(argv)
 
 
-def _check_compatibility(args: argparse.Namespace) -> int:
-    """Check one build against one model version; write the record of a pass."""
+@contextmanager
+def _skip_country_imports():
     # Building the installed country models at import would check the
     # bundle's certificate against the installed model version, which the
     # check does not use and the bundle need not cover.
-    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
+    previous = os.environ.get(_SKIP_COUNTRY_IMPORTS)
+    os.environ.setdefault(_SKIP_COUNTRY_IMPORTS, "1")
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(_SKIP_COUNTRY_IMPORTS, None)
+        else:
+            os.environ[_SKIP_COUNTRY_IMPORTS] = previous
+
+
+@_skip_country_imports()
+def _check_compatibility(args: argparse.Namespace) -> int:
+    """Check one build against one model version; write the record of a pass."""
     from policyengine.provenance import compatibility_check
 
     if not (REPO_ROOT / "pyproject.toml").is_file():
@@ -542,26 +579,30 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else list(argv)
-    if arguments[:1] == ["certify-build"]:
-        # Its own parser holds its options, and importing it loads .py, so it
-        # is imported only when it runs.
-        from certify_build import main as certify_build_main
-
-        return certify_build_main(arguments[1:])
     parser = _parser()
-    args = parser.parse_args(arguments)
-    if getattr(args, "strict_tros", False) and not args.include_tros:
-        parser.error("--strict-tros requires --include-tros")
     try:
-        with _checkout_imports():
+        if arguments[:1] == ["certify-build"]:
+            # Its own parser holds its options.
+            with _checkout_imports(needs_runtime=True):
+                from certify_build import main as certify_build_main
+
+                return certify_build_main(arguments[1:])
+        args = parser.parse_args(arguments)
+        if getattr(args, "strict_tros", False) and not args.include_tros:
+            parser.error("--strict-tros requires --include-tros")
+        needs_runtime = args.command in _RUNTIME_COMMANDS or getattr(
+            args, "include_tros", False
+        )
+        with _checkout_imports(needs_runtime=needs_runtime):
             return args.func(args)
     except ValueError as exc:
         parser.error(str(exc))
 
 
 if __name__ == "__main__":
-    # Use the checkout's policyengine when a subcommand needs it, and default
-    # to skipping country imports.
-    os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
-    sys.path[:0] = [str(REPO_ROOT / "src"), str(SCRIPTS_DIR)]
-    raise SystemExit(main())
+    # The certifier scopes its own import setting. Its snapshot subprocess
+    # needs to load the country models.
+    if sys.argv[1:2] == ["certify-build"]:
+        raise SystemExit(main())
+    with _skip_country_imports():
+        raise SystemExit(main())

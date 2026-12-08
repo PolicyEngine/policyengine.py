@@ -30,10 +30,11 @@ from hypothesis import strategies as st
 
 from tests.fixtures.import_path import (
     CHECKOUT,
-    COLLECTION_IMPORT_PATH_CHANGES,
+    COLLECTION_IMPORT_STATE_CHANGES,
     SCRIPTS_DIR,
     SKIP_COUNTRY_IMPORTS,
     import_path_changes,
+    scripts_importable,
 )
 
 SCRIPT_NAMES = sorted(path.stem for path in SCRIPTS_DIR.glob("*.py"))
@@ -123,9 +124,13 @@ def script_imports(tmp_path_factory):
 
 
 def test_the_probe_covers_the_release_scripts():
-    assert {"bundle", "certify_data_release", "generate_bundle_artifacts"} <= set(
-        SCRIPT_NAMES
-    )
+    assert {
+        "bundle",
+        "certify_build",
+        "certify_data_release",
+        "compatibility_workflow",
+        "generate_bundle_artifacts",
+    } <= set(SCRIPT_NAMES)
 
 
 @pytest.mark.parametrize("name", SCRIPT_NAMES)
@@ -246,15 +251,106 @@ def test_cold_import_of_certify_data_release_leaves_the_interpreter_alone(tmp_pa
     assert outcome["environment_changes"] == []
 
 
-def test_collecting_tests_leaves_sys_path_alone(pytestconfig):
-    assert pytestconfig.stash[COLLECTION_IMPORT_PATH_CHANGES] == []
+def test_collecting_tests_leaves_import_state_alone(pytestconfig):
+    assert pytestconfig.stash[COLLECTION_IMPORT_STATE_CHANGES] == []
+
+
+def test_import_state_guard_covers_collection_and_module_fixtures(tmp_path):
+    test_module = tmp_path / "test_import_state.py"
+    test_module.write_text(
+        """
+import os
+
+import pytest
+
+from tests.fixtures.import_path import (
+    COLLECTION_IMPORT_STATE_CHANGES,
+    SKIP_COUNTRY_IMPORTS,
+)
+
+os.environ[SKIP_COUNTRY_IMPORTS] = "during collection"
+
+
+def test_collection(pytestconfig):
+    expected = f"changed {SKIP_COUNTRY_IMPORTS} from '1' to 'during collection'"
+    assert expected in pytestconfig.stash[COLLECTION_IMPORT_STATE_CHANGES]
+
+
+@pytest.fixture(scope="module")
+def leaky_setup():
+    os.environ[SKIP_COUNTRY_IMPORTS] = "during module setup"
+
+
+@pytest.fixture(scope="module")
+def leaky_teardown():
+    yield
+    os.environ[SKIP_COUNTRY_IMPORTS] = "during module teardown"
+
+
+def test_setup(leaky_setup):
+    pass
+
+
+def test_teardown(leaky_teardown):
+    pass
+"""
+    )
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n")
+    pythonpath = [str(CHECKOUT)]
+    if inherited_pythonpath := os.environ.get("PYTHONPATH"):
+        pythonpath.append(inherited_pythonpath)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(config),
+            "-p",
+            "tests.fixtures.import_path",
+            "-q",
+            str(test_module),
+        ],
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(pythonpath),
+            "PYTEST_ADDOPTS": "",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "PYTEST_PLUGINS": "",
+            SKIP_COUNTRY_IMPORTS: "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "3 passed" in result.stdout and "2 errors" in result.stdout, output
+    transition = f"changed {SKIP_COUNTRY_IMPORTS} from"
+    assert f"{transition} 'during collection' to 'during module setup'" in output
+    assert f"{transition} 'during module setup' to 'during module teardown'" in output
+
+
+def test_scripts_importable_restores_the_original_list_after_rebinding(monkeypatch):
+    path = list(sys.path)
+    monkeypatch.setattr(sys, "path", path)
+    saved = list(path)
+
+    with scripts_importable():
+        assert path == [str(SCRIPTS_DIR), *saved]
+        sys.path = []
+
+    assert sys.path is path
+    assert path == saved
 
 
 def test_policyengine_metadata_is_read_as_in_a_fresh_interpreter():
     """Nothing in the session changes which policyengine metadata is read.
 
-    A fresh interpreter in the same environment is the baseline, so a setup
-    that reads ``src``'s egg-info from the start (``PYTHONPATH=src``) passes.
+    The fresh interpreter inherits the working directory and environment so
+    relative ``PYTHONPATH`` entries resolve the same way as they did for pytest.
     """
 
     fresh = subprocess.run(
@@ -264,7 +360,6 @@ def test_policyengine_metadata_is_read_as_in_a_fresh_interpreter():
             "from importlib import metadata; "
             "print(metadata.distribution('policyengine').locate_file(''))",
         ],
-        cwd=CHECKOUT,
         capture_output=True,
         text=True,
         timeout=120,
@@ -354,15 +449,18 @@ from scripts import bundle
 
 other_scripts, scripts_dir = sys.argv[1:]
 sys.path[:0] = [other_scripts, scripts_dir]
+original_path = sys.path
 path = list(sys.path)
 
 def check_tros(*, strict):
     helper = find_spec("generate_trace_tros")
     assert helper.origin == str(Path(scripts_dir, "generate_trace_tros.py")), helper.origin
+    sys.path = ["rebound by callback"]
     return 0
 
 bundle._check_tros = check_tros
 assert bundle.main(["check", "--include-tros"]) == 0
+assert sys.path is original_path
 assert sys.path == path
 """
     result = subprocess.run(
@@ -376,6 +474,143 @@ assert sys.path == path
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("command", ["generate", "check"])
+@pytest.mark.parametrize(
+    "foreign_cached", [False, True], ids=["cold", "foreign-cached"]
+)
+def test_bundle_tros_use_the_checkouts_runtime(tmp_path, command, foreign_cached):
+    checkout = tmp_path / "checkout"
+    scripts = checkout / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copyfile(SCRIPTS_DIR / "bundle.py", scripts / "bundle.py")
+    (scripts / "generate_bundle_artifacts.py").write_text(
+        "def generate(*, check): return 0\n"
+        "def load_bundle_manifest(): return {}\n"
+        "def validate_bundle_measurements(*args, **kwargs): pass\n"
+        "def validate_dataset_overlays(*args, **kwargs): pass\n"
+    )
+    (scripts / "generate_trace_tros.py").write_text(
+        "from pathlib import Path\n"
+        "from policyengine import BUNDLE\n"
+        "def generated_tros(*, strict):\n"
+        "    yield Path(__file__).with_name('sidecar'), BUNDLE\n"
+        "def regenerate_all(*, strict):\n"
+        "    for path, payload in generated_tros(strict=strict):\n"
+        "        path.write_bytes(payload)\n"
+        "    return [path], []\n"
+    )
+    foreign_src = tmp_path / "installed"
+    for src, marker in [(checkout / "src", "checkout"), (foreign_src, "foreign")]:
+        package = src / "policyengine"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(f"BUNDLE = b'{marker}'\n")
+    sidecar = scripts / "sidecar"
+    if command == "check":
+        sidecar.write_bytes(b"checkout")
+
+    code = """
+from importlib.util import module_from_spec, spec_from_file_location
+import sys
+
+entry, foreign_src, command, foreign_cached = sys.argv[1:]
+sys.path.insert(0, foreign_src)
+if foreign_cached == "True":
+    import policyengine
+    assert policyengine.BUNDLE == b"foreign"
+
+spec = spec_from_file_location("file_path_bundle", entry)
+bundle = module_from_spec(spec)
+spec.loader.exec_module(bundle)
+path, entries = sys.path, sys.path[:]
+if foreign_cached == "True":
+    try:
+        bundle.main([command, "--include-tros"])
+    except SystemExit as error:
+        assert error.code == 2
+    else:
+        raise AssertionError("accepted a foreign cached runtime")
+    assert sys.modules["policyengine"] is policyengine
+else:
+    assert bundle.main([command, "--include-tros"]) == 0
+    assert sys.modules["policyengine"].BUNDLE == b"checkout"
+assert sys.path is path and sys.path == entries
+assert "generate_trace_tros" not in sys.modules
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            code,
+            str(scripts / "bundle.py"),
+            str(foreign_src),
+            command,
+            str(foreign_cached),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if foreign_cached:
+        assert "policyengine is already loaded from outside this checkout" in (
+            result.stderr
+        )
+    if foreign_cached and command == "generate":
+        assert not sidecar.exists()
+    else:
+        assert sidecar.read_bytes() == b"checkout"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["certify-data", "--country", "uk", "--manifest-uri", "fixture"],
+        [
+            "check-compatibility",
+            "--country",
+            "uk",
+            "--manifest-uri",
+            "fixture",
+            "--model-version",
+            "1.0.0",
+            "--work-dir",
+            "tmp",
+            "--output",
+            "out",
+        ],  # fmt: skip
+        [
+            "development-manifest",
+            "--country-wheel",
+            "fixture",
+            "--calculator-wheel",
+            "fixture",
+            "--output",
+            "out",
+        ],  # fmt: skip
+        ["set-spm", "--forecast-content-sha256", "fixture", "--scenario", "fixture"],
+    ],
+    ids=["certify-data", "check-compatibility", "development-manifest", "set-spm"],
+)
+def test_other_runtime_bundle_commands_select_checkout(argv, tmp_path, monkeypatch):
+    from scripts import bundle
+
+    foreign_src = tmp_path / "installed"
+    monkeypatch.syspath_prepend(str(foreign_src))
+    path, entries = sys.path, sys.path[:]
+
+    def check_runtime_path(args):
+        assert sys.path[:2] == [str(SCRIPTS_DIR), SRC]
+        return 0
+
+    command = argv[0].replace("-", "_")
+    monkeypatch.setattr(bundle, f"_{command}", check_runtime_path)
+    assert bundle.main(argv) == 0
+    assert sys.path is path and sys.path == entries
+
+
 def _cache_script(monkeypatch, name, directory):
     spec = spec_from_file_location(name, directory / f"{name}.py")
     assert spec is not None and spec.loader is not None
@@ -383,6 +618,43 @@ def _cache_script(monkeypatch, name, directory):
     monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize(
+    ("name", "argv", "first_operation"),
+    [
+        ("prepare_package_bundle_update", ["--uk", "1.0.0"], "load_bundle_manifest"),
+        (
+            "certify_data_release",
+            ["--country", "uk", "--manifest-uri", "fixture"],
+            "certify_data_release",
+        ),
+    ],
+)
+def test_standalone_bundle_writers_refuse_foreign_artifact_helper(
+    monkeypatch, tmp_path, capsys, name, argv, first_operation
+):
+    helper = ModuleType("generate_bundle_artifacts")
+    helper.__file__ = str(tmp_path / "generate_bundle_artifacts.py")
+    helper.REPO_ROOT = tmp_path
+    helper.BUNDLE_MANIFEST = tmp_path / "manifest.json"
+
+    def unexpected_work(*args, **kwargs):
+        pytest.fail("Started bundle work with a foreign helper")
+
+    helper.generate = helper.load_bundle_manifest = helper.write_bundle_manifest = (
+        unexpected_work
+    )
+    monkeypatch.setitem(sys.modules, helper.__name__, helper)
+    script = _cache_script(monkeypatch, name, SCRIPTS_DIR)
+    monkeypatch.setattr(script, first_operation, unexpected_work)
+
+    with pytest.raises(SystemExit) as error:
+        script.main(argv)
+    assert error.value.code == 2
+    assert "generate_bundle_artifacts must come from this checkout" in (
+        capsys.readouterr().err
+    )
 
 
 @pytest.mark.parametrize(
@@ -718,14 +990,49 @@ assert {
 
 
 @pytest.mark.parametrize(
+    ("name", "module_name"),
+    [
+        ("generate_ordered_scenario_vectors", "ordered_scenario"),
+        ("generate_receipt_schemas", "ordered_scenario"),
+        ("generate_receipt_schemas", "receipt"),
+    ],
+)
+def test_artifact_generator_rejects_bound_foreign_provenance(
+    monkeypatch, tmp_path, name, module_name
+):
+    from policyengine import provenance
+
+    def foreign_builder(*args, **kwargs):
+        pytest.fail("the generator invoked a builder from another checkout")
+
+    class ForeignSchema:
+        json_schema = staticmethod(foreign_builder)
+
+    module = ModuleType(f"policyengine.provenance.{module_name}")
+    module.__file__ = str(tmp_path / f"{module_name}.py")
+    module.build_ordered_scenario = foreign_builder
+    module.OrderedScenarioPlan = module.ExecutionReceipt = ForeignSchema
+    with monkeypatch.context() as foreign:
+        foreign.setattr(provenance, module_name, module)
+        foreign.setitem(sys.modules, module.__name__, module)
+        script = _cache_script(monkeypatch, name, SCRIPTS_DIR)
+
+    # The cache is local again, but the generator still holds the foreign APIs.
+    monkeypatch.setattr(sys, "argv", [name, "--check"])
+    with pytest.raises(ValueError, match="imported from outside this checkout"):
+        script.main()
+
+
+@pytest.mark.parametrize(
     "arguments",
     [
         ("-S", "scripts/bundle.py", "check"),
         ("scripts/certify_data_release.py", "--help"),
+        ("scripts/generate_ordered_scenario_vectors.py", "--check"),
         ("scripts/generate_receipt_schemas.py", "--check"),
     ],
 )
-def test_entry_points_set_up_their_own_imports(arguments):
+def test_maintenance_entry_points_smoke(arguments):
     environment = {
         key: value for key, value in os.environ.items() if key != SKIP_COUNTRY_IMPORTS
     }

@@ -20,12 +20,11 @@ if __name__ == "__main__":
     os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
     sys.path.insert(0, str(ROOT / "src"))
 
-from policyengine.provenance.ordered_scenario import (  # noqa: E402
-    build_ordered_scenario,
-)
+from policyengine.provenance import ordered_scenario  # noqa: E402
 
 PATH = ROOT / "src/policyengine/data/schemas/ordered_scenario_plan.v1.vectors.json"
 REVISION = {"repository": "PolicyEngine/test", "git_sha": "a" * 40}
+build_ordered_scenario = ordered_scenario.build_ordered_scenario
 # Every import alias temporarily uses the same modifier name in sys.modules.
 _MODIFIER_IMPORT_LOCK = vars(sys).setdefault(
     "_policyengine_ordered_scenario_modifier_import_lock", RLock()
@@ -134,6 +133,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    source = getattr(ordered_scenario, "__file__", None)
+    provenance_dir = ROOT / "src" / "policyengine" / "provenance"
+    if not source or Path(source).resolve().parent != provenance_dir:
+        raise ValueError(
+            "policyengine provenance was imported from outside this checkout. "
+            "Run this command in a fresh Python process."
+        )
     content = json.dumps(build_vectors(), indent=2, sort_keys=True) + "\n"
     if args.check:
         if not PATH.exists() or PATH.read_text() != content:

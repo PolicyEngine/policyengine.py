@@ -2,14 +2,14 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import ModuleType
 
 from policyengine import bundle
 from policyengine.cli import main as cli_main
 
 
-def _load_export_script(monkeypatch):
+def _load_export_script():
     scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts_dir))
     spec = importlib.util.spec_from_file_location(
         "export_bundle_release_assets",
         scripts_dir / "export_bundle_release_assets.py",
@@ -122,7 +122,11 @@ def test_bundle_verify_packages_only_cli_outputs_json(monkeypatch, capsys):
 
 
 def test_export_release_assets_writes_bundle_assets(monkeypatch, tmp_path):
-    export_script = _load_export_script(monkeypatch)
+    other_helper = ModuleType("generate_bundle_artifacts")
+    other_helper.REPO_ROOT = tmp_path / "foreign"
+    other_helper.BUNDLE_MANIFEST = other_helper.REPO_ROOT / "manifest.json"
+    monkeypatch.setitem(sys.modules, other_helper.__name__, other_helper)
+    export_script = _load_export_script()
     manifest = bundle.get_current_bundle()
     version = manifest["bundle_version"]
     monkeypatch.setattr(
