@@ -32,6 +32,8 @@ ISA_INCOME_CONTRACT_KEY = "isa_income_contract"
 DATA_YEAR_ISA_INCOME_CONTRACT_KEY = "data_year_isa_income_contract"
 ISA_INCOME_CONTRACT_FILE_KEY = "policyengine_uk_isa_income_contract"
 DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY = "policyengine_uk_data_year_isa_income_contract"
+UK_YEAR_FILE_CACHE_VERSION = 2
+UK_YEAR_FILE_CACHE_VERSION_FILE_KEY = "policyengine_uk_year_file_cache_version"
 
 
 class UKYearData(YearData):
@@ -186,6 +188,10 @@ class PolicyEngineUKDataset(Dataset):
                 )
             # Written last: its presence marks a complete file.
             if self.data_year is not None:
+                store.put(
+                    UK_YEAR_FILE_CACHE_VERSION_FILE_KEY,
+                    pd.Series([int(UK_YEAR_FILE_CACHE_VERSION)]),
+                )
                 store.put(DATA_YEAR_KEY, pd.Series([int(self.data_year)]))
 
     def load(self) -> None:
@@ -323,6 +329,17 @@ def _year_file_records_isa_income_contract(path: Path) -> bool:
     """Return whether a UK file records its ISA income representation contract."""
     with pd.HDFStore(path, mode="r") as store:
         return f"/{ISA_INCOME_CONTRACT_FILE_KEY}" in store.keys()
+
+
+def _year_file_matches_cache_version(path: Path) -> bool:
+    """Return whether a UK file matches the current year-file cache schema version."""
+    with pd.HDFStore(path, mode="r") as store:
+        if f"/{UK_YEAR_FILE_CACHE_VERSION_FILE_KEY}" not in store.keys():
+            return False
+        return (
+            int(store[UK_YEAR_FILE_CACHE_VERSION_FILE_KEY].iloc[0])
+            == UK_YEAR_FILE_CACHE_VERSION
+        )
 
 
 def create_datasets(
@@ -534,11 +551,12 @@ def load_datasets(
             if Path(filepath).exists() and (
                 not _year_file_records_data_year(Path(filepath))
                 or not _year_file_records_isa_income_contract(Path(filepath))
+                or not _year_file_matches_cache_version(Path(filepath))
             ):
                 raise ValueError(
-                    f"UK year file {filepath} has no recorded data year or ISA "
-                    "income representation contract, so it was written by an "
-                    "older policyengine.py cache format. "
+                    f"UK year file {filepath} has no recorded data year, ISA "
+                    "income representation contract, or current cache schema version, "
+                    "so it was written by an older policyengine.py cache format. "
                     "Regenerate it with ensure_datasets() or create_datasets()."
                 )
             # Constructing with a filepath loads the file.
@@ -592,6 +610,7 @@ def ensure_datasets(
                 not filepath.exists()
                 or not _year_file_records_data_year(filepath)
                 or not _year_file_records_isa_income_contract(filepath)
+                or not _year_file_matches_cache_version(filepath)
             ):
                 all_exist = False
                 break
