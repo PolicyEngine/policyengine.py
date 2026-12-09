@@ -15899,10 +15899,10 @@
     },
     "policyengine-core": {
       "import_name": "policyengine_core",
-      "install_requirement": "policyengine-core==3.34.10",
+      "install_requirement": "policyengine-core==3.43.0",
       "name": "policyengine-core",
       "role": "runtime_dependency",
-      "version": "3.34.10"
+      "version": "3.43.0"
     },
     "policyengine-uk": {
       "country": "uk",
