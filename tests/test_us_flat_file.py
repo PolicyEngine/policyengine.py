@@ -35,10 +35,13 @@ from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
     ENTITY_ID_REFERENCES,
     ID_VARIABLES,
     LOCAL_GEOGRAPHY,
+    STATE_ASSIGNMENT_OVERRIDES,
     STATE_LABELS,
+    _bundled_override_signatures,
     _county_text,
     _enum_definition,
     _matches_bundled_override,
+    _override_dependency_closure,
     prepare_flat_file,
 )
 
@@ -1404,6 +1407,45 @@ def test_override_audit_compares_loading_and_storage_fields(
     monkeypatch.setattr(variable, field, value)
 
     assert not _matches_bundled_override(name, variables)
+
+
+def test_every_audited_override_matches_on_unchanged_systems(provider_system):
+    # A mismatch would drop or refuse a bundled input as if a reform had
+    # changed it. Check every audited name and audited input on a second fresh
+    # registry, a clone, the exported registry, and both arms of a run whose
+    # parameter reform triggers a structural reform of unaudited variables.
+    names = set().union(
+        *(_override_dependency_closure(name) for name in STATE_ASSIGNMENT_OVERRIDES)
+    )
+    assert names == set(_bundled_override_signatures())
+    sim = pe.us.flat_file_microsimulation(
+        one_person_households([40]),
+        year=YEAR,
+        state="WA",
+        reform={
+            "gov.contrib.ubi_center.flat_tax.abolish_federal_income_tax": {
+                "2024-01-01.2100-12-31": True
+            }
+        },
+    )
+    reformed = sim.tax_benefit_system.variables[
+        "household_tax_before_refundable_credits"
+    ]
+    assert type(reformed).__module__.endswith(".abolish_federal_income_tax")
+    systems = {
+        "fresh": provider_system,
+        "clone": provider_system.clone(),
+        "exported": us_system,
+        "run": sim.tax_benefit_system,
+        "baseline": sim.baseline.tax_benefit_system,
+    }
+    mismatched = [
+        (label, name)
+        for label, system in systems.items()
+        for name in sorted(names)
+        if not _matches_bundled_override(name, system.variables)
+    ]
+    assert mismatched == []
 
 
 @pytest.mark.parametrize(
