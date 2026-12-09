@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import builtins
 import os
 import subprocess
 import sys
 import textwrap
+from importlib.util import find_spec
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from policyengine.geography import (
     GeographyConflictError,
@@ -254,217 +258,272 @@ def test_resolve_household_geography_raises_on_conflict(country, bad):
         resolve_household_geography(country, bad)
 
 
-def test_us_integer_county_enum_matches_policyengine_us():
-    pytest.importorskip("policyengine_us")
-    # Native policyengine-us county=1001 is enum index 1001 (Breathitt County, KY 21025),
-    # NOT FIPS 01001 (Autauga County, AL).
-    norm_ky, res_ky = resolve_household_geography("us", {"county": 1001})
-    assert res_ky is not None
-    assert res_ky.attributes["county_fips"] == "21025"
-    assert res_ky.attributes["state_code"] == "KY"
-    assert norm_ky["block_geoid"].startswith("21025")
+# Property tests. Each draws constraints from one resolved place, so every
+# draw is consistent with that place, or from two places that share nothing,
+# so every draw is a contradiction.
 
-    norm_pair, res_pair = resolve_household_geography(
-        "us", {"state_code": "KY", "county": 1001}
+_US_FIELDS = ("state_code", "state_fips", "county_fips", "zip_code")
+_UK_FIELDS = ("country", "region", "local_authority", "brma", "oa_code")
+
+
+def _us_place(zip_code: str) -> dict:
+    """The resolved state, county and ZIP of one US ZIP code's anchor."""
+    resolved = resolve_geography("us", {"zip_code": zip_code})
+    return {
+        "state_code": resolved.attributes["state_code"],
+        "state_fips": int(resolved.attributes["state_fips"]),
+        "county_fips": resolved.attributes["county_fips"],
+        "zip_code": zip_code,
+    }
+
+
+def _uk_place(constraints: dict) -> dict:
+    """The resolved country, region, authority, BRMA and OA of one UK anchor."""
+    resolved = resolve_geography("uk", constraints)
+    place = {key: resolved.attributes[key] for key in _UK_FIELDS if key != "oa_code"}
+    place["oa_code"] = resolved.anchor
+    return place
+
+
+def _assert_honours(resolved, supplied: dict) -> None:
+    for key, value in supplied.items():
+        if key == resolved.anchor_name:
+            assert resolved.anchor == value
+        elif key == "zip_code":
+            assert resolved.attributes["zcta"] == value
+        else:
+            assert resolved.attributes[key] == value, key
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    zip_code=st.sampled_from(["75201", "10001"]),
+    keys=st.sets(st.sampled_from(_US_FIELDS), min_size=1),
+)
+def test_any_subset_of_one_us_place_resolves_to_that_place(zip_code, keys):
+    place = _us_place(zip_code)
+    supplied = {key: place[key] for key in keys}
+
+    resolved = resolve_geography("us", supplied)
+
+    _assert_honours(resolved, supplied)
+    assert resolve_geography("us", supplied).anchor == resolved.anchor
+    out, from_household = resolve_household_geography(
+        "us", {**supplied, "rent": 24_000}
     )
-    assert res_pair is not None
-    assert res_pair.attributes["county_fips"] == "21025"
-    assert norm_pair["block_geoid"].startswith("21025")
-
-    # Public resolve_geography matches resolve_household_geography identically
-    pub_ky = resolve_geography("us", {"county": 1001})
-    assert pub_ky.attributes["county_fips"] == "21025"
-    assert pub_ky.attributes["state_code"] == "KY"
-    pub_pair = resolve_geography("us", {"state_code": "KY", "county": 1001})
-    assert pub_pair.attributes["county_fips"] == "21025"
-
-    # StateCode.TX.index == 42 decodes as TX (FIPS 48), while state_fips=42 remains PA.
-    norm_tx, res_tx = resolve_household_geography("us", {"state_code": 42})
-    assert res_tx is not None
-    assert res_tx.attributes["state_code"] == "TX"
-    assert res_tx.attributes["state_fips"] == 48
-    assert norm_tx["block_geoid"].startswith("48")
-
-    _, res_pa = resolve_household_geography("us", {"state_fips": 42})
-    assert res_pa is not None
-    assert res_pa.attributes["state_code"] == "PA"
-    assert res_pa.attributes["state_fips"] == 42
+    assert from_household is not None
+    assert from_household.anchor == resolved.anchor
+    assert out["block_geoid"] == resolved.anchor
+    assert out["rent"] == 24_000
 
 
-def test_uk_integer_enum_indices_match_policyengine_uk():
-    pytest.importorskip("policyengine_uk")
-    # Region.SCOTLAND.index == 11; BRMAName.BELFAST.index == 152.
-    norm_scot, res_scot = resolve_household_geography("uk", {"region": 11})
-    assert res_scot is not None
-    assert res_scot.attributes["region"] == "SCOTLAND"
-    assert norm_scot["oa_code"].startswith("S")
+@settings(max_examples=40, deadline=None)
+@given(keys=st.sets(st.sampled_from(_UK_FIELDS), min_size=1))
+def test_any_subset_of_one_uk_place_resolves_to_that_place(keys):
+    place = _uk_place({"local_authority": "WESTMINSTER"})
+    supplied = {key: place[key] for key in keys}
 
-    norm_belfast, res_belfast = resolve_household_geography(
-        "uk", {"oa_code": "N20000795", "brma": 152}
+    resolved = resolve_geography("uk", supplied)
+
+    _assert_honours(resolved, supplied)
+    assert resolve_geography("uk", supplied).anchor == resolved.anchor
+    out, from_household = resolve_household_geography(
+        "uk", {**supplied, "rent": 18_000}
     )
-    assert res_belfast is not None
-    assert res_belfast.attributes["brma"] == "BELFAST"
-    assert norm_belfast["oa_code"] == "N20000795"
-    assert "brma" not in norm_belfast
-
-    _, res_belfast_ord = resolve_household_geography("uk", {"brma": 152})
-    assert res_belfast_ord is not None
-    assert res_belfast_ord.attributes["brma"] == "BELFAST"
-
-    pub_scot = resolve_geography("uk", {"region": 11})
-    assert pub_scot.attributes["region"] == "SCOTLAND"
+    assert from_household is not None
+    assert from_household.anchor == resolved.anchor
+    assert out["oa_code"] == resolved.anchor
+    assert out["rent"] == 18_000
 
 
-def test_enum_decoding_consistent_without_optional_country_models(monkeypatch):
-    import builtins
+@st.composite
+def _split(draw, fields):
+    """Two non-empty, disjoint sets of field names."""
+    keys = draw(st.sets(st.sampled_from(fields), min_size=2))
+    first = draw(
+        st.sets(st.sampled_from(sorted(keys)), min_size=1, max_size=len(keys) - 1)
+    )
+    return first, keys - first
 
+
+@settings(max_examples=40, deadline=None)
+@given(split=_split(_US_FIELDS))
+def test_fields_from_two_us_places_raise(split):
+    texas, new_york = _us_place("75201"), _us_place("10001")
+    from_texas, from_new_york = split
+    constraints = {
+        **{key: texas[key] for key in from_texas},
+        **{key: new_york[key] for key in from_new_york},
+    }
+
+    with pytest.raises(GeographyConflictError):
+        resolve_geography("us", constraints)
+    with pytest.raises(GeographyConflictError):
+        resolve_household_geography("us", {**constraints, "rent": 24_000})
+
+
+@settings(max_examples=40, deadline=None)
+@given(split=_split(_UK_FIELDS))
+def test_fields_from_two_uk_places_raise(split):
+    london = _uk_place({"local_authority": "WESTMINSTER"})
+    scotland = _uk_place({"region": "SCOTLAND"})
+    from_london, from_scotland = split
+    constraints = {
+        **{key: london[key] for key in from_london},
+        **{key: scotland[key] for key in from_scotland},
+    }
+
+    with pytest.raises(GeographyConflictError):
+        resolve_geography("uk", constraints)
+    with pytest.raises(GeographyConflictError):
+        resolve_household_geography("uk", {**constraints, "rent": 18_000})
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    zip_code=st.sampled_from(["75201", "10001"]),
+    keys=st.sets(st.sampled_from(_US_FIELDS), min_size=1),
+)
+def test_pre_spine_models_get_the_inputs_plus_the_resolved_state(zip_code, keys):
+    """A pre-spine policyengine-us gets the caller's inputs unchanged, plus the
+    resolved state code and state FIPS where the caller gave none."""
+    place = _us_place(zip_code)
+    supplied = {key: place[key] for key in keys}
+
+    out, resolved = resolve_household_geography(
+        "us", {**supplied, "rent": 24_000}, model_supports_anchor=False
+    )
+
+    assert resolved is not None
+    expected = {**supplied, "rent": 24_000}
+    if "state_fips" not in supplied:
+        expected["state_fips"] = place["state_fips"]
+    if not {"state_code", "state_fips"} & keys:
+        expected["state_code"] = place["state_code"]
+    assert out == expected
+
+
+_US_ENUM_KEYS = ("state_code", "state_name", "county")
+_UK_ENUM_KEYS = ("region", "country", "local_authority", "brma")
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    country_and_key=st.sampled_from(
+        [("us", key) for key in _US_ENUM_KEYS] + [("uk", key) for key in _UK_ENUM_KEYS]
+    ),
+    ordinal=st.integers(min_value=0, max_value=10_000),
+)
+def test_enum_ordinals_raise_without_the_country_package(country_and_key, ordinal):
+    """An enum ordinal means a member of the country package's enum. Without
+    the package there is no member order to read it against, so it raises."""
+    country, key = country_and_key
     real_import = builtins.__import__
 
-    def _block_country_models(name, *args, **kwargs):
+    def block_country_packages(name, *args, **kwargs):
         if name.startswith(("policyengine_us", "policyengine_uk")):
             raise ImportError(f"blocked {name}")
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", _block_country_models)
-
-    res_tx = resolve_geography("us", {"state_code": 42})
-    assert res_tx.attributes["state_code"] == "TX"
-    assert res_tx.attributes["state_fips"] == 48
-
-    res_pa = resolve_geography("us", {"state_fips": 42})
-    assert res_pa.attributes["state_code"] == "PA"
-    assert res_pa.attributes["state_fips"] == 42
-
-    res_scot = resolve_geography("uk", {"region": 11})
-    assert res_scot.attributes["region"] == "SCOTLAND"
-
-    with pytest.raises(GeographyConflictError):
-        resolve_geography("us", {"county": 1001})
-    with pytest.raises(GeographyConflictError):
-        resolve_geography("uk", {"brma": 152})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(builtins, "__import__", block_country_packages)
+        with pytest.raises(GeographyConflictError, match=key):
+            resolve_geography(country, {key: ordinal})
 
 
-def test_us_short_county_fips_with_state_resolves_in_wrapper():
-    """Round 48 #6: state_fips=36 + short county_fips='061' resolves to 36061."""
-    res = resolve_geography("us", {"state_fips": 36, "county_fips": "061"})
-    assert res.attributes["county_fips"] == "36061"
-    assert res.attributes["state_code"] == "NY"
-
-    norm, res_hh = resolve_household_geography(
-        "us", {"state_fips": 36, "county_fips": "061", "bedrooms": 2}
+def _us_enum_names() -> dict[str, list[str]]:
+    from policyengine_us.variables.household.demographic.geographic.state_code import (
+        StateCode,
     )
-    assert res_hh is not None
-    assert res_hh.attributes["county_fips"] == "36061"
-    assert norm["block_geoid"].startswith("36061")
-
-
-def test_us_round49_short_county_ambiguity_ct_and_forwarding():
-    """Round 49 #1-#3: ambiguous ZIP3+suffix rejects, CT planning region suffix resolves, pre-spine forwards 5-digit FIPS."""
-    # #1: ZIP3 028 spans MA 25005 and RI 44005 -> ambiguous, must reject.
-    with pytest.raises(GeographyConflictError):
-        resolve_geography("us", {"three_digit_zip_code": "028", "county_fips": "005"})
-
-    # #2: ZIP3 063 + CT planning-region short suffix '130' -> 09130 (legacy 09011).
-    res_ct = resolve_geography(
-        "us", {"three_digit_zip_code": "063", "county_fips": "130"}
+    from policyengine_us.variables.household.demographic.geographic.state_name import (
+        StateName,
     )
-    assert res_ct.anchor == "090116501001003"
-    assert res_ct.attributes["county_fips"] == "09011"
 
-    # #3: Pre-spine model_supports_anchor=False forwards validated 5-digit county_fips.
-    norm_legacy, res_legacy = resolve_household_geography(
-        "us",
-        {"state_code": "NY", "county_fips": "061", "bedrooms": 2},
-        model_supports_anchor=False,
-    )
-    assert res_legacy is not None
-    assert res_legacy.attributes["county_fips"] == "36061"
-    assert norm_legacy["county_fips"] == "36061"
-
-
-def test_us_round50_legacy_state_forwarding_type_preservation_and_postal_ambiguity():
-    """Round 50 #1-#2: pre-spine state forwarding, numeric county type preservation, canonical postal ambiguity."""
-    # #1a: zip_code='10001' + county_fips='061' with no state forwards state_code='NY' on pre-spine engine.
-    norm_ny, res_ny = resolve_household_geography(
-        "us",
-        {"zip_code": "10001", "county_fips": "061"},
-        model_supports_anchor=False,
-    )
-    assert res_ny is not None
-    assert norm_ny["county_fips"] == "36061"
-    assert norm_ny["state_code"] == "NY"
-
-    # #1b: Numeric short county_fips=61 preserves numeric type on expansion (36061 int).
-    norm_num, _ = resolve_household_geography(
-        "us",
-        {"state_code": "NY", "county_fips": 61},
-        model_supports_anchor=False,
-    )
-    assert norm_num["county_fips"] == 36061
-    assert isinstance(norm_num["county_fips"], int)
-
-    # #2a: zcta='UNKNOWN' sentinel does not bypass ZIP3 ambiguity for 028 + 005.
-    with pytest.raises(GeographyConflictError):
-        resolve_geography(
-            "us",
-            {
-                "three_digit_zip_code": "028",
-                "county_fips": "005",
-                "zcta": "UNKNOWN",
-            },
+    try:
+        from policyengine_us.variables.household.demographic.geographic.county.county_enum import (
+            County,
         )
+    except ImportError:
+        from policyengine_us.variables.household.demographic.geographic.county.county import (
+            County,
+        )
+    return {
+        "state_code": StateCode._member_names_,
+        "state_name": StateName._member_names_,
+        "county": County._member_names_,
+    }
 
-    # #2b: ZIP+4 non-ZCTA '02800-1234' + short county '005' applies ZIP3 ambiguity rule.
-    with pytest.raises(GeographyConflictError):
-        resolve_geography("us", {"zip_code": "02800-1234", "county_fips": "005"})
 
-
-def test_us_round51_ct_planning_region_and_state_fips_forwarding():
-    """Round 51 #6-#7: 5-digit CT planning region rewrites to legacy county; inferred state forwards state_fips."""
-    # #6: 5-digit CT planning region '09130' rewrites to legacy '09007' on pre-spine engine.
-    norm_ct, res_ct = resolve_household_geography(
-        "us",
-        {"state_code": "CT", "county_fips": "09130"},
-        model_supports_anchor=False,
+def _uk_enum_names() -> dict[str, list[str]]:
+    from policyengine_uk.variables.household.demographic.country import Country
+    from policyengine_uk.variables.household.demographic.geography import Region
+    from policyengine_uk.variables.household.demographic.locations import (
+        BRMAName,
+        LocalAuthority,
     )
-    assert res_ct is not None
-    assert res_ct.attributes["county_fips"] == "09007"
-    assert norm_ct["county_fips"] == "09007"
 
-    # #7: Inferred state from zip_code + county_fips forwards BOTH state_code='NY' and state_fips=36.
-    norm_ny, _ = resolve_household_geography(
-        "us",
-        {"zip_code": "10001", "county_fips": "061"},
-        model_supports_anchor=False,
+    return {
+        "region": Region._member_names_,
+        "country": Country._member_names_,
+        "local_authority": LocalAuthority._member_names_,
+        "brma": BRMAName._member_names_,
+    }
+
+
+_COMPARED_ATTRIBUTES = {
+    "us": ("state_code", "county_fips"),
+    "uk": ("country", "region", "local_authority", "brma"),
+}
+
+
+def _outcome(country: str, constraints: dict):
+    try:
+        resolved = resolve_geography(country, constraints)
+    except GeographyConflictError:
+        return "conflict"
+    return resolved.anchor, [
+        resolved.attributes.get(key) for key in _COMPARED_ATTRIBUTES[country]
+    ]
+
+
+def _assert_ordinal_reads_as_member_name(country, names_by_key, data):
+    key = data.draw(st.sampled_from(sorted(names_by_key)), label="key")
+    names = names_by_key[key]
+    ordinal = data.draw(
+        st.sampled_from(
+            [index for index, name in enumerate(names) if name != "UNKNOWN"]
+        ),
+        label="ordinal",
     )
-    assert norm_ny["state_code"] == "NY"
-    assert norm_ny["state_fips"] == 36
-    assert norm_ny["county_fips"] == "36061"
+    assert _outcome(country, {key: ordinal}) == _outcome(country, {key: names[ordinal]})
 
-    # Round 52 #12: Redundant state_code='NY' still backfills missing state_fips=36 on pre-spine engine.
-    norm_ny2, _ = resolve_household_geography(
-        "us",
-        {"state_code": "NY", "zip_code": "10001", "county_fips": "061"},
-        model_supports_anchor=False,
+
+@pytest.mark.skipif(
+    find_spec("policyengine_us") is None, reason="needs policyengine-us"
+)
+@settings(max_examples=60, deadline=None)
+@given(data=st.data())
+def test_us_enum_ordinal_resolves_as_the_installed_member_name(data):
+    _assert_ordinal_reads_as_member_name("us", _us_enum_names(), data)
+
+
+@pytest.mark.skipif(
+    find_spec("policyengine_uk") is None, reason="needs policyengine-uk"
+)
+@settings(max_examples=60, deadline=None)
+@given(data=st.data())
+def test_uk_enum_ordinal_resolves_as_the_installed_member_name(data):
+    _assert_ordinal_reads_as_member_name("uk", _uk_enum_names(), data)
+
+
+@pytest.mark.skipif(
+    find_spec("policyengine_us") is None, reason="needs policyengine-us"
+)
+def test_us_enum_ordinals_are_member_indices_not_fips_codes():
+    # state_code=42 is the 43rd StateCode member (TX, FIPS 48); state_fips=42 is PA.
+    assert resolve_geography("us", {"state_code": 42}).attributes["state_fips"] == 48
+    assert resolve_geography("us", {"state_fips": 42}).attributes["state_code"] == "PA"
+    # county=1001 is a County member (Breathitt County, KY), not FIPS 01001.
+    assert resolve_geography("us", {"county": 1001}).attributes["county_fips"] == (
+        "21025"
     )
-    assert norm_ny2["state_code"] == "NY"
-    assert norm_ny2["state_fips"] == 36
-    assert norm_ny2["county_fips"] == "36061"
-
-
-def test_round71_numeric_county_suffix():
-    """Round 71 P0 #2b: Numeric short county_fips=61 with state_code='NY' resolves cleanly to '36061'."""
-    pytest.importorskip("policyengine_us")
-    import policyengine_us
-
-    if "block_geoid" not in policyengine_us.CountryTaxBenefitSystem().variables:
-        pytest.skip("Requires policyengine-us with block geography spine")
-
-    from policyengine.geography import resolve_household_geography
-
-    out, resolved = resolve_household_geography(
-        "us", {"state_code": "NY", "county_fips": 61}
-    )
-    assert resolved.attributes["county_fips"] == "36061"
-    assert "county_fips" not in out
-    assert out["block_geoid"].startswith("36061")

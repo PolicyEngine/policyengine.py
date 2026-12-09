@@ -19,151 +19,6 @@ from microcosm.geo import (
     lookup,
 )
 
-_US_STATE_CODE_ENUM_NAMES: tuple[str, ...] = (
-    "AL",
-    "AK",
-    "AZ",
-    "AR",
-    "CA",
-    "CO",
-    "CT",
-    "DE",
-    "FL",
-    "GA",
-    "HI",
-    "ID",
-    "IL",
-    "IN",
-    "IA",
-    "KS",
-    "KY",
-    "LA",
-    "ME",
-    "MD",
-    "MA",
-    "MI",
-    "MN",
-    "MS",
-    "MO",
-    "MT",
-    "NE",
-    "NV",
-    "NH",
-    "NJ",
-    "NM",
-    "NY",
-    "NC",
-    "ND",
-    "OH",
-    "OK",
-    "OR",
-    "PA",
-    "RI",
-    "SC",
-    "SD",
-    "TN",
-    "TX",
-    "UT",
-    "VT",
-    "VA",
-    "WA",
-    "WV",
-    "WI",
-    "WY",
-    "DC",
-    "GU",
-    "MP",
-    "PW",
-    "PR",
-    "VI",
-    "AA",
-    "AE",
-    "AP",
-)
-_US_STATE_NAME_ENUM_NAMES: tuple[str, ...] = (
-    "AL",
-    "AK",
-    "AZ",
-    "AR",
-    "CA",
-    "CO",
-    "CT",
-    "DC",
-    "DE",
-    "FL",
-    "GA",
-    "HI",
-    "ID",
-    "IL",
-    "IN",
-    "IA",
-    "KS",
-    "KY",
-    "LA",
-    "ME",
-    "MD",
-    "MA",
-    "MI",
-    "MN",
-    "MS",
-    "MO",
-    "MT",
-    "NE",
-    "NV",
-    "NH",
-    "NJ",
-    "NM",
-    "NY",
-    "NC",
-    "ND",
-    "OH",
-    "OK",
-    "OR",
-    "PA",
-    "RI",
-    "SC",
-    "SD",
-    "TN",
-    "TX",
-    "UT",
-    "VT",
-    "VA",
-    "WA",
-    "WV",
-    "WI",
-    "WY",
-    "GU",
-    "MP",
-    "PW",
-    "PR",
-    "VI",
-    "AA",
-    "AE",
-    "AP",
-)
-_UK_REGION_ENUM_NAMES: tuple[str, ...] = (
-    "UNKNOWN",
-    "NORTH_EAST",
-    "NORTH_WEST",
-    "YORKSHIRE",
-    "EAST_MIDLANDS",
-    "WEST_MIDLANDS",
-    "EAST_OF_ENGLAND",
-    "LONDON",
-    "SOUTH_EAST",
-    "SOUTH_WEST",
-    "WALES",
-    "SCOTLAND",
-    "NORTHERN_IRELAND",
-)
-_UK_COUNTRY_ENUM_NAMES: tuple[str, ...] = (
-    "ENGLAND",
-    "NORTHERN_IRELAND",
-    "SCOTLAND",
-    "WALES",
-    "UNKNOWN",
-)
-
 
 def _decode_country_enum_constraints(
     country: str, constraints: Mapping[str, Any]
@@ -171,11 +26,11 @@ def _decode_country_enum_constraints(
     """Decode native numeric Enum indices for US/UK country models before resolution.
 
     Preserves numeric FIPS semantics for ``state_fips`` and ``county_fips``.
-    Decodes ``state_code``, ``state_name``, ``region``, and ``country`` ordinals
-    even when optional country-model packages are not installed, and raises
-    :class:`GeographyConflictError` rather than silently misinterpreting a
-    numeric ``county``/``brma``/``local_authority`` ordinal if its enum table
-    is unavailable.
+    Enum ordinals (``state_code``, ``state_name``, ``county``, ``region``,
+    ``country``, ``local_authority``, ``brma``) are decoded with the installed
+    country package's own enum classes. Without that package an ordinal has no
+    meaning here, so it raises :class:`GeographyConflictError` rather than
+    being read against a copy of another package's member order.
     """
     import numbers
 
@@ -197,7 +52,7 @@ def _decode_country_enum_constraints(
             if not (isinstance(raw, numbers.Integral) and not isinstance(raw, bool)):
                 continue
             idx = int(raw)
-            names: tuple[str, ...] | list[str] | None = None
+            names: list[str] | None = None
             try:
                 if key == "state_code":
                     from policyengine_us.variables.household.demographic.geographic.state_code import (
@@ -222,15 +77,15 @@ def _decode_country_enum_constraints(
                         )
                     names = enum_cls._member_names_
             except ImportError:
-                if key == "state_code":
-                    names = _US_STATE_CODE_ENUM_NAMES
-                elif key == "state_name":
-                    names = _US_STATE_NAME_ENUM_NAMES
-                else:
-                    raise GeographyConflictError(
-                        f"Cannot decode numeric {key}={raw!r} without policyengine-us "
-                        f"installed; pass a county name string or 5-digit county_fips."
-                    ) from None
+                hint = (
+                    "a county name string or 5-digit county_fips"
+                    if key == "county"
+                    else f"a {key} string"
+                )
+                raise GeographyConflictError(
+                    f"Cannot decode numeric {key}={raw!r} without policyengine-us "
+                    f"installed; pass {hint}."
+                ) from None
             if 0 <= idx < len(names):
                 decoded[key] = (
                     None if key == "county" and names[idx] == "UNKNOWN" else names[idx]
@@ -254,10 +109,7 @@ def _decode_country_enum_constraints(
             and not isinstance(decoded[k], bool)
             for k in uk_enum_keys
         ):
-            uk_tables: dict[str, tuple[str, ...] | list[str]] = {
-                "region": _UK_REGION_ENUM_NAMES,
-                "country": _UK_COUNTRY_ENUM_NAMES,
-            }
+            uk_tables: dict[str, list[str]] = {}
             try:
                 from policyengine_uk.variables.household.demographic.country import (
                     Country,
