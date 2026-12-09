@@ -98,7 +98,11 @@ class PolicyEngineUKDataset(Dataset):
     metadata: dict[str, Any] = Field(default_factory=dict)
     """Records about how an output was calculated, such as the capital gains
     realisation response a run applied (see ``capital_gains_responses``).
-    ``save()`` writes them into the file and ``load()`` reads them back."""
+    ``save()`` writes them into the file and ``load()`` reads them back.
+    The ISA income contracts (``ISA_INCOME_CONTRACT_KEY`` and
+    ``DATA_YEAR_ISA_INCOME_CONTRACT_KEY``) belong to the tables: ``load()``
+    replaces them with the file's, removing any the file lacks, and a
+    contract of None records nothing."""
 
     def model_post_init(self, __context):
         """Called after Pydantic initialization.
@@ -177,8 +181,9 @@ class PolicyEngineUKDataset(Dataset):
                 _put_year_data(store, self.data_year_data, DATA_YEAR_TABLE_PREFIX)
             if RECORD_KEY in self.metadata:
                 write_record(store, self.metadata[RECORD_KEY])
+            # A contract of None records nothing, so no key is written for it.
             for key, file_key in _ISA_INCOME_CONTRACT_FILE_KEYS.items():
-                if key in self.metadata:
+                if self.metadata.get(key) is not None:
                     store.put(
                         file_key,
                         pd.Series([json.dumps(self.metadata[key], sort_keys=True)]),
@@ -201,9 +206,13 @@ class PolicyEngineUKDataset(Dataset):
             record = read_record(store)
             if record is not None:
                 self.metadata[RECORD_KEY] = record
+            # The contracts belong to the tables just read: a file without one
+            # clears any contract an earlier load or the caller left here.
             for key, file_key in _ISA_INCOME_CONTRACT_FILE_KEYS.items():
                 if f"/{file_key}" in keys:
                     self.metadata[key] = json.loads(store[file_key].iloc[0])
+                else:
+                    self.metadata.pop(key, None)
             self.data_year = (
                 int(store[DATA_YEAR_KEY].iloc[0])
                 if f"/{DATA_YEAR_KEY}" in keys

@@ -371,8 +371,9 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
     policyengine-uk's projection exclude it; without the contract
     policyengine-uk would read them as including it and take it out again.
     A dataset that records neither, such as one built in memory, gets
-    policyengine-uk's default for tables without a contract. A projected
-    dataset that records only one of the two is refused.
+    policyengine-uk's default for tables without a contract. A key holding
+    None records no contract. A projected dataset that records only one of
+    the two is refused.
     """
     from policyengine_uk.data import UKMultiYearDataset, UKSingleYearDataset
 
@@ -405,10 +406,12 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
             "simulated. Run the year file it came from, or set data_year=None "
             f"to treat its tables as observed data for {year}."
         )
+    # None records no contract: policyengine-uk applies its default to it,
+    # as to an absent key.
     recorded = [
         key
         for key in (ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY)
-        if key in dataset.metadata
+        if dataset.metadata.get(key) is not None
     ]
     if len(recorded) == 1:
         raise ValueError(
