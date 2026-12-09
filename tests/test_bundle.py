@@ -12,7 +12,7 @@ from policyengine.provenance.manifest import get_release_manifest
 
 #: The one policyengine-core release both country models install with. It
 #: carries 3.37's faster calculations (plain arrays inside formulas, parameter
-#: children built when first read), and policyengine-uk is qualified on it.
+#: children built when first read).
 PINNED_CORE_VERSION = "3.43.0"
 
 
