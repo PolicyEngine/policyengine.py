@@ -189,144 +189,13 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
         if dataset.data is None:
             dataset.load()
 
-        pre_matched_observed = None
         # Apply regional scoping if specified
         if simulation.scoping_strategy:
-            from policyengine.core.scoping_strategy import (
-                RegionGroupStrategy,
-                RowFilterStrategy,
-                scoping_requested_columns,
+            scoped_data = simulation.scoping_strategy.apply(
+                entity_data=dataset.data.entity_data,
+                group_entities=UK_GROUP_ENTITIES,
+                year=dataset.year,
             )
-            from policyengine.utils.entity_utils import (
-                _filter_dataset_by_household_ids_with_indices,
-                _match_id_positions,
-            )
-
-            orig_entity_data = dataset.data.entity_data
-            full_matched_obs = None
-            if (
-                dataset.data_year is not None
-                and int(dataset.data_year) < int(dataset.year)
-                and dataset.data_year_data is not None
-            ):
-                # Validate and align observed tables against the FULL unscoped
-                # simulated tables BEFORE scoping so sibling rows are never lost
-                # (preventing false rejections on valid ID drift and preventing
-                # false acceptance of swapped memberships).
-                full_matched_obs = _match_records(
-                    dataset.data_year_data.entity_data,
-                    orig_entity_data,
-                    data_year=int(dataset.data_year),
-                    year=int(dataset.year),
-                )
-            kept_indices_by_entity = None
-            if isinstance(
-                simulation.scoping_strategy, (RowFilterStrategy, RegionGroupStrategy)
-            ):
-                requested_cols = scoping_requested_columns(simulation.scoping_strategy)
-                entity_data_for_scoping = orig_entity_data
-                strategy_for_scoping = simulation.scoping_strategy
-                hh_for_scoping = orig_entity_data.get("household")
-                if hh_for_scoping is not None and len(hh_for_scoping) > 0:
-                    try:
-                        from policyengine_uk.utils.oa_resolver import (
-                            reconcile_uk_household_frame_for_scoping,
-                        )
-                    except ImportError:
-                        reconcile_uk_household_frame_for_scoping = None
-
-                    if reconcile_uk_household_frame_for_scoping is not None:
-                        obs_hh_df = (
-                            pd.DataFrame(dataset.data_year_data.household)
-                            if (
-                                dataset.data_year is not None
-                                and int(dataset.data_year) != int(dataset.year)
-                                and dataset.data_year_data is not None
-                            )
-                            else None
-                        )
-                        from policyengine_uk.system import system as uk_system
-
-                        from policyengine.core.scoping_strategy import (
-                            normalize_enum_scoping_inputs,
-                        )
-
-                        hh_reconciled = reconcile_uk_household_frame_for_scoping(
-                            hh_for_scoping,
-                            int(dataset.year),
-                            requested_cols,
-                            obs_hh_df=obs_hh_df,
-                            obs_year=dataset.data_year,
-                        )
-                        strategy_for_scoping, hh_reconciled = (
-                            normalize_enum_scoping_inputs(
-                                simulation.scoping_strategy,
-                                hh_reconciled,
-                                uk_system.variables,
-                                column_aliases={"region_name": "region"},
-                            )
-                        )
-                        entity_data_for_scoping = {
-                            **orig_entity_data,
-                            "household": hh_reconciled,
-                        }
-                scoped_filtered = strategy_for_scoping.apply(
-                    entity_data=entity_data_for_scoping,
-                    group_entities=UK_GROUP_ENTITIES,
-                    year=dataset.year,
-                )
-                keep_ids = set(
-                    pd.DataFrame(scoped_filtered["household"])["household_id"].values
-                )
-                scoped_data, kept_indices_by_entity = (
-                    _filter_dataset_by_household_ids_with_indices(
-                        orig_entity_data,
-                        UK_GROUP_ENTITIES,
-                        keep_ids,
-                    )
-                )
-            else:
-                scoped_data = simulation.scoping_strategy.apply(
-                    entity_data=orig_entity_data,
-                    group_entities=UK_GROUP_ENTITIES,
-                    year=dataset.year,
-                )
-            if full_matched_obs is not None:
-                if kept_indices_by_entity is not None:
-                    pre_matched_observed = {
-                        entity: full_matched_obs[entity]
-                        .iloc[kept_indices_by_entity[entity]]
-                        .reset_index(drop=True)
-                        .copy()
-                        for entity in UK_ENTITY_ID_COLUMNS
-                    }
-                else:
-                    sliced_obs = {}
-                    all_ok = True
-                    for entity, id_col in UK_ENTITY_ID_COLUMNS.items():
-                        orig_ids = (
-                            pd.DataFrame(orig_entity_data[entity])[id_col]
-                            .to_numpy()
-                            .tolist()
-                        )
-                        sc_ids = (
-                            pd.DataFrame(scoped_data[entity])[id_col]
-                            .to_numpy()
-                            .tolist()
-                        )
-                        pos = _match_id_positions(orig_ids, sc_ids)
-                        if (pos >= 0).all():
-                            sliced_obs[entity] = (
-                                full_matched_obs[entity]
-                                .iloc[pos]
-                                .reset_index(drop=True)
-                                .copy()
-                            )
-                        else:
-                            all_ok = False
-                            break
-                    if all_ok:
-                        pre_matched_observed = sliced_obs
             dataset = PolicyEngineUKDataset(
                 id=dataset.id + "_scoped",
                 name=dataset.name,
@@ -374,10 +243,7 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
         # _policyengine_uk_input gives this run fresh tables, so enum
         # encoding cannot mutate the caller's dataset.
         microsim = Microsimulation(
-            dataset=_policyengine_uk_input(
-                dataset, pre_matched_observed=pre_matched_observed
-            ),
-            reform=reform_dict,
+            dataset=_policyengine_uk_input(dataset), reform=reform_dict
         )
 
         # Each step on the built simulation ends by dropping the values it
@@ -419,28 +285,9 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 ).values
 
         household_input_df = pd.DataFrame(dataset.data.household)
-        has_oa_spine = "oa_code" in microsim.tax_benefit_system.variables
-        uk_passthrough_model_vars = {
-            "oa_code": "oa_code",
-            "lsoa_code": "lsoa_code",
-            "msoa_code": "msoa_code",
-            "constituency_code_oa": "constituency_code",
-            "la_code_oa": "local_authority_code",
-            "region_code_oa": "region_code",
-            "region": "region",
-        }
         for column in UK_HOUSEHOLD_PASSTHROUGH_COLUMNS:
             if column in household_input_df.columns and column not in data["household"]:
-                model_var = uk_passthrough_model_vars.get(column, column)
-                if has_oa_spine and model_var in microsim.tax_benefit_system.variables:
-                    calc_vals = microsim.calculate(
-                        model_var, period=simulation.dataset.year, map_to="household"
-                    ).values
-                    if hasattr(calc_vals, "decode_to_str"):
-                        calc_vals = calc_vals.decode_to_str()
-                    data["household"][column] = calc_vals
-                else:
-                    data["household"][column] = household_input_df[column].values
+                data["household"][column] = household_input_df[column].values
 
         data["person"] = MicroDataFrame(data["person"], weights="person_weight")
         data["benunit"] = MicroDataFrame(data["benunit"], weights="benunit_weight")
@@ -493,11 +340,7 @@ def _apply_step(step, microsim) -> None:
         microsim.drop_computed_arrays()
 
 
-def _policyengine_uk_input(
-    dataset: PolicyEngineUKDataset,
-    *,
-    pre_matched_observed: Optional[dict[str, pd.DataFrame]] = None,
-):
+def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
     """Build the policyengine-uk dataset a run of ``dataset`` simulates.
 
     policyengine-uk takes the first year of its dataset as observed data:
@@ -549,15 +392,11 @@ def _policyengine_uk_input(
             "simulated. Run the year file it came from, or set data_year=None "
             f"to treat its tables as observed data for {year}."
         )
-    observed_tables = (
-        {entity: df.copy() for entity, df in pre_matched_observed.items()}
-        if pre_matched_observed is not None
-        else _match_records(
-            dataset.data_year_data.entity_data,
-            dataset.data.entity_data,
-            data_year=data_year,
-            year=year,
-        )
+    observed_tables = _match_records(
+        dataset.data_year_data.entity_data,
+        dataset.data.entity_data,
+        data_year=data_year,
+        year=year,
     )
     # Person and benefit-unit weights are policyengine.py's additions to the
     # tables; a direct run calculates them from household weights. Kept as

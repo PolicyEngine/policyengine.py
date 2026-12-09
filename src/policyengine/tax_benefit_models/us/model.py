@@ -226,71 +226,8 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         validate_policyengine_inputs(tables)
         if simulation.scoping_strategy is None:
             return tables
-        from policyengine.core.scoping_strategy import (
-            RegionGroupStrategy,
-            RowFilterStrategy,
-            normalize_enum_scoping_inputs,
-            scoping_requested_columns,
-        )
-        from policyengine.utils.entity_utils import filter_dataset_by_household_ids
-
-        if not isinstance(
-            simulation.scoping_strategy, (RowFilterStrategy, RegionGroupStrategy)
-        ):
-            return simulation.scoping_strategy.apply(
-                entity_data=tables,
-                group_entities=US_GROUP_ENTITIES,
-                year=dataset.year,
-            )
-
-        requested_cols = scoping_requested_columns(simulation.scoping_strategy)
-        tables_for_scoping = tables
-        strategy_for_scoping = simulation.scoping_strategy
-        hh_for_scoping = tables.get("household")
-        if hh_for_scoping is not None and len(hh_for_scoping) > 0:
-            try:
-                from policyengine_us.system import system as us_system
-                from policyengine_us.tools.geography.block_resolver import (
-                    reconcile_us_household_frame_for_scoping,
-                )
-            except ImportError:
-                us_system = None
-                reconcile_us_household_frame_for_scoping = None
-
-            if reconcile_us_household_frame_for_scoping is not None:
-                reconcile_cols = (
-                    set(requested_cols) | {"state_fips"}
-                    if "puma" in requested_cols
-                    else requested_cols
-                )
-                hh_reconciled = reconcile_us_household_frame_for_scoping(
-                    hh_for_scoping,
-                    int(dataset.year),
-                    reconcile_cols,
-                )
-                if us_system is not None:
-                    strategy_for_scoping, hh_reconciled = normalize_enum_scoping_inputs(
-                        strategy_for_scoping,
-                        hh_reconciled,
-                        us_system.variables,
-                    )
-                tables_for_scoping = {
-                    **tables,
-                    "household": hh_reconciled,
-                }
-
-        scoped_filtered = strategy_for_scoping.apply(
-            entity_data=tables_for_scoping,
-            group_entities=US_GROUP_ENTITIES,
-            year=dataset.year,
-        )
-        keep_ids = set(
-            pd.DataFrame(scoped_filtered["household"])["household_id"].values
-        )
-        return filter_dataset_by_household_ids(
-            tables,
-            US_GROUP_ENTITIES,
-            keep_ids,
+        return simulation.scoping_strategy.apply(
+            entity_data=tables, group_entities=US_GROUP_ENTITIES, year=dataset.year
         )
 
     def _output_cache_identity(
@@ -764,95 +701,37 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         stored_tables = {}
         stored_inputs: list[str] = []
-        microsim._loading_dataset = True
-        try:
-            for entity_name, entity_df in [
-                ("person", dataset.data.person),
-                ("household", dataset.data.household),
-                ("spm_unit", dataset.data.spm_unit),
-                ("family", dataset.data.family),
-                ("tax_unit", dataset.data.tax_unit),
-                ("marital_unit", dataset.data.marital_unit),
-            ]:
-                df = pd.DataFrame(entity_df).set_index(f"{entity_name}_id", drop=False)
-                df = df.loc[microsim.populations[entity_name].ids]
-                stored_tables[entity_name] = df
-                # Declaring population IDs does not populate the live ID variables:
-                # person_id would otherwise calculate a new regional row number.
-                # Keep the native inputs for ID-keyed formulas as well as structure.
-                live_ids = {f"{entity_name}_id": f"{entity_name}_id"}
-                if entity_name == "person":
-                    live_ids.update(
-                        person_household_id=household_id_col,
-                        person_marital_unit_id=marital_unit_id_col,
-                        person_family_id=family_id_col,
-                        person_spm_unit_id=spm_unit_id_col,
-                        person_tax_unit_id=tax_unit_id_col,
-                    )
-                for live_name, column in live_ids.items():
-                    if live_name in system.variables:
-                        microsim.set_input(live_name, dataset.year, df[column].values)
-                        stored_inputs.append(live_name)
-                for column in df.columns:
-                    if (
-                        column not in _POPULATION_ID_COLUMNS
-                        and column in system.variables
-                    ):
-                        col_values = df[column].values
-                        if entity_name == "household" and column.startswith("in_"):
-                            from microcosm.geo.countries.us import _parse_bool_flag
-
-                            col_series = df[column]
-                            is_bool_col = pd.api.types.is_bool_dtype(col_series.dtype)
-                            na_mask = pd.isna(col_series).to_numpy()
-                            if na_mask.any():
-                                null_map = getattr(
-                                    microsim, "_dataset_null_flag_rows", None
-                                )
-                                if null_map is None:
-                                    null_map = {}
-                                    microsim._dataset_null_flag_rows = null_map
-                                null_map[(str(dataset.year), str(column))] = set(
-                                    np.flatnonzero(na_mask).tolist()
-                                )
-                            if na_mask.any() or not is_bool_col:
-                                obj_vals = col_series.to_numpy(
-                                    dtype=object, na_value=None
-                                ).tolist()
-                                parsed_flags = []
-                                for is_na, v in zip(na_mask.tolist(), obj_vals):
-                                    if is_na:
-                                        parsed_flags.append(False)
-                                    else:
-                                        if (
-                                            isinstance(v, (float, np.floating))
-                                            and np.isfinite(v)
-                                            and v in (0.0, 1.0)
-                                        ):
-                                            v = int(v)
-                                        parsed_flags.append(
-                                            _parse_bool_flag(str(column), v)
-                                        )
-                                col_values = np.array(parsed_flags, dtype=bool)
-                        microsim.set_input(column, dataset.year, col_values)
-                        stored_inputs.append(column)
-
-            try:
-                from policyengine_us.tools.geography.block_resolver import (
-                    reconcile_dataset_geography,
+        for entity_name, entity_df in [
+            ("person", dataset.data.person),
+            ("household", dataset.data.household),
+            ("spm_unit", dataset.data.spm_unit),
+            ("family", dataset.data.family),
+            ("tax_unit", dataset.data.tax_unit),
+            ("marital_unit", dataset.data.marital_unit),
+        ]:
+            df = pd.DataFrame(entity_df).set_index(f"{entity_name}_id", drop=False)
+            df = df.loc[microsim.populations[entity_name].ids]
+            stored_tables[entity_name] = df
+            # Declaring population IDs does not populate the live ID variables:
+            # person_id would otherwise calculate a new regional row number.
+            # Keep the native inputs for ID-keyed formulas as well as structure.
+            live_ids = {f"{entity_name}_id": f"{entity_name}_id"}
+            if entity_name == "person":
+                live_ids.update(
+                    person_household_id=household_id_col,
+                    person_marital_unit_id=marital_unit_id_col,
+                    person_family_id=family_id_col,
+                    person_spm_unit_id=spm_unit_id_col,
+                    person_tax_unit_id=tax_unit_id_col,
                 )
-
-                reconcile_dataset_geography(microsim)
-                if (
-                    "block_geoid" in system.variables
-                    and "block_geoid" not in stored_inputs
-                    and microsim.get_holder("block_geoid").get_known_periods()
-                ):
-                    stored_inputs.append("block_geoid")
-            except ImportError:
-                pass
-        finally:
-            microsim._loading_dataset = False
+            for live_name, column in live_ids.items():
+                if live_name in system.variables:
+                    microsim.set_input(live_name, dataset.year, df[column].values)
+                    stored_inputs.append(live_name)
+            for column in df.columns:
+                if column not in _POPULATION_ID_COLUMNS and column in system.variables:
+                    microsim.set_input(column, dataset.year, df[column].values)
+                    stored_inputs.append(column)
 
         # policyengine-core lists ``input_variables`` only at construction, and
         # this simulation was constructed empty. ``marginal_tax_rate`` (and

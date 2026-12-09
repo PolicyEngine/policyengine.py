@@ -6,14 +6,8 @@ import hashlib
 
 import pandas as pd
 
-from policyengine.core.scoping_strategy import (
-    RowFilterStrategy,
-    scoping_requested_columns,
-)
-from policyengine.utils.entity_utils import (
-    _resolve_id_column,
-    filter_dataset_by_household_ids,
-)
+from policyengine.core.scoping_strategy import RowFilterStrategy
+from policyengine.utils.entity_utils import _resolve_id_column
 
 GROUPS = ("household", "tax_unit", "spm_unit", "family", "marital_unit")
 ENTITIES = ("person", *GROUPS)
@@ -46,16 +40,6 @@ def scope_native_history(dataset, strategy: RowFilterStrategy, variables=None):
     reference_memberships = None
     eternity_inputs = {}
     receipt_years = {}
-    requested_cols = scoping_requested_columns(strategy)
-    multi_year_hh = {
-        int(yr): getattr(s, "household") for yr, s in dataset.datasets.items()
-    }
-    try:
-        from policyengine_us.tools.geography.block_resolver import (
-            reconcile_us_household_frame_for_scoping,
-        )
-    except ImportError:
-        reconcile_us_household_frame_for_scoping = None
     for year, single in sorted(dataset.datasets.items()):
         tables = {entity: getattr(single, entity) for entity in ENTITIES}
         for entity, table in tables.items():
@@ -90,39 +74,7 @@ def scope_native_history(dataset, strategy: RowFilterStrategy, variables=None):
             ):
                 raise ValueError(f"Managed scoping requires household-closed {group}s.")
 
-        tables_for_filter = tables
-        strategy_for_filter = strategy
-        if reconcile_us_household_frame_for_scoping is not None:
-            from policyengine_us.system import system as us_system
-
-            from policyengine.core.scoping_strategy import (
-                normalize_enum_scoping_inputs,
-            )
-
-            reconcile_cols = (
-                set(requested_cols) | {"state_fips"}
-                if "puma" in requested_cols
-                else requested_cols
-            )
-            hh_reconciled = reconcile_us_household_frame_for_scoping(
-                tables["household"],
-                int(year),
-                reconcile_cols,
-                multi_year_hh=multi_year_hh,
-            )
-            strategy_for_filter, hh_reconciled = normalize_enum_scoping_inputs(
-                strategy,
-                hh_reconciled,
-                us_system.variables,
-            )
-            tables_for_filter = {**tables, "household": hh_reconciled}
-        scoped_filtered = strategy_for_filter.apply(
-            tables_for_filter, list(GROUPS), int(year)
-        )
-        keep_ids = set(
-            pd.DataFrame(scoped_filtered["household"])["household_id"].values
-        )
-        scoped = filter_dataset_by_household_ids(tables, list(GROUPS), keep_ids)
+        scoped = strategy.apply(tables, list(GROUPS), int(year))
         # RowFilterStrategy's temporary MicroDataFrame metadata never supplies
         # statistical weights here. Keep only the original table columns.
         scoped = {entity: pd.DataFrame(scoped[entity]).copy() for entity in ENTITIES}
