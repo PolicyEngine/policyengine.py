@@ -1057,3 +1057,53 @@ def test_each_set_of_tables_keeps_its_own_isa_income_contract(
         [gross_by_id[int(person_id)] for person_id in data_year_person["person_id"]],
     )
     _assert_matches_direct(_run(mixed), isa_direct, 2026)
+
+
+@pytest.mark.parametrize(
+    "unrecorded",
+    [
+        (DATA_YEAR_ISA_INCOME_CONTRACT_KEY,),
+        (ISA_INCOME_CONTRACT_KEY,),
+        (ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY),
+    ],
+)
+def test_refusal_names_each_missing_isa_income_contract_and_its_tables_year(
+    isa_source, isa_year_files, tmp_path, unrecorded
+):
+    """load_datasets names each ISA income contract a year file lacks, with the
+    year of the tables it covers, and no contract the file records. save()
+    writes each file from a dataset holding None for the contracts left out."""
+    projected = isa_year_files["isa_uk_2024_2026"]
+    path = tmp_path / Path(projected.filepath).name
+    PolicyEngineUKDataset(
+        name="contracts left out",
+        description="contracts left out",
+        filepath=str(path),
+        year=2026,
+        data=projected.data,
+        data_year=DATA_YEAR,
+        data_year_data=projected.data_year_data,
+        metadata={
+            key: None if key in unrecorded else contract
+            for key, contract in projected.metadata.items()
+        },
+    ).save()
+
+    with pytest.raises(ValueError, match="no recorded ISA income contract") as refused:
+        load_datasets(datasets=[isa_source], years=[2026], data_folder=str(tmp_path))
+
+    message = str(refused.value)
+    for key, file_key, tables_year in (
+        (ISA_INCOME_CONTRACT_KEY, ISA_INCOME_CONTRACT_FILE_KEY, 2026),
+        (
+            DATA_YEAR_ISA_INCOME_CONTRACT_KEY,
+            DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY,
+            DATA_YEAR,
+        ),
+    ):
+        assert (f"its {tables_year} tables ({file_key})" in message) == (
+            key in unrecorded
+        ), "the refusal did not name each missing contract with its tables' year"
+    assert "so it was written before" not in message, (
+        "the refusal said this file predates the contracts"
+    )
