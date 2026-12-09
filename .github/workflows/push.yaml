@@ -53,8 +53,10 @@ jobs:
     # cancelled before Versioning, so nothing was released (#640). By early
     # Nov, pull-request runs on 3.11-3.13 took 65 to 90 minutes and were often
     # cancelled at 90 (#736); with the UK pin on policyengine-uk 2.165.1, up to
-    # 105 (#731). Matches the pull-request Test job (#631).
-    timeout-minutes: 150
+    # 105 (#731). On 7-8 Dec, push runs on 3.11 took up to 140 minutes and
+    # pull-request runs up to 148 (#808). Matches the pull-request Test job
+    # (#631).
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
