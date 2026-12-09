@@ -133,10 +133,11 @@ and county anchor (e.g. Alameda County `06001` for California) recorded in
 `provenance["geography"]`; pre-spine models without block resolution raise
 `SPM_GEOGRAPHY_REQUIRED` on state-only inputs. Non-text (e.g. integer)
 `county_fips` inputs still raise `SPM_GEOGRAPHY_REQUIRED`, incompatible or
-unknown geographic inputs raise `GeographyConflictError`, unknown SPM areas
-raise `SPM_GEOGRAPHY_UNAVAILABLE`, and a measured unit with no classified adult
-raises `SPM_COMPOSITION_REQUIRED`. These are calculator `SPMInputError`
-exceptions with `code` and `to_dict()` attributes.
+unknown geographic inputs, including a one- to three-digit `county_fips` (a
+county number without its state), raise `GeographyConflictError`, unknown SPM
+areas raise `SPM_GEOGRAPHY_UNAVAILABLE`, and a measured unit with no
+classified adult raises `SPM_COMPOSITION_REQUIRED`. These are calculator
+`SPMInputError` exceptions with `code` and `to_dict()` attributes.
 Geography is checked when an SPM-dependent formula runs, and only for the units
 whose result depends on the measurement. SPM measurement itself — thresholds,
 the geographic factor and SPM poverty — always requires this choice. The

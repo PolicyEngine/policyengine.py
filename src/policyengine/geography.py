@@ -157,11 +157,14 @@ def _decode_country_enum_constraints(
 def resolve_geography(
     country: str, constraints: Mapping[str, Any]
 ) -> ResolvedGeography:
-    """Resolve coarse or exact geographic constraints for ``country`` ('us'/'uk')."""
+    """Resolve coarse or exact geographic constraints for ``country`` ('us'/'uk').
+
+    A US ``county_fips`` is the 5-digit state and county code. A county number
+    without its state (1-3 digits) is not expanded from sibling fields; it
+    raises :class:`GeographyConflictError`.
+    """
     resolver = _get_country_resolver(country)
     decoded = _decode_country_enum_constraints(country, constraints)
-    if country.lower() == "us" and "county_fips" in decoded:
-        decoded = _expand_us_short_county(decoded, resolver)
     return resolver.resolve(decoded)
 
 
@@ -263,165 +266,6 @@ def _get_country_resolver(country: str):
     return get_resolver(country)
 
 
-def _expand_us_short_county(
-    constraints: dict[str, Any], resolver: Any
-) -> dict[str, Any]:
-    """Expand a 1-3 digit US county_fips using state or sibling constraints."""
-    raw_cf = constraints.get("county_fips")
-    if raw_cf is None or isinstance(raw_cf, bool):
-        return constraints
-    s = (raw_cf.decode("utf-8") if isinstance(raw_cf, bytes) else str(raw_cf)).strip()
-    if "." in s:
-        head, _, tail = s.partition(".")
-        if head.isascii() and head.isdigit() and tail and set(tail) == {"0"}:
-            s = head
-    if not (1 <= len(s) <= 3 and s.isascii() and s.isdigit() and int(s) > 0):
-        return constraints
-    suf_i = int(s)
-    from microcosm.geo.countries.us import (
-        CT_PLANNING_REGION_TO_LEGACY_COUNTY_FIPS,
-        OUTLYING_TERRITORY_COUNTY_FIPS,
-        STATE_CODE_TO_FIPS,
-        STATE_FULL_NAME_TO_FIPS,
-        _known_zcta_set,
-        _unpopulated_zcta_jurisdictions,
-        load_us_spine,
-    )
-
-    # 1. Explicit state in sibling constraints takes priority.
-    sf_ctx: int | None = None
-    raw_sf = constraints.get("state_fips")
-    if raw_sf is not None and not isinstance(raw_sf, bool):
-        try:
-            sf_s = (
-                raw_sf.decode("utf-8") if isinstance(raw_sf, bytes) else str(raw_sf)
-            ).strip()
-            if "." in sf_s:
-                h, _, t = sf_s.partition(".")
-                if h.isascii() and h.isdigit() and t and set(t) == {"0"}:
-                    sf_s = h
-            iv = int(sf_s)
-            if 1 <= iv <= 99:
-                sf_ctx = iv
-        except (TypeError, ValueError):
-            pass
-    if sf_ctx is None:
-        for sk in ("state_code", "state_name", "state_code_str"):
-            val = constraints.get(sk)
-            if val is not None:
-                tok = (
-                    (val.decode("utf-8") if isinstance(val, bytes) else str(val))
-                    .strip()
-                    .upper()
-                )
-                sf_ctx = (
-                    STATE_CODE_TO_FIPS.get(tok)
-                    or STATE_FULL_NAME_TO_FIPS.get(tok)
-                    or STATE_FULL_NAME_TO_FIPS.get(tok.replace("_", " "))
-                )
-                if sf_ctx is not None:
-                    break
-    if sf_ctx is not None:
-        return {**constraints, "county_fips": f"{sf_ctx:02d}{suf_i:03d}"}
-
-    # 2. Otherwise check sibling constraints (e.g. in_nyc=True or cross-state ZIP).
-    other = {k: v for k, v in constraints.items() if k != "county_fips"}
-    if not other or not any(
-        not (isinstance(v, bool) and v is False) for v in other.values()
-    ):
-        return constraints
-    import numpy as np
-
-    spine = load_us_spine(None)
-    cf_vals = np.unique(spine.int_columns["county_fips"])
-    cand_set = {
-        int(cf_i) // 1000
-        for cf_i in cf_vals.tolist()
-        if cf_i >= 1000 and int(cf_i) % 1000 == suf_i
-    }
-    for extra_cf in (
-        *CT_PLANNING_REGION_TO_LEGACY_COUNTY_FIPS.keys(),
-        *OUTLYING_TERRITORY_COUNTY_FIPS,
-    ):
-        ti = int(extra_cf)
-        if ti % 1000 == suf_i:
-            cand_set.add(ti // 1000)
-    cand_states = sorted(cand_set)
-    matches: list[tuple[int, str]] = []
-    for sf_cand in cand_states:
-        cf_cand = f"{sf_cand:02d}{suf_i:03d}"
-        try:
-            resolver.resolve({**other, "county_fips": cf_cand})
-            matches.append((sf_cand, cf_cand))
-        except GeographyConflictError:
-            continue
-    if len(matches) == 1:
-        return {**constraints, "county_fips": matches[0][1]}
-    if len(matches) > 1:
-        known_zctas = _known_zcta_set(getattr(resolver, "_spine_path", None))
-        unpop_zctas = _unpopulated_zcta_jurisdictions(
-            getattr(resolver, "_spine_path", None)
-        )
-
-        def _parse_canonical_postal5(raw_val: Any) -> int | None:
-            if raw_val is None or isinstance(raw_val, bool):
-                return None
-            text = (
-                raw_val.decode("utf-8") if isinstance(raw_val, bytes) else str(raw_val)
-            ).strip()
-            if not text or text.upper() == "UNKNOWN":
-                return None
-            if "." in text:
-                h, _, t = text.partition(".")
-                if h.isascii() and h.isdigit() and t and set(t) == {"0"}:
-                    text = h
-            if "-" in text:
-                lead, _, tail = text.partition("-")
-                if (
-                    len(lead) == 5
-                    and lead.isascii()
-                    and lead.isdigit()
-                    and len(tail) == 4
-                    and tail.isascii()
-                    and tail.isdigit()
-                ):
-                    text = lead
-            if len(text) <= 5 and text.isascii() and text.isdigit():
-                val_i = int(text)
-                return val_i if val_i > 0 else None
-            return None
-
-        zcta_i = _parse_canonical_postal5(other.get("zcta"))
-        has_exact = zcta_i is not None
-        zip_is_prefix = False
-        zip_i = _parse_canonical_postal5(other.get("zip_code"))
-        if zip_i is not None:
-            if zip_i in known_zctas or zip_i in unpop_zctas:
-                has_exact = True
-            elif 1 <= zip_i <= 99950:
-                zip_is_prefix = True
-        raw_zip3 = other.get("three_digit_zip_code")
-        zip3_text = (
-            ""
-            if raw_zip3 is None or isinstance(raw_zip3, bool)
-            else (
-                raw_zip3.decode("utf-8")
-                if isinstance(raw_zip3, bytes)
-                else str(raw_zip3)
-            ).strip()
-        )
-        has_zip3 = bool(zip3_text) and zip3_text.upper() != "UNKNOWN"
-        if (has_zip3 and not has_exact) or (zip_is_prefix and not has_exact):
-            raise GeographyConflictError(
-                f"Ambiguous 3-digit ZIP prefix constraints with short "
-                f"county_fips={s!r} span multiple states "
-                f"({', '.join(cf_m for _, cf_m in matches)}); supply "
-                "state_code or 5-digit county_fips."
-            )
-        return {**constraints, "county_fips": matches[0][1]}
-    return constraints
-
-
 def resolve_household_geography(
     country: str,
     household: Mapping[str, Any],
@@ -456,12 +300,6 @@ def resolve_household_geography(
     constraints = _decode_country_enum_constraints(
         country, {k: household[k] for k in geo_keys}
     )
-    expanded_short_cf: str | None = None
-    if country.lower() == "us" and "county_fips" in constraints:
-        orig_cf = constraints.get("county_fips")
-        constraints = _expand_us_short_county(constraints, resolver)
-        if constraints.get("county_fips") != orig_cf:
-            expanded_short_cf = str(constraints["county_fips"])
     resolved = resolver.resolve(constraints)
 
     out = dict(household)
@@ -469,23 +307,16 @@ def resolve_household_geography(
         # Preserve passthrough territory fields or pre-spine model inputs,
         # forwarding the validated 5-digit legacy county_fips (preserving caller type)
         # and resolved state_code/state_fips when no effective state was supplied.
-        resolved_cf = str(
-            resolved.attributes.get("county_fips") or expanded_short_cf or ""
-        ).strip()
+        resolved_cf = str(resolved.attributes.get("county_fips") or "").strip()
         needs_cf_rewrite = (
             country.lower() == "us"
+            and not model_supports_anchor
             and "county_fips" in household
-            and (
-                expanded_short_cf is not None
-                or (
-                    not model_supports_anchor
-                    and bool(resolved_cf)
-                    and str(constraints.get("county_fips") or "").strip().zfill(5)
-                    != resolved_cf
-                )
-            )
+            and bool(resolved_cf)
+            and str(constraints.get("county_fips") or "").strip().zfill(5)
+            != resolved_cf
         )
-        if needs_cf_rewrite and resolved_cf:
+        if needs_cf_rewrite:
             orig_hh_cf = household.get("county_fips")
             if (
                 orig_hh_cf is not None

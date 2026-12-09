@@ -379,6 +379,34 @@ def test_fields_from_two_uk_places_raise(split):
         resolve_household_geography("uk", {**constraints, "rent": 18_000})
 
 
+@settings(max_examples=60, deadline=None)
+@given(
+    county=st.integers(min_value=1, max_value=999),
+    spelling=st.sampled_from(["padded", "plain", "integer"]),
+    beside=st.sampled_from(
+        [{}, {"state_code": "NY"}, {"state_fips": 36}, {"zip_code": "10001"}]
+    ),
+    model_supports_anchor=st.booleans(),
+)
+def test_a_county_number_without_its_state_raises(
+    county, spelling, beside, model_supports_anchor
+):
+    """county_fips is the 5-digit state and county code. A 1-3 digit county
+    number is not completed from the state or ZIP beside it, on any model; it
+    raises, naming the field."""
+    county_fips = {"padded": f"{county:03d}", "plain": str(county), "integer": county}
+    constraints = {**beside, "county_fips": county_fips[spelling]}
+
+    with pytest.raises(GeographyConflictError, match="county_fips"):
+        resolve_geography("us", constraints)
+    with pytest.raises(GeographyConflictError, match="county_fips"):
+        resolve_household_geography(
+            "us",
+            {**constraints, "rent": 24_000},
+            model_supports_anchor=model_supports_anchor,
+        )
+
+
 @settings(max_examples=40, deadline=None)
 @given(
     zip_code=st.sampled_from(["75201", "10001"]),
