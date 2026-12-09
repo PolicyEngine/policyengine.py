@@ -294,9 +294,9 @@ def _refuse_records_unmatched_to_data_year(
     """Refuse to write a year file whose records a run could not match.
 
     A run of a projected year file matches its records to the data year's by
-    exact ID (``_match_records`` in model.py). A file whose IDs differ between
-    the two years, in value, type or spelling (1, "1", "001"), would be
-    written and then refused when run, so it is refused when written.
+    exact ID value (``_match_records`` in model.py), so 1, "1" and "001" are
+    three different IDs. A file whose IDs differ between the two years would
+    be written and then refused when run, so it is refused when written.
     """
     from policyengine.tax_benefit_models.uk.model import _match_records
 

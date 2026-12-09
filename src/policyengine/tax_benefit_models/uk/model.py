@@ -447,9 +447,9 @@ def _match_records(
                 f"{missing} {entity} record(s) of the {year} tables are not in "
                 f"the {data_year} tables they were projected from ({id_column} "
                 f"{absent!r} first), so policyengine-uk has no observed data "
-                "for them. IDs match exactly, by value and type. Keep the data "
-                "year's tables in step with `data`, or set data_year=None to "
-                f"treat `data` as observed data for {year}."
+                "for them. IDs match by exact value; text never matches a "
+                "number. Keep the data year's tables in step with `data`, or "
+                f"set data_year=None to treat `data` as observed data for {year}."
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
     simulated_person = pd.DataFrame(simulated["person"])
