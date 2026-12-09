@@ -431,6 +431,32 @@ def test_pre_spine_models_get_the_inputs_plus_the_resolved_state(zip_code, keys)
     assert out == expected
 
 
+@pytest.mark.parametrize(
+    ("planning_region", "legacy_county"), [("09130", "09007"), (9130, 9007)]
+)
+def test_pre_spine_models_get_the_legacy_county_of_a_ct_planning_region(
+    planning_region, legacy_county
+):
+    """A pre-spine policyengine-us reads Connecticut's legacy counties, not its
+    2022 planning regions, so it gets the legacy county the planning region
+    resolves to, in the caller's type, plus the resolved state FIPS."""
+    out, resolved = resolve_household_geography(
+        "us",
+        {"state_code": "CT", "county_fips": planning_region, "rent": 24_000},
+        model_supports_anchor=False,
+    )
+
+    assert resolved is not None
+    assert resolved.attributes["county_fips"] == "09007"
+    assert resolved.aliases_applied == {"county_fips": "09130->09007"}
+    assert out == {
+        "state_code": "CT",
+        "state_fips": 9,
+        "county_fips": legacy_county,
+        "rent": 24_000,
+    }
+
+
 _US_ENUM_KEYS = ("state_code", "state_name", "county")
 _UK_ENUM_KEYS = ("region", "country", "local_authority", "brma")
 
