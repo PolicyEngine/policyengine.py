@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import textwrap
+
 import pytest
 
 from policyengine.geography import (
@@ -10,6 +15,48 @@ from policyengine.geography import (
     resolve_geography,
     resolve_household_geography,
 )
+
+
+def test_import_policyengine_does_not_need_microcosm_geo():
+    """microcosm-geo comes with the country extras, so the base package must
+    import without it; the geography names load on first use."""
+    script = textwrap.dedent(
+        """
+        import sys
+
+        class _NoMicrocosm:
+            def find_spec(self, name, path=None, target=None):
+                if name == "microcosm" or name.startswith("microcosm."):
+                    raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+                return None
+
+        sys.meta_path.insert(0, _NoMicrocosm())
+        import policyengine
+
+        assert "policyengine.geography" not in sys.modules
+        assert "microcosm" not in sys.modules
+        try:
+            policyengine.resolve_geography
+        except ModuleNotFoundError as error:
+            assert error.name == "microcosm", error.name
+        else:
+            raise AssertionError("resolve_geography loaded without microcosm-geo")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=os.environ.copy(),
+    )
+    assert result.returncode == 0, result.stderr
+
+    import policyengine
+
+    assert policyengine.resolve_geography is resolve_geography
+    assert policyengine.GeographyConflictError is GeographyConflictError
 
 
 def test_resolve_geography_us_and_uk():

@@ -49,6 +49,10 @@ RETIRED_BUNDLE_EXTRAS = {
     "us-data",
     "us-full",
 }
+# Every country extra also installs microcosm-geo, which resolves household
+# geography for calculate_household. It is not a bundle package: the base
+# install leaves it out so ``import policyengine`` works without it.
+COUNTRY_EXTRA_REQUIREMENTS = ["microcosm-geo>=0.1.0"]
 
 
 def load_bundle_manifest(path: Path = BUNDLE_MANIFEST) -> dict[str, Any]:
@@ -111,6 +115,7 @@ def update_pyproject_text(pyproject_text: str, bundle: Mapping[str, Any]) -> str
             exact_requirement(bundle["packages"][package_name])
             for package_name in package_names
         ]
+        + COUNTRY_EXTRA_REQUIREMENTS
         for name, package_names in bundle_extras.items()
     }
 
