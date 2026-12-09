@@ -322,21 +322,30 @@ def _year_file_records_data_year(path: Path) -> bool:
         return f"/{DATA_YEAR_KEY}" in store.keys()
 
 
-def _year_file_records_isa_income_contract(path: Path) -> bool:
-    """Return whether a UK file records the ISA income contract of its tables.
+def _year_file_missing_isa_income_contracts(path: Path, year: int) -> dict[str, int]:
+    """Return the ISA income contracts a UK year file lacks for its tables.
 
-    A file holding the data year's tables must record the data year's
-    contract too (``DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY``). A missing or
-    unreadable file raises rather than reading as unrecorded.
+    Maps each missing HDF5 key to the year of the tables it covers: ``year``
+    for ``ISA_INCOME_CONTRACT_FILE_KEY``, and the file's data year for
+    ``DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY``, which a file holding the data
+    year's tables must record too. An empty dict means the file records every
+    contract it needs. Callers run the data-year check first, so a file
+    holding data-year tables records its data year. A missing or unreadable
+    file raises rather than reading as unrecorded.
     """
+    missing: dict[str, int] = {}
     with pd.HDFStore(path, mode="r") as store:
         keys = set(store.keys())
-    if f"/{ISA_INCOME_CONTRACT_FILE_KEY}" not in keys:
-        return False
-    return (
-        f"/{DATA_YEAR_TABLE_PREFIX}person" not in keys
-        or f"/{DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY}" in keys
-    )
+        if f"/{ISA_INCOME_CONTRACT_FILE_KEY}" not in keys:
+            missing[ISA_INCOME_CONTRACT_FILE_KEY] = int(year)
+        if (
+            f"/{DATA_YEAR_TABLE_PREFIX}person" in keys
+            and f"/{DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY}" not in keys
+        ):
+            missing[DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY] = int(
+                store[DATA_YEAR_KEY].iloc[0]
+            )
+    return missing
 
 
 def create_datasets(
@@ -409,11 +418,13 @@ def load_datasets(
     and uprate the State Pension by CPI rather than the triple lock, so such
     a file is refused.
 
-    A year file without a recorded ISA income contract
-    (``ISA_INCOME_CONTRACT_FILE_KEY``) was written before policyengine.py kept
-    it. policyengine-uk would read its savings interest as gross of ISA
-    interest and take the ISA interest out a second time, so such a file is
-    refused too.
+    A year file that lacks the ISA income contract of its tables
+    (``ISA_INCOME_CONTRACT_FILE_KEY``), or of the data year's tables it holds
+    (``DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY``), is refused too, as every
+    year file written before policyengine.py kept the contracts is.
+    policyengine-uk would read their savings interest as gross of ISA
+    interest and take the ISA interest out a second time. The error names
+    each missing key and the year of its tables.
     """
     if datasets is None:
         datasets = [get_release_manifest("uk").default_dataset]
@@ -434,16 +445,22 @@ def load_datasets(
                     "State Pension by CPI rather than the triple lock. "
                     "Regenerate it with ensure_datasets() or create_datasets()."
                 )
-            if Path(filepath).exists() and not _year_file_records_isa_income_contract(
-                Path(filepath)
+            if Path(filepath).exists() and (
+                missing := _year_file_missing_isa_income_contracts(Path(filepath), year)
             ):
+                tables = " or ".join(
+                    f"its {tables_year} tables ({file_key})"
+                    for file_key, tables_year in missing.items()
+                )
                 raise ValueError(
                     f"UK year file {filepath} has no recorded ISA income "
-                    "contract for its tables, so it was written before "
-                    "policyengine.py kept policyengine-uk's record that their "
-                    "savings interest excludes ISA interest. policyengine-uk "
-                    "would take the ISA interest out a second time. "
-                    "Regenerate it with ensure_datasets() or create_datasets()."
+                    f"contract for {tables}. policyengine-uk would read their "
+                    "savings interest as including ISA interest and take the "
+                    "ISA interest out a second time. create_datasets() records "
+                    "a contract for each set of tables a year file holds, and "
+                    "year files written before policyengine.py kept the "
+                    "contracts have none. Regenerate it with ensure_datasets() "
+                    "or create_datasets()."
                 )
             # Constructing with a filepath loads the file.
             uk_dataset = PolicyEngineUKDataset(
@@ -469,9 +486,9 @@ def ensure_datasets(
 
     Year files without a recorded data year were written before
     policyengine.py kept the observed year their tables were projected from,
-    and year files without a recorded ISA income contract before it kept that
-    contract (see ``load_datasets``), so they are created again rather than
-    loaded.
+    and year files that lack an ISA income contract for their tables would
+    have their ISA interest taken out twice (see ``load_datasets``), so they
+    are created again rather than loaded.
 
     Args:
         datasets: List of HuggingFace dataset paths
@@ -498,7 +515,7 @@ def ensure_datasets(
             if (
                 not filepath.exists()
                 or not _year_file_records_data_year(filepath)
-                or not _year_file_records_isa_income_contract(filepath)
+                or _year_file_missing_isa_income_contracts(filepath, year)
             ):
                 all_exist = False
                 break
