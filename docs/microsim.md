@@ -303,7 +303,10 @@ dataset, so a year file's tables exclude it, and a run hands each set of
 tables back with its contract. Without the contract, policyengine-uk would
 read them as including ISA interest and take it out a second time. A
 region-scoped run keeps the contracts. A dataset built in memory records none,
-and policyengine-uk applies its default for tables without one.
+and policyengine-uk applies its default for tables without one. A contract of
+`None` records none either, and `save()` writes nothing for it. `load()` takes
+the contracts from the file it reads, so loading a file without one into a
+dataset that held one clears it.
 
 Year files written by earlier releases have no recorded data year, or no
 recorded ISA income contract. `ensure_datasets` writes them again and
