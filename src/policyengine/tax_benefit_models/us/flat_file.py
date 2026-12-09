@@ -338,7 +338,7 @@ def _require_recognized_roles(frame: pd.DataFrame, system) -> None:
 
 
 def _with_pre_response_inputs(frame: pd.DataFrame, variables) -> pd.DataFrame:
-    """Normalize US constructor migrations before Core branches the baseline."""
+    """Normalize US constructor migrations before the simulation is built."""
     renamed = {}
     duplicates = []
     source_columns = [
