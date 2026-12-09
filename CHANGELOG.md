@@ -1,3 +1,14 @@
+## [6.25.0] - 2026-12-09
+
+### Added
+
+- Add `pe.us.prepare_flat_file` to validate person-level inputs and `pe.us.flat_file_microsimulation` to simulate them in an assigned state or in their recorded states. State assignment clears recorded residence inputs and calculated outcomes such as `eitc`. It keeps audited provider areas, source IDs and roles, and reported values whose bundled formulas pass through, add or subtract fixed pure inputs without reading state or policy parameters. Under state assignment, it refuses a run when the run or baseline policy neutralizes or abolishes a retained formula-backed override or an audited input it is built from, or changes the formula or a compared definition field of either. Both geography modes refuse policies that neutralize or abolish variables needed for state resolution or file structure, or pre-response inputs that preparation writes. Reform comparisons use the starting policy as the baseline and both arms receive the same normalized pre-response inputs. Include a simulated instruments recipe.
+
+### Changed
+
+- The pull-request and push-to-main Test jobs may run for 210 minutes instead of 150. On Python 3.11 they now take 120 to 148 minutes, and a Python 3.14 job was cancelled at 150 minutes, 90% through its tests with none failing.
+
+
 ## [6.24.0] - 2026-12-08
 
 ### Added
