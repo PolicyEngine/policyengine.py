@@ -223,10 +223,11 @@ jobs:
     # cancelled at 90: 3.12 on #730, 3.11 on #735 (#736). With the UK pin on
     # policyengine-uk 2.165.1 (#731, 4 Nov), 3.11 took 105 minutes, 3.13 100
     # and 3.12 86, so 105 cancels them; 2.174.1 adds parameters and variables
-    # again. On 7-8 Dec, 3.11 took 120 to 148 minutes and 3.12 up to 138
-    # under a 150-minute limit (#808). Fail a hung job instead of holding a
-    # shared org runner for the 6-hour default.
-    timeout-minutes: 180
+    # again. On 7-8 Dec, 3.11 took 120 to 148 minutes and 3.12 up to 138, and
+    # a 3.14 job on #524 was cancelled at 150 minutes, 90% through with no
+    # failure; it needed about 175 (#808). Fail a hung job instead of holding
+    # a shared org runner for the 6-hour default.
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
