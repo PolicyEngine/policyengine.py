@@ -432,19 +432,24 @@ def _match_records(
         table = pd.DataFrame(observed[entity])
         ids = pd.Index(table[id_column].to_numpy())
         if not ids.is_unique:
+            repeated = ids[ids.duplicated()].unique().tolist()[:5]
             raise ValueError(
-                f"The {data_year} {entity} table repeats {id_column} values, "
-                "so its records cannot be matched to the simulated year."
+                f"The {data_year} {entity} table repeats {id_column} values "
+                f"({repeated!r}), so its records cannot be matched to the "
+                "simulated year."
             )
-        positions = ids.get_indexer(pd.DataFrame(simulated[entity])[id_column])
+        simulated_ids = pd.DataFrame(simulated[entity])[id_column]
+        positions = ids.get_indexer(simulated_ids)
         missing = int((positions < 0).sum())
         if missing:
+            absent = simulated_ids[positions < 0].tolist()[:5]
             raise ValueError(
                 f"{missing} {entity} record(s) of the {year} tables are not in "
-                f"the {data_year} tables they were projected from, so "
-                "policyengine-uk has no observed data for them. Keep the data "
-                "year's tables in step with `data`, or set data_year=None to "
-                f"treat `data` as observed data for {year}."
+                f"the {data_year} tables they were projected from ({id_column} "
+                f"{absent!r} first), so policyengine-uk has no observed data "
+                "for them. IDs match by exact value; text never matches a "
+                "number. Keep the data year's tables in step with `data`, or "
+                f"set data_year=None to treat `data` as observed data for {year}."
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
     simulated_person = pd.DataFrame(simulated["person"])
@@ -452,10 +457,25 @@ def _match_records(
         if not np.array_equal(
             matched["person"][link].to_numpy(), simulated_person[link].to_numpy()
         ):
+            observed_links = matched["person"][link].tolist()
+            simulated_links = simulated_person[link].tolist()
+            first = next(
+                (
+                    position
+                    for position, (observed_link, simulated_link) in enumerate(
+                        zip(observed_links, simulated_links)
+                    )
+                    if observed_link != simulated_link
+                ),
+                0,
+            )
+            person_id = simulated_person[UK_ENTITY_ID_COLUMNS["person"]].tolist()[first]
             raise ValueError(
                 f"People belong to different units ({link}) in the {data_year} "
                 f"and {year} tables, so the {year} tables were not projected "
-                f"from the {data_year} ones."
+                f"from the {data_year} ones. First differing person: person_id "
+                f"{person_id!r}, {link} {observed_links[first]!r} in {data_year} "
+                f"and {simulated_links[first]!r} in {year}."
             )
     return matched
 

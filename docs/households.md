@@ -128,9 +128,13 @@ year fails instead of being extrapolated by the wrapper. Scenario forecasts
 are conditional research estimates, not agency forecasts or uncertainty bounds.
 
 State alone is insufficient for SPM and raises `SPM_GEOGRAPHY_REQUIRED`.
-Unknown counties or selected areas raise `SPM_GEOGRAPHY_UNAVAILABLE`; a measured
-unit with no classified adult raises `SPM_COMPOSITION_REQUIRED`. These are
-calculator `SPMInputError` exceptions with `code` and `to_dict()` attributes.
+Non-text (e.g. integer) `county_fips` inputs also raise
+`SPM_GEOGRAPHY_REQUIRED`, incompatible or unknown geographic inputs, including a
+one- to three-digit `county_fips` (a county number without its state), raise
+`GeographyConflictError`, unknown SPM areas raise `SPM_GEOGRAPHY_UNAVAILABLE`,
+and a measured unit with no classified adult raises `SPM_COMPOSITION_REQUIRED`.
+These are calculator `SPMInputError` exceptions with `code` and `to_dict()`
+attributes.
 Geography is checked when an SPM-dependent formula runs, and only for the units
 whose result depends on the measurement. SPM measurement itself — thresholds,
 the geographic factor and SPM poverty — always requires this choice. The

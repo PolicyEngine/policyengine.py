@@ -283,6 +283,37 @@ def _year_file_records_data_year(path: Path) -> bool:
         return f"/{DATA_YEAR_KEY}" in store.keys()
 
 
+def _refuse_records_unmatched_to_data_year(
+    data_year_data: UKYearData,
+    year_data: UKYearData,
+    *,
+    data_year: int,
+    year: int,
+    filepath: str,
+) -> None:
+    """Refuse to write a year file whose records a run could not match.
+
+    A run of a projected year file matches its records to the data year's by
+    exact ID value (``_match_records`` in model.py), so 1, "1" and "001" are
+    three different IDs. A file whose IDs differ between the two years would
+    be written and then refused when run, so it is refused when written.
+    """
+    from policyengine.tax_benefit_models.uk.model import _match_records
+
+    try:
+        _match_records(
+            data_year_data.entity_data,
+            year_data.entity_data,
+            data_year=data_year,
+            year=year,
+        )
+    except ValueError as error:
+        raise ValueError(
+            f"Not writing UK year file {filepath}: its {year} records do not "
+            f"match the {data_year} records it was projected from. {error}"
+        ) from error
+
+
 def create_datasets(
     datasets: Optional[list[str]] = None,
     years: list[int] = [2026, 2027, 2028, 2029, 2030],
@@ -311,13 +342,23 @@ def create_datasets(
         data_year = int(min(sim.dataset.years))
         data_year_data = _year_data_with_weights(sim.dataset[data_year])
         for year in years:
+            filepath = f"{data_folder}/{dataset_stem}_year_{year}.h5"
+            year_data = _year_data_with_weights(sim.dataset[year])
+            if int(year) > data_year:
+                _refuse_records_unmatched_to_data_year(
+                    data_year_data,
+                    year_data,
+                    data_year=data_year,
+                    year=int(year),
+                    filepath=filepath,
+                )
             uk_dataset = PolicyEngineUKDataset(
                 id=f"{dataset_stem}_year_{year}",
                 name=f"{dataset_stem}-year-{year}",
                 description=f"UK Dataset for year {year} based on {dataset_stem}",
-                filepath=f"{data_folder}/{dataset_stem}_year_{year}.h5",
+                filepath=filepath,
                 year=int(year),
-                data=_year_data_with_weights(sim.dataset[year]),
+                data=year_data,
                 data_year=data_year,
                 data_year_data=data_year_data if int(year) > data_year else None,
             )

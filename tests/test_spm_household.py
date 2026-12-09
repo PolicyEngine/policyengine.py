@@ -130,11 +130,6 @@ def test_default_county_and_explicit_metro_resolve_the_same_area():
     [
         ({"state_code": "CA"}, {}, "SPM_GEOGRAPHY_REQUIRED"),
         (
-            {"state_code": "CA", "county_fips": "99999"},
-            {},
-            "SPM_GEOGRAPHY_UNAVAILABLE",
-        ),
-        (
             {"state_code": "CA"},
             {"geography_kind": "metro", "geography_id": "unavailable-area"},
             "SPM_GEOGRAPHY_UNAVAILABLE",
@@ -146,6 +141,16 @@ def test_default_resource_outputs_require_a_real_geography(location, settings, c
         pe.us.calculate_household(**household_inputs(household=location), spm=settings)
     assert caught.value.code == code
     assert caught.value.to_dict()["code"] == code
+
+
+def test_nonexistent_county_fips_rejected():
+    from policyengine.geography import GeographyConflictError
+
+    with pytest.raises(GeographyConflictError):
+        pe.us.calculate_household(
+            **household_inputs(household={"state_code": "CA", "county_fips": "99999"}),
+            spm={},
+        )
 
 
 RESOURCE_VARIABLES = (

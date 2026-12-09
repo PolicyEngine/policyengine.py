@@ -56,10 +56,9 @@ def _default_output_columns(
 
 
 def _safe_convert(value: Any) -> Any:
-    try:
-        return float(value)
-    except (ValueError, TypeError):
-        return str(value) if value is not None else None
+    from policyengine.geography import convert_household_output_value
+
+    return convert_household_output_value(value)
 
 
 def _build_situation(
@@ -171,6 +170,32 @@ def calculate_household(
     )
 
     from policyengine_uk import Simulation
+    from policyengine_uk.system import system as uk_system
+
+    from policyengine.geography import (
+        geography_provenance_dict,
+        resolve_household_geography,
+    )
+
+    normalized_axes = normalize_axes(axes=axes, year=year, model_version=uk_latest)
+    axes_active = normalized_axes is not None
+    axis_vars = (
+        frozenset(
+            axis["name"]
+            for group in normalized_axes
+            for axis in group
+            if isinstance(axis, Mapping) and "name" in axis
+        )
+        if normalized_axes
+        else frozenset()
+    )
+    uk_supports_anchor = bool(getattr(uk_system, "_uk_geography_spine", False))
+    household_dict, resolved_geo = resolve_household_geography(
+        "uk",
+        household_dict,
+        axis_variables=axis_vars,
+        model_supports_anchor=uk_supports_anchor,
+    )
 
     validate_household_input(
         model_version=uk_latest,
@@ -190,8 +215,6 @@ def calculate_household(
         reform or {}, year=year, model_version=uk_latest
     )
     reform_dict = reform_dict_from_parameter_values(reform_values)
-    normalized_axes = normalize_axes(axes=axes, year=year, model_version=uk_latest)
-    axes_active = normalized_axes is not None
 
     simulation = Simulation(
         situation=_build_situation(
@@ -245,5 +268,10 @@ def calculate_household(
                     for variable in columns
                 }
             )
-    result["provenance"] = {capital_gains_responses.RECORD_KEY: response_record}
+    result["provenance"] = {
+        capital_gains_responses.RECORD_KEY: response_record,
+        "geography": geography_provenance_dict(
+            resolved_geo, applied_to_engine=uk_supports_anchor, year=year
+        ),
+    }
     return result

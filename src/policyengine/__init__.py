@@ -38,21 +38,58 @@ from policyengine import outputs as outputs
 from policyengine.core import Simulation as Simulation
 
 if TYPE_CHECKING:
+    from policyengine.geography import (
+        GeographyConflictError as GeographyConflictError,
+    )
+    from policyengine.geography import (
+        ResolvedGeography as ResolvedGeography,
+    )
+    from policyengine.geography import (
+        resolve_geography as resolve_geography,
+    )
+    from policyengine.geography import (
+        resolve_household_geography as resolve_household_geography,
+    )
     from policyengine.tax_benefit_models import uk as uk
     from policyengine.tax_benefit_models import us as us
 
 _SKIP_COUNTRY_IMPORTS = os.environ.get("POLICYENGINE_SKIP_COUNTRY_IMPORTS") == "1"
+
+# Geography resolution needs microcosm-geo, which the country extras install.
+# These names load on first access, so ``import policyengine`` works without it.
+_GEOGRAPHY_EXPORTS = frozenset(
+    {
+        "GeographyConflictError",
+        "ResolvedGeography",
+        "resolve_geography",
+        "resolve_household_geography",
+    }
+)
 
 try:
     __version__ = metadata.version("policyengine")
 except metadata.PackageNotFoundError:
     __version__ = "0+unknown"
 
-__all__ = ["Simulation", "outputs", "uk", "us"]
+__all__ = [
+    "GeographyConflictError",
+    "ResolvedGeography",
+    "Simulation",
+    "outputs",
+    "resolve_geography",
+    "resolve_household_geography",
+    "uk",
+    "us",
+]
 
 
 def __getattr__(name: str):
-    """Initialise a country when the caller first accesses its namespace."""
+    """Load geography or initialise a country when the caller first uses it."""
+    if name in _GEOGRAPHY_EXPORTS:
+        geography = import_module("policyengine.geography")
+        value = getattr(geography, name)
+        globals()[name] = value
+        return value
     if name not in ("uk", "us"):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

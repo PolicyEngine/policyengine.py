@@ -104,10 +104,9 @@ def _default_output_columns(
 
 
 def _safe_convert(value: Any) -> Any:
-    try:
-        return float(value)
-    except (ValueError, TypeError):
-        return str(value) if value is not None else None
+    from policyengine.geography import convert_household_output_value
+
+    return convert_household_output_value(value)
 
 
 def _person_index(value: Any, *, location: str, people_count: int) -> int:
@@ -409,7 +408,55 @@ def calculate_household(
     )
 
     from policyengine_us import Simulation
+    from policyengine_us.system import system as us_system
     from spm_calculator.policyengine_adapter import validate_policyengine_inputs
+
+    from policyengine.geography import (
+        geography_provenance_dict,
+        resolve_household_geography,
+    )
+
+    normalized_axes = normalize_axes(axes=axes, year=year, model_version=us_latest)
+    if normalized_axes is not None:
+        validate_policyengine_inputs(
+            {
+                "axes": [
+                    {axis["name"]: None} for group in normalized_axes for axis in group
+                ]
+            }
+        )
+    axes_active = normalized_axes is not None
+    axis_vars = (
+        frozenset(
+            axis["name"]
+            for group in normalized_axes
+            for axis in group
+            if isinstance(axis, Mapping) and "name" in axis
+        )
+        if normalized_axes
+        else frozenset()
+    )
+
+    us_supports_anchor = bool(getattr(us_system, "_us_geography_spine", False))
+    resolved_geographies: list[dict[str, Any] | None] = []
+    for hh_group in groups["household"]:
+        members = hh_group["members"]
+        raw_hh_inputs = _group_inputs(hh_group)
+        normalized_hh, resolved_geo = resolve_household_geography(
+            "us",
+            raw_hh_inputs,
+            axis_variables=axis_vars,
+            model_supports_anchor=us_supports_anchor,
+        )
+        hh_group.clear()
+        hh_group["members"] = members
+        hh_group.update(normalized_hh)
+        resolved_geographies.append(
+            geography_provenance_dict(
+                resolved_geo, applied_to_engine=us_supports_anchor
+            )
+        )
+    records["household"] = [_group_inputs(group) for group in groups["household"]]
 
     validate_policyengine_inputs({"person": people, **records})
 
@@ -425,16 +472,7 @@ def calculate_household(
     )
     output_columns = _default_output_columns(extra_by_entity)
     reform_dict = compile_reform(reform, year=year, model_version=us_latest)
-    normalized_axes = normalize_axes(axes=axes, year=year, model_version=us_latest)
-    if normalized_axes is not None:
-        validate_policyengine_inputs(
-            {
-                "axes": [
-                    {axis["name"]: None} for group in normalized_axes for axis in group
-                ]
-            }
-        )
-    axes_active = normalized_axes is not None
+
     spm_config = resolve_spm_selection(spm)
 
     simulation = Simulation(
@@ -486,5 +524,8 @@ def calculate_household(
     result["provenance"] = {
         "spm_config": dict(simulation.spm_config),
         "spm": calculation_provenance(simulation),
+        "geography": (
+            resolved_geographies if listed["household"] else resolved_geographies[0]
+        ),
     }
     return result
