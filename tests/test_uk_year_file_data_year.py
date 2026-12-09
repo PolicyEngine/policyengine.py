@@ -706,7 +706,12 @@ def _observed_and_simulated(draw):
     return observed, simulated
 
 
-@settings(max_examples=60, deadline=None)
+@settings(
+    max_examples=60,
+    deadline=None,
+    # The module's autouse install fixture does not touch the matcher.
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
 @given(population=_observed_and_simulated())
 def test_records_match_the_data_year_by_exact_id(population):
     observed, simulated = population
@@ -729,7 +734,12 @@ _RESPELLINGS = {
 }
 
 
-@settings(max_examples=60, deadline=None)
+@settings(
+    max_examples=60,
+    deadline=None,
+    # The module's autouse install fixture does not touch the matcher.
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
 @given(
     population=_observed_and_simulated(),
     entity=st.sampled_from(sorted(_ID_COLUMNS)),
@@ -757,7 +767,12 @@ def test_ids_spelt_differently_between_years_are_refused(
         _match_records(observed, simulated, data_year=DATA_YEAR, year=2026)
 
 
-@settings(max_examples=30, deadline=None)
+@settings(
+    max_examples=30,
+    deadline=None,
+    # The module's autouse install fixture does not touch the matcher.
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
 @given(
     population=_observed_and_simulated(),
     entity=st.sampled_from(sorted(_ID_COLUMNS)),
@@ -771,7 +786,12 @@ def test_repeated_data_year_ids_are_refused(population, entity):
         _match_records(observed, simulated, data_year=DATA_YEAR, year=2026)
 
 
-@settings(max_examples=30, deadline=None)
+@settings(
+    max_examples=30,
+    deadline=None,
+    # The module's autouse install fixture does not touch the matcher.
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
 @given(population=_observed_and_simulated())
 def test_a_person_who_changed_household_is_refused(population):
     observed, simulated = population
