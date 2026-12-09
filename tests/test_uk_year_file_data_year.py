@@ -39,7 +39,11 @@ Invariants exercised:
   savings interest that includes ISA interest, in memory, from disk and
   under row filtering. A year file without the contract is refused and
   regenerated, and a projected dataset recording only one of its two
-  contracts is refused.
+  contracts is refused. A contract of None records nothing, in memory and
+  on disk. Loading a file takes the contracts from that file, so a file
+  without one clears what an earlier load set. Each set of tables keeps its
+  own contract, so gross data-year tables and additive simulated-year
+  tables are not swapped.
 """
 
 from __future__ import annotations
@@ -846,3 +850,161 @@ def test_projected_dataset_recording_one_isa_income_contract_is_refused(
 
     with pytest.raises(ValueError, match="only one of its 2026 and 2024 tables"):
         _policyengine_uk_input(half)
+
+
+@pytest.mark.parametrize(
+    "key", [ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY]
+)
+def test_projected_dataset_with_the_other_isa_income_contract_none_is_refused(
+    isa_year_files, key
+):
+    """A contract of None records nothing, as an absent key does."""
+    projected = isa_year_files["isa_uk_2024_2026"]
+    (other,) = {ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY} - {key}
+    half = PolicyEngineUKDataset(
+        name="one contract and None",
+        description="one contract and None",
+        year=2026,
+        data=projected.data,
+        data_year=DATA_YEAR,
+        data_year_data=projected.data_year_data,
+        metadata={key: projected.metadata[key], other: None},
+    )
+
+    with pytest.raises(ValueError, match="only one of its 2026 and 2024 tables"):
+        _policyengine_uk_input(half)
+
+
+def test_saving_writes_no_isa_income_contract_for_none(
+    isa_source, isa_year_files, tmp_path
+):
+    """A contract of None is not written, so the file records no contract for
+    those tables, and load_datasets refuses it as it refuses a file from an
+    earlier release."""
+    projected = isa_year_files["isa_uk_2024_2026"]
+    path = tmp_path / Path(projected.filepath).name
+    PolicyEngineUKDataset(
+        name="data-year contract None",
+        description="data-year contract None",
+        filepath=str(path),
+        year=2026,
+        data=projected.data,
+        data_year=DATA_YEAR,
+        data_year_data=projected.data_year_data,
+        metadata={
+            ISA_INCOME_CONTRACT_KEY: projected.metadata[ISA_INCOME_CONTRACT_KEY],
+            DATA_YEAR_ISA_INCOME_CONTRACT_KEY: None,
+        },
+    ).save()
+
+    with pd.HDFStore(path, mode="r") as store:
+        keys = set(store.keys())
+    assert f"/{ISA_INCOME_CONTRACT_FILE_KEY}" in keys
+    assert f"/{DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY}" not in keys
+    with pytest.raises(ValueError, match="no recorded ISA income contract"):
+        load_datasets(datasets=[isa_source], years=[2026], data_folder=str(tmp_path))
+
+
+def test_reloading_takes_the_isa_income_contract_from_the_file_loaded(
+    isa_year_files, isa_direct, tmp_path
+):
+    """The contract belongs to the tables read, not to the dataset object.
+
+    Loading a file without a contract into a dataset that holds one from an
+    earlier load clears it, so policyengine-uk reads the new tables' savings
+    interest as it reads any table without a contract: as including ISA
+    interest. Kept, the earlier additive contract would leave the ISA
+    interest in the savings interest outside ISAs.
+    """
+    dataset = PolicyEngineUKDataset(
+        name="reused",
+        description="reused",
+        filepath=isa_year_files[f"isa_uk_2024_{DATA_YEAR}"].filepath,
+        year=DATA_YEAR,
+    )
+    assert set(dataset.metadata) == {ISA_INCOME_CONTRACT_KEY}
+
+    # The source's own tables, whose savings interest includes ISA interest,
+    # in a file without a contract.
+    gross = PolicyEngineUKDataset(
+        name="gross",
+        description="gross",
+        filepath=str(tmp_path / "gross_uk_2024.h5"),
+        year=DATA_YEAR,
+        data=_with_weights(_isa_tables()),
+    )
+    gross.save()
+    dataset.filepath = gross.filepath
+    dataset.load()
+
+    assert ISA_INCOME_CONTRACT_KEY not in dataset.metadata
+    assert DATA_YEAR_ISA_INCOME_CONTRACT_KEY not in dataset.metadata
+    _assert_matches_direct(_run(dataset), isa_direct, DATA_YEAR)
+
+
+def test_each_set_of_tables_keeps_its_own_isa_income_contract(
+    isa_year_files, isa_direct
+):
+    """Gross data-year tables and additive simulated-year tables each reach
+    policyengine-uk with their own contract.
+
+    A year file's two contracts are equal, so the year-file tests cannot see
+    them swapped. Here the data year holds the source's own tables, whose
+    savings interest includes ISA interest, with policyengine-uk's contract
+    for such tables. Swapped, policyengine-uk would take the ISA interest out
+    of the 2026 tables a second time and add it to the 2024 ones again.
+    """
+    from policyengine_uk.data.isa_income import LEGACY_CONTRACT
+
+    projected = isa_year_files["isa_uk_2024_2026"]
+    source_person = _isa_tables()["person"]
+    gross_by_id = {
+        int(person_id): float(value)
+        for person_id, value in zip(
+            source_person["person_id"], source_person["savings_interest_income"]
+        )
+    }
+    observed = pd.DataFrame(projected.data_year_data.person)
+    gross_interest = [
+        gross_by_id[int(person_id)] for person_id in observed["person_id"]
+    ]
+    # The year file's data-year tables exclude ISA interest; the source's
+    # include it for the three ISA holders.
+    assert (
+        np.asarray(gross_interest) != observed["savings_interest_income"].to_numpy()
+    ).sum() == 3
+    gross = UKYearData(
+        person=MicroDataFrame(
+            observed.assign(savings_interest_income=gross_interest),
+            weights="person_weight",
+        ),
+        benunit=projected.data_year_data.benunit,
+        household=projected.data_year_data.household,
+    )
+    additive = projected.metadata[ISA_INCOME_CONTRACT_KEY]
+    assert additive["representation"] == "additive"
+    assert LEGACY_CONTRACT["representation"] == "legacy_gross"
+    mixed = PolicyEngineUKDataset(
+        name="gross data year",
+        description="gross data year",
+        year=2026,
+        data=projected.data,
+        data_year=DATA_YEAR,
+        data_year_data=gross,
+        metadata={
+            ISA_INCOME_CONTRACT_KEY: additive,
+            DATA_YEAR_ISA_INCOME_CONTRACT_KEY: LEGACY_CONTRACT,
+        },
+    )
+
+    built = _policyengine_uk_input(mixed)
+
+    assert built[2026].isa_income_contract == additive
+    assert built[DATA_YEAR].isa_income_contract == LEGACY_CONTRACT
+    # The data year's savings interest reaches policyengine-uk as given.
+    data_year_person = built[DATA_YEAR].person
+    np.testing.assert_allclose(
+        data_year_person["savings_interest_income"].to_numpy(dtype=float),
+        [gross_by_id[int(person_id)] for person_id in data_year_person["person_id"]],
+    )
+    _assert_matches_direct(_run(mixed), isa_direct, 2026)
