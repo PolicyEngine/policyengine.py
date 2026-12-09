@@ -3,6 +3,7 @@
 import logging
 import re
 import sys
+from copy import copy
 from inspect import getsource
 from types import ModuleType
 
@@ -36,6 +37,8 @@ from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
     LOCAL_GEOGRAPHY,
     STATE_LABELS,
     _county_text,
+    _enum_definition,
+    _matches_bundled_override,
     prepare_flat_file,
 )
 
@@ -1326,15 +1329,25 @@ def test_explicit_system_retains_provider_geography(
     assert with_provider.calculate(name, period).tolist() == [value]
 
 
-def test_explicit_system_checks_imported_provider_enum(provider_system, caplog):
+@pytest.mark.parametrize("change", ["reordered", "same_definition"])
+def test_explicit_system_checks_imported_provider_enum(change, provider_system, caplog):
     # Washington's region enum is imported, so its formula globals stay the
     # bundled ones when update_variable replaces the variable's enum alone.
+    # The formula returns the imported class's members, so the stored enum
+    # must be that class: a copy with the same name, members and order is
+    # still a different enum to the model.
     name = "wa_wccc_center_region"
     system = provider_system.clone()
-    members = list(system.variables[name].possible_values)
-    members[3], members[4] = members[4], members[3]
+    bundled = system.variables[name].possible_values
+    members = list(bundled)
+    if change == "reordered":
+        members[3], members[4] = members[4], members[3]
     revised = ModelEnum(
-        "RevisedRegion", {member.name: member.value for member in members}
+        bundled.__name__, {member.name: member.value for member in members}
+    )
+    assert revised is not bundled
+    assert (_enum_definition(revised) == _enum_definition(bundled)) == (
+        change == "same_definition"
     )
 
     class wa_wccc_center_region(Variable):
@@ -1345,13 +1358,52 @@ def test_explicit_system_checks_imported_provider_enum(provider_system, caplog):
     system.update_variable(wa_wccc_center_region)
     assert system.variables[name].formulas
 
-    people = one_person_households([5]).assign(**{f"{name}__2024-06": "REGION_3"})
+    # Index 3 is REGION_3 in the bundled enum and REGION_4 once reordered.
+    people = one_person_households([5]).assign(**{f"{name}__2024-06": 3})
     sim = pe.us.flat_file_microsimulation(
         people, year=YEAR, state="WA", tax_benefit_system=system
     )
 
     assert name not in sim.get_input_variables()
     assert f"unaudited formula inputs: {name}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "name, changed, field",
+    [
+        ("tax_unit_weight", "tax_unit_weight", "entity"),
+        ("phone_expense", "phone_cost", "default_value"),
+        ("wa_wccc_center_region", "wa_wccc_center_region", "set_input"),
+        ("phone_expense", "phone_cost", "exhaustive_parameter_dependencies"),
+    ],
+    ids=["entity plural", "signed-zero default", "input handler", "cache dependencies"],
+)
+def test_override_audit_compares_loading_and_storage_fields(
+    name, changed, field, provider_system, monkeypatch
+):
+    variables = provider_system.variables
+    assert _matches_bundled_override(name, variables)
+    variable = variables[changed]
+    if field == "entity":
+        # Same key, but a flat file's rows would be grouped by marital unit.
+        regrouped = copy(variable.entity)
+        regrouped.plural = "marital_units"
+        value = regrouped
+    elif field == "default_value":
+        # Equal to the bundled 0, with a different stored float.
+        assert variable.default_value == 0
+        value = -0.0
+    elif field == "set_input":
+
+        def december_only(holder, period, array):
+            raise NotImplementedError
+
+        value = december_only
+    else:
+        value = ["gov.irs"]
+    monkeypatch.setattr(variable, field, value)
+
+    assert not _matches_bundled_override(name, variables)
 
 
 @pytest.mark.parametrize(

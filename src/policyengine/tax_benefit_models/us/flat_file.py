@@ -726,6 +726,7 @@ class _OverrideSignature(NamedTuple):
     definition: tuple
     formulas: tuple[tuple[object, _FormulaSignature], ...]
     uprating_history: object
+    imported_enum: object
 
 
 def _local_enum_signature(formula, enum) -> Optional[_LocalEnumSignature]:
@@ -816,32 +817,62 @@ def _enum_definition(enum) -> object:
     )
 
 
+def _imported_enum(variable) -> object:
+    # An enum the variable's file imports is one class for the whole process,
+    # so a caller's copy must be that class: its members are what the formula
+    # compares against. Core recreates an enum the file declares itself in
+    # each registry, so those match on their definition instead.
+    enum = getattr(variable, "possible_values", None)
+    if not (isinstance(enum, type) and issubclass(enum, Enum)):
+        return None
+    return None if enum.__module__ == type(variable).__module__ else enum
+
+
+def _default_definition(variable) -> object:
+    default = variable.default_value
+    if isinstance(default, Enum):
+        return (default.name, default.value, default.index)
+    if variable.value_type in (bool, int, float):
+        # Core fills a missing input with this value in the variable's dtype,
+        # where numbers that compare equal can differ (0 and -0.0).
+        try:
+            return np.asarray(default, dtype=variable.dtype).tobytes()
+        except (TypeError, ValueError, OverflowError):
+            return default
+    return default
+
+
 def _override_definition(variable) -> tuple:
     # Copy the declarative terms out of the registry so later mutations of
     # a variable or its lists cannot change the trusted definition.
-    adds, subtracts = (
+    adds, subtracts, parameter_dependencies = (
         (type(terms), tuple(terms) if isinstance(terms, list) else terms)
-        for terms in (variable.adds, variable.subtracts)
+        for terms in (
+            variable.adds,
+            variable.subtracts,
+            variable.exhaustive_parameter_dependencies,
+        )
     )
-    default = variable.default_value
-    if isinstance(default, Enum):
-        default = (default.name, default.value, default.index)
+    entity = variable.entity
     return (
         adds,
         subtracts,
         variable.defined_for,
         variable.end,
         variable.definition_period,
-        variable.entity.key,
+        # Loading groups a flat file's rows by the entity's plural.
+        (entity.key, entity.plural, entity.is_person),
         variable.value_type,
         variable.dtype,
-        default,
+        _default_definition(variable),
         _enum_definition(getattr(variable, "possible_values", None)),
         variable.quantity_type,
         variable.is_period_size_independent,
         variable.uprating,
         variable.requires_computation_after,
+        variable.set_input,
         variable.calculate_output,
+        parameter_dependencies,
         variable.min_value,
         variable.max_value,
     )
@@ -885,6 +916,7 @@ def _bundled_override_signatures():
                     for date, formula in variable.formulas.items()
                 ),
                 _uprating_history(variable, system.parameters),
+                _imported_enum(variable),
             )
             for name in names
             if (variable := variables.get(name)) is not None
@@ -912,6 +944,10 @@ def _matches_bundled_override(name: str, variables) -> bool:
         return False
     return (
         _override_definition(variable) == bundled.definition
+        and (
+            bundled.imported_enum is None
+            or getattr(variable, "possible_values", None) is bundled.imported_enum
+        )
         and len(variable.formulas) == len(bundled.formulas)
         and all(
             _same_bundled_formula(
