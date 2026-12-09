@@ -428,101 +428,54 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    from policyengine.utils.entity_utils import (
-        _match_id_positions,
-        _normalize_id_key,
-    )
-
-    entity_order = [
-        ("person", UK_ENTITY_ID_COLUMNS["person"]),
-        *[(e, col) for e, col in UK_ENTITY_ID_COLUMNS.items() if e != "person"],
-    ]
-    simulated_person = pd.DataFrame(simulated["person"])
-    for entity, id_column in entity_order:
+    for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
         table = pd.DataFrame(observed[entity])
         ids = pd.Index(table[id_column].to_numpy())
         if not ids.is_unique:
+            repeated = ids[ids.duplicated()].unique().tolist()[:5]
             raise ValueError(
-                f"The {data_year} {entity} table repeats {id_column} values, "
-                "so its records cannot be matched to the simulated year."
+                f"The {data_year} {entity} table repeats {id_column} values "
+                f"({repeated!r}), so its records cannot be matched to the "
+                "simulated year."
             )
-        obs_id_list = table[id_column].to_numpy().tolist()
-        sim_id_list = pd.DataFrame(simulated[entity])[id_column].to_numpy().tolist()
-        positions = _match_id_positions(obs_id_list, sim_id_list)
-        if entity != "person" and (positions < 0).any() and "person" in matched:
-            link_col = f"person_{entity}_id"
-            if (
-                link_col in matched["person"].columns
-                and link_col in simulated_person.columns
-            ):
-                obs_link_pos = _match_id_positions(
-                    obs_id_list,
-                    matched["person"][link_col].to_numpy().tolist(),
-                    many_to_one=True,
-                )
-                sim_link_pos = _match_id_positions(
-                    sim_id_list,
-                    simulated_person[link_col].to_numpy().tolist(),
-                    many_to_one=True,
-                )
-                used_obs = set(positions[positions >= 0].tolist())
-                proposed: dict[int, int] = {}
-                for sim_idx in range(len(sim_id_list)):
-                    if positions[sim_idx] >= 0:
-                        continue
-                    sim_norm = _normalize_id_key(sim_id_list[sim_idx])
-                    cand_obs: set[int] = set()
-                    for p_i, s_pos in enumerate(sim_link_pos.tolist()):
-                        if s_pos == sim_idx:
-                            o_pos = int(obs_link_pos[p_i])
-                            if o_pos >= 0:
-                                cand_obs.add(o_pos)
-                    if len(cand_obs) == 1:
-                        only_obs = next(iter(cand_obs))
-                        if (
-                            only_obs not in used_obs
-                            and _normalize_id_key(obs_id_list[only_obs]) == sim_norm
-                        ):
-                            proposed[sim_idx] = only_obs
-                obs_claim_counts: dict[int, int] = {}
-                for o_pos in proposed.values():
-                    obs_claim_counts[o_pos] = obs_claim_counts.get(o_pos, 0) + 1
-                for sim_idx, o_pos in proposed.items():
-                    if obs_claim_counts[o_pos] == 1:
-                        positions[sim_idx] = o_pos
+        simulated_ids = pd.DataFrame(simulated[entity])[id_column]
+        positions = ids.get_indexer(simulated_ids)
         missing = int((positions < 0).sum())
         if missing:
+            absent = simulated_ids[positions < 0].tolist()[:5]
             raise ValueError(
                 f"{missing} {entity} record(s) of the {year} tables are not in "
-                f"the {data_year} tables they were projected from, so "
-                "policyengine-uk has no observed data for them. Keep the data "
+                f"the {data_year} tables they were projected from ({id_column} "
+                f"{absent!r} first), so policyengine-uk has no observed data "
+                "for them. IDs match exactly, by value and type. Keep the data "
                 "year's tables in step with `data`, or set data_year=None to "
                 f"treat `data` as observed data for {year}."
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
-    for link, target_entity in (
-        ("person_benunit_id", "benunit"),
-        ("person_household_id", "household"),
-    ):
-        id_col = UK_ENTITY_ID_COLUMNS[target_entity]
-        obs_link = matched["person"][link].to_numpy().tolist()
-        sim_link = simulated_person[link].to_numpy().tolist()
-        obs_entity_ids = matched[target_entity][id_col].to_numpy().tolist()
-        sim_entity_ids = (
-            pd.DataFrame(simulated[target_entity])[id_col].to_numpy().tolist()
-        )
-        obs_pos = _match_id_positions(obs_entity_ids, obs_link, many_to_one=True)
-        sim_pos = _match_id_positions(sim_entity_ids, sim_link, many_to_one=True)
-        same_links = (
-            (obs_pos >= 0).all()
-            and (sim_pos >= 0).all()
-            and bool(np.array_equal(obs_pos, sim_pos))
-        )
-        if not same_links:
+    simulated_person = pd.DataFrame(simulated["person"])
+    for link in ("person_benunit_id", "person_household_id"):
+        if not np.array_equal(
+            matched["person"][link].to_numpy(), simulated_person[link].to_numpy()
+        ):
+            observed_links = matched["person"][link].tolist()
+            simulated_links = simulated_person[link].tolist()
+            first = next(
+                (
+                    position
+                    for position, (observed_link, simulated_link) in enumerate(
+                        zip(observed_links, simulated_links)
+                    )
+                    if observed_link != simulated_link
+                ),
+                0,
+            )
+            person_id = simulated_person[UK_ENTITY_ID_COLUMNS["person"]].tolist()[first]
             raise ValueError(
                 f"People belong to different units ({link}) in the {data_year} "
                 f"and {year} tables, so the {year} tables were not projected "
-                f"from the {data_year} ones."
+                f"from the {data_year} ones. First differing person: person_id "
+                f"{person_id!r}, {link} {observed_links[first]!r} in {data_year} "
+                f"and {simulated_links[first]!r} in {year}."
             )
     return matched
 

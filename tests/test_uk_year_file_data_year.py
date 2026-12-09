@@ -34,6 +34,11 @@ Invariants exercised:
 - Saved outputs: a saved UK output records the data year its run anchored
   on, and an output saved without one is refused, so ``Simulation.ensure()``
   runs it again.
+- Exact IDs: a run matches the simulated year's records to the data year's
+  by exact ID, in any row order and for any subset of households. An ID that
+  is missing, repeated or spelt differently (1, "1", "001"), or a person who
+  changed unit, raises; ``create_datasets`` refuses to write a year file
+  that would raise.
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 from microdf import MicroDataFrame
 
@@ -59,6 +64,7 @@ from policyengine.tax_benefit_models.uk.datasets import (  # noqa: E402
     load_datasets,
 )
 from policyengine.tax_benefit_models.uk.model import (  # noqa: E402
+    _match_records,
     _policyengine_uk_input,
 )
 from policyengine.utils.parametric_reforms import (  # noqa: E402
@@ -634,3 +640,190 @@ def test_any_year_file_matches_the_direct_run(
     simulation = _run(created[f"random_uk_2024_{year}"])
 
     _assert_matches_direct(simulation, _direct(source), year)
+
+
+_ID_COLUMNS = {
+    "person": "person_id",
+    "benunit": "benunit_id",
+    "household": "household_id",
+}
+
+
+@st.composite
+def _observed_and_simulated(draw):
+    """Data-year tables with unique whole-number IDs, in any row order, and
+    the simulated tables a scoped run holds: any subset of the households,
+    with their people and benefit units, in any row order."""
+    sizes = draw(st.lists(st.integers(1, 3), min_size=1, max_size=5))
+    people = sum(sizes)
+    whole_ids = st.integers(min_value=1, max_value=2**31 - 1)
+    household_ids = draw(
+        st.lists(whole_ids, min_size=len(sizes), max_size=len(sizes), unique=True)
+    )
+    benunit_ids = draw(
+        st.lists(whole_ids, min_size=len(sizes), max_size=len(sizes), unique=True)
+    )
+    person = pd.DataFrame(
+        {
+            "person_id": draw(
+                st.lists(whole_ids, min_size=people, max_size=people, unique=True)
+            ),
+            "person_benunit_id": [
+                b for b, size in zip(benunit_ids, sizes) for _ in range(size)
+            ],
+            "person_household_id": [
+                h for h, size in zip(household_ids, sizes) for _ in range(size)
+            ],
+            "age": draw(
+                st.lists(st.integers(0, 100), min_size=people, max_size=people)
+            ),
+        }
+    )
+    benunit = pd.DataFrame({"benunit_id": benunit_ids})
+    household = pd.DataFrame(
+        {"household_id": household_ids, "household_weight": [1.0] * len(sizes)}
+    )
+    kept = draw(st.sets(st.sampled_from(household_ids), min_size=1))
+    kept_person = person[person["person_household_id"].isin(kept)]
+    kept_tables = {
+        "person": kept_person,
+        "benunit": benunit[
+            benunit["benunit_id"].isin(kept_person["person_benunit_id"])
+        ],
+        "household": household[household["household_id"].isin(kept)],
+    }
+
+    def shuffled(table: pd.DataFrame) -> pd.DataFrame:
+        order = draw(st.permutations(range(len(table))))
+        return table.iloc[list(order)].reset_index(drop=True)
+
+    observed = {
+        "person": shuffled(person),
+        "benunit": shuffled(benunit),
+        "household": shuffled(household),
+    }
+    simulated = {entity: shuffled(table) for entity, table in kept_tables.items()}
+    return observed, simulated
+
+
+@settings(max_examples=60, deadline=None)
+@given(population=_observed_and_simulated())
+def test_records_match_the_data_year_by_exact_id(population):
+    observed, simulated = population
+
+    matched = _match_records(observed, simulated, data_year=DATA_YEAR, year=2026)
+
+    for entity, id_column in _ID_COLUMNS.items():
+        assert (
+            matched[entity][id_column].tolist() == simulated[entity][id_column].tolist()
+        )
+    age = dict(zip(observed["person"]["person_id"], observed["person"]["age"]))
+    assert matched["person"]["age"].tolist() == [
+        age[person_id] for person_id in simulated["person"]["person_id"]
+    ]
+
+
+_RESPELLINGS = {
+    "text": str,
+    "zero-padded text": lambda value: str(value).zfill(len(str(value)) + 2),
+}
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    population=_observed_and_simulated(),
+    entity=st.sampled_from(sorted(_ID_COLUMNS)),
+    respelling=st.sampled_from(sorted(_RESPELLINGS)),
+    side=st.sampled_from(["observed", "simulated"]),
+)
+def test_ids_spelt_differently_between_years_are_refused(
+    population, entity, respelling, side
+):
+    """One year writes an entity's IDs (and the people's links to it) as text."""
+    observed, simulated = population
+    tables = observed if side == "observed" else simulated
+    respell = _RESPELLINGS[respelling]
+    id_column = _ID_COLUMNS[entity]
+    tables[entity] = tables[entity].assign(
+        **{id_column: [respell(value) for value in tables[entity][id_column]]}
+    )
+    if entity != "person":
+        link = f"person_{entity}_id"
+        tables["person"] = tables["person"].assign(
+            **{link: [respell(value) for value in tables["person"][link]]}
+        )
+
+    with pytest.raises(ValueError, match=f"{entity} record"):
+        _match_records(observed, simulated, data_year=DATA_YEAR, year=2026)
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    population=_observed_and_simulated(),
+    entity=st.sampled_from(sorted(_ID_COLUMNS)),
+)
+def test_repeated_data_year_ids_are_refused(population, entity):
+    observed, simulated = population
+    table = observed[entity]
+    observed[entity] = pd.concat([table, table.iloc[[0]]], ignore_index=True)
+
+    with pytest.raises(ValueError, match="repeats"):
+        _match_records(observed, simulated, data_year=DATA_YEAR, year=2026)
+
+
+@settings(max_examples=30, deadline=None)
+@given(population=_observed_and_simulated())
+def test_a_person_who_changed_household_is_refused(population):
+    observed, simulated = population
+    households = simulated["household"]["household_id"].tolist()
+    assume(len(households) >= 2)
+    person = simulated["person"].copy()
+    current = person.loc[0, "person_household_id"]
+    person.loc[0, "person_household_id"] = next(h for h in households if h != current)
+    simulated["person"] = person
+
+    with pytest.raises(ValueError, match="different units"):
+        _match_records(observed, simulated, data_year=DATA_YEAR, year=2026)
+
+
+def test_create_datasets_refuses_a_year_file_whose_ids_drift(
+    source, tmp_path, monkeypatch
+):
+    """A projected year file whose household IDs are respelt ("001" for 1)
+    could not be run, so it is never written."""
+    from policyengine.tax_benefit_models.uk import datasets as uk_datasets
+
+    with_weights = uk_datasets._year_data_with_weights
+    calls = []
+
+    def respelt_after_the_data_year(year_dataset):
+        data = with_weights(year_dataset)
+        calls.append(year_dataset)
+        if len(calls) == 1:
+            # create_datasets reads the data year first.
+            return data
+        person = pd.DataFrame(data.person)
+        household = pd.DataFrame(data.household)
+        person["person_household_id"] = [
+            str(value).zfill(3) for value in person["person_household_id"]
+        ]
+        household["household_id"] = [
+            str(value).zfill(3) for value in household["household_id"]
+        ]
+        return UKYearData(
+            person=MicroDataFrame(person, weights="person_weight"),
+            benunit=data.benunit,
+            household=MicroDataFrame(household, weights="household_weight"),
+        )
+
+    monkeypatch.setattr(
+        uk_datasets, "_year_data_with_weights", respelt_after_the_data_year
+    )
+
+    with pytest.raises(ValueError, match="Not writing UK year file") as caught:
+        _cut(source, tmp_path, [2026])
+
+    message = str(caught.value)
+    assert "household_id" in message
+    assert "'001'" in message
+    assert not (tmp_path / "tiny_uk_2024_year_2026.h5").exists()

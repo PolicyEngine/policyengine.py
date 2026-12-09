@@ -14,7 +14,6 @@ from policyengine.provenance.manifest import (
     get_release_manifest,
     resolve_dataset_reference,
 )
-from policyengine.utils.entity_utils import _match_id_positions
 
 #: HDF5 key holding the data year of a UK year file: the year of the observed
 #: data the file's tables were projected from (see
@@ -233,34 +232,41 @@ def _year_data_with_weights(year_dataset) -> UKYearData:
     benunit_df = pd.DataFrame(year_dataset.benunit)
     household_df = pd.DataFrame(year_dataset.household)
 
-    # Map household weights to person and benunit levels using ID-format-tolerant
-    # many-to-one matching so format drift (e.g. "2" vs "0002") never drops weights.
-    import numpy as np
-
-    hh_ids = household_df["household_id"].to_numpy()
-    hh_weights = household_df["household_weight"].to_numpy(dtype=float)
-    p_hh_pos = _match_id_positions(
-        hh_ids, person_df["person_household_id"].to_numpy(), many_to_one=True
+    # Map household weights to person and benunit levels
+    person_df = person_df.merge(
+        household_df[["household_id", "household_weight"]],
+        left_on="person_household_id",
+        right_on="household_id",
+        how="left",
     )
-    if len(hh_weights) > 0:
-        person_df["person_weight"] = np.where(
-            p_hh_pos >= 0,
-            hh_weights[np.clip(p_hh_pos, 0, len(hh_weights) - 1)],
-            np.nan,
-        )
-    else:
-        person_df["person_weight"] = np.full(len(person_df), np.nan, dtype=float)
+    person_df = person_df.rename(columns={"household_weight": "person_weight"})
+    person_df = person_df.drop(columns=["household_id"])
 
-    bu_ids = benunit_df["benunit_id"].to_numpy()
-    p_bu_pos = _match_id_positions(
-        bu_ids, person_df["person_benunit_id"].to_numpy(), many_to_one=True
+    # Get household_id for each benunit from person table
+    benunit_household_map = person_df[
+        ["person_benunit_id", "person_household_id"]
+    ].drop_duplicates()
+    benunit_df = benunit_df.merge(
+        benunit_household_map,
+        left_on="benunit_id",
+        right_on="person_benunit_id",
+        how="left",
     )
-    bu_weights = np.full(len(benunit_df), np.nan, dtype=float)
-    p_weights = person_df["person_weight"].to_numpy(dtype=float)
-    for p_i, bu_i in enumerate(p_bu_pos.tolist()):
-        if bu_i >= 0 and np.isnan(bu_weights[bu_i]):
-            bu_weights[bu_i] = p_weights[p_i]
-    benunit_df["benunit_weight"] = bu_weights
+    benunit_df = benunit_df.merge(
+        household_df[["household_id", "household_weight"]],
+        left_on="person_household_id",
+        right_on="household_id",
+        how="left",
+    )
+    benunit_df = benunit_df.rename(columns={"household_weight": "benunit_weight"})
+    benunit_df = benunit_df.drop(
+        columns=[
+            "person_benunit_id",
+            "person_household_id",
+            "household_id",
+        ],
+        errors="ignore",
+    )
     return UKYearData(
         person=MicroDataFrame(person_df, weights="person_weight"),
         benunit=MicroDataFrame(benunit_df, weights="benunit_weight"),
@@ -275,6 +281,37 @@ def _year_file_records_data_year(path: Path) -> bool:
     """
     with pd.HDFStore(path, mode="r") as store:
         return f"/{DATA_YEAR_KEY}" in store.keys()
+
+
+def _refuse_records_unmatched_to_data_year(
+    data_year_data: UKYearData,
+    year_data: UKYearData,
+    *,
+    data_year: int,
+    year: int,
+    filepath: str,
+) -> None:
+    """Refuse to write a year file whose records a run could not match.
+
+    A run of a projected year file matches its records to the data year's by
+    exact ID (``_match_records`` in model.py). A file whose IDs differ between
+    the two years, in value, type or spelling (1, "1", "001"), would be
+    written and then refused when run, so it is refused when written.
+    """
+    from policyengine.tax_benefit_models.uk.model import _match_records
+
+    try:
+        _match_records(
+            data_year_data.entity_data,
+            year_data.entity_data,
+            data_year=data_year,
+            year=year,
+        )
+    except ValueError as error:
+        raise ValueError(
+            f"Not writing UK year file {filepath}: its {year} records do not "
+            f"match the {data_year} records it was projected from. {error}"
+        ) from error
 
 
 def create_datasets(
@@ -305,13 +342,23 @@ def create_datasets(
         data_year = int(min(sim.dataset.years))
         data_year_data = _year_data_with_weights(sim.dataset[data_year])
         for year in years:
+            filepath = f"{data_folder}/{dataset_stem}_year_{year}.h5"
+            year_data = _year_data_with_weights(sim.dataset[year])
+            if int(year) > data_year:
+                _refuse_records_unmatched_to_data_year(
+                    data_year_data,
+                    year_data,
+                    data_year=data_year,
+                    year=int(year),
+                    filepath=filepath,
+                )
             uk_dataset = PolicyEngineUKDataset(
                 id=f"{dataset_stem}_year_{year}",
                 name=f"{dataset_stem}-year-{year}",
                 description=f"UK Dataset for year {year} based on {dataset_stem}",
-                filepath=f"{data_folder}/{dataset_stem}_year_{year}.h5",
+                filepath=filepath,
                 year=int(year),
-                data=_year_data_with_weights(sim.dataset[year]),
+                data=year_data,
                 data_year=data_year,
                 data_year_data=data_year_data if int(year) > data_year else None,
             )
