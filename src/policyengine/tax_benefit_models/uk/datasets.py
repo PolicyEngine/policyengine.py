@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from typing import Any, Optional
 
@@ -15,11 +14,7 @@ from policyengine.provenance.manifest import (
     get_release_manifest,
     resolve_dataset_reference,
 )
-from policyengine.utils.entity_utils import (
-    _match_id_positions,
-    _normalize_id_key,
-    _str_id_key,
-)
+from policyengine.utils.entity_utils import _match_id_positions
 
 #: HDF5 key holding the data year of a UK year file: the year of the observed
 #: data the file's tables were projected from (see
@@ -33,12 +28,6 @@ DATA_YEAR_KEY = "data_year"
 #: Prefix of the HDF5 keys holding the data year's entity tables in a year
 #: file whose year comes after its data year.
 DATA_YEAR_TABLE_PREFIX = "data_year_"
-ISA_INCOME_CONTRACT_KEY = "isa_income_contract"
-DATA_YEAR_ISA_INCOME_CONTRACT_KEY = "data_year_isa_income_contract"
-ISA_INCOME_CONTRACT_FILE_KEY = "policyengine_uk_isa_income_contract"
-DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY = "policyengine_uk_data_year_isa_income_contract"
-UK_YEAR_FILE_CACHE_VERSION = 2
-UK_YEAR_FILE_CACHE_VERSION_FILE_KEY = "policyengine_uk_year_file_cache_version"
 
 
 class UKYearData(YearData):
@@ -168,35 +157,8 @@ class PolicyEngineUKDataset(Dataset):
                 _put_year_data(store, self.data_year_data, DATA_YEAR_TABLE_PREFIX)
             if RECORD_KEY in self.metadata:
                 write_record(store, self.metadata[RECORD_KEY])
-            if ISA_INCOME_CONTRACT_KEY in self.metadata:
-                store.put(
-                    ISA_INCOME_CONTRACT_FILE_KEY,
-                    pd.Series(
-                        [
-                            json.dumps(
-                                self.metadata[ISA_INCOME_CONTRACT_KEY], sort_keys=True
-                            )
-                        ]
-                    ),
-                )
-            if DATA_YEAR_ISA_INCOME_CONTRACT_KEY in self.metadata:
-                store.put(
-                    DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY,
-                    pd.Series(
-                        [
-                            json.dumps(
-                                self.metadata[DATA_YEAR_ISA_INCOME_CONTRACT_KEY],
-                                sort_keys=True,
-                            )
-                        ]
-                    ),
-                )
             # Written last: its presence marks a complete file.
             if self.data_year is not None:
-                store.put(
-                    UK_YEAR_FILE_CACHE_VERSION_FILE_KEY,
-                    pd.Series([int(UK_YEAR_FILE_CACHE_VERSION)]),
-                )
                 store.put(DATA_YEAR_KEY, pd.Series([int(self.data_year)]))
 
     def load(self) -> None:
@@ -213,14 +175,6 @@ class PolicyEngineUKDataset(Dataset):
             record = read_record(store)
             if record is not None:
                 self.metadata[RECORD_KEY] = record
-            if f"/{ISA_INCOME_CONTRACT_FILE_KEY}" in keys:
-                self.metadata[ISA_INCOME_CONTRACT_KEY] = json.loads(
-                    store[ISA_INCOME_CONTRACT_FILE_KEY].iloc[0]
-                )
-            if f"/{DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY}" in keys:
-                self.metadata[DATA_YEAR_ISA_INCOME_CONTRACT_KEY] = json.loads(
-                    store[DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY].iloc[0]
-                )
             self.data_year = (
                 int(store[DATA_YEAR_KEY].iloc[0])
                 if f"/{DATA_YEAR_KEY}" in keys
@@ -323,23 +277,6 @@ def _year_file_records_data_year(path: Path) -> bool:
         return f"/{DATA_YEAR_KEY}" in store.keys()
 
 
-def _year_file_records_isa_income_contract(path: Path) -> bool:
-    """Return whether a UK file records its ISA income representation contract."""
-    with pd.HDFStore(path, mode="r") as store:
-        return f"/{ISA_INCOME_CONTRACT_FILE_KEY}" in store.keys()
-
-
-def _year_file_matches_cache_version(path: Path) -> bool:
-    """Return whether a UK file matches the current year-file cache schema version."""
-    with pd.HDFStore(path, mode="r") as store:
-        if f"/{UK_YEAR_FILE_CACHE_VERSION_FILE_KEY}" not in store.keys():
-            return False
-        return (
-            int(store[UK_YEAR_FILE_CACHE_VERSION_FILE_KEY].iloc[0])
-            == UK_YEAR_FILE_CACHE_VERSION
-        )
-
-
 def create_datasets(
     datasets: Optional[list[str]] = None,
     years: list[int] = [2026, 2027, 2028, 2029, 2030],
@@ -368,181 +305,15 @@ def create_datasets(
         data_year = int(min(sim.dataset.years))
         data_year_data = _year_data_with_weights(sim.dataset[data_year])
         for year in years:
-            year_data = _year_data_with_weights(sim.dataset[year])
-            intervening_years = (
-                [int(y) for y in sim.dataset.years if data_year < int(y) < int(year)]
-                if int(year) > data_year
-                else []
-            )
-            sidecar_years = [int(y) for y in sim.dataset.years if int(y) <= int(year)]
-            has_intervening_detail = any(
-                "non_cash_isa_cash_interest" in sim.dataset[y].person.columns
-                for y in intervening_years
-            )
-            has_intervening_isa_total = any(
-                any(
-                    col in sim.dataset[y].person.columns
-                    for col in (
-                        "individual_savings_account_interest_income",
-                        "tax_free_savings_income",
-                    )
-                )
-                for y in intervening_years
-            )
-            has_sidecar_isa = any(
-                getattr(sim.dataset[y], "_inherited_isa", None) is not None
-                for y in sidecar_years
-            )
-            if has_intervening_detail or has_intervening_isa_total or has_sidecar_isa:
-                p_df = year_data.person
-                if len(p_df) > 0:
-                    import numpy as np
-
-                    def _materialize_intervening_person_col(col_name: str) -> None:
-                        if col_name not in sim.tax_benefit_system.variables:
-                            return
-                        eff_vals = np.asarray(
-                            sim.calculate(col_name, int(year)),
-                            dtype=float,
-                        )
-                        if len(eff_vals) != len(p_df):
-                            return
-                        if "person_id" in p_df.columns:
-                            pops_p = getattr(sim, "populations", None) or {}
-                            if "person" in pops_p and len(pops_p["person"].ids) == len(
-                                eff_vals
-                            ):
-                                sim_p_ids = np.asarray(pops_p["person"].ids)
-                            elif "person_id" in sim.tax_benefit_system.variables:
-                                sim_p_ids = np.asarray(
-                                    sim.calculate("person_id", int(year))
-                                )
-                            else:
-                                sim_p_ids = None
-                            if sim_p_ids is not None and len(sim_p_ids) == len(
-                                eff_vals
-                            ):
-                                src_p = sim_p_ids.tolist()
-                                tgt_p = p_df["person_id"].to_numpy().tolist()
-                                src_idx_p = pd.Index(src_p)
-                                pos_p = (
-                                    src_idx_p.get_indexer(tgt_p).copy()
-                                    if src_idx_p.is_unique
-                                    else np.full(len(tgt_p), -1, dtype=int)
-                                )
-                                if (pos_p < 0).any():
-                                    used_p = set(pos_p[pos_p >= 0].tolist())
-                                    rem_sp = [
-                                        i for i in range(len(src_p)) if i not in used_p
-                                    ]
-                                    rem_tp = [
-                                        j
-                                        for j, pv in enumerate(pos_p.tolist())
-                                        if pv < 0
-                                    ]
-                                    sp_str: dict[str, list[int]] = {}
-                                    for i in rem_sp:
-                                        sp_str.setdefault(
-                                            _str_id_key(src_p[i]), []
-                                        ).append(i)
-                                    tp_raw_str: dict[str, set] = {}
-                                    for j in rem_tp:
-                                        tp_raw_str.setdefault(
-                                            _str_id_key(tgt_p[j]), set()
-                                        ).add(tgt_p[j])
-                                    for j in rem_tp:
-                                        sv = _str_id_key(tgt_p[j])
-                                        cands = sp_str.get(sv)
-                                        if (
-                                            cands
-                                            and len(cands) == 1
-                                            and len(tp_raw_str.get(sv, ())) == 1
-                                        ):
-                                            pos_p[j] = cands[0]
-                                if (pos_p < 0).any():
-                                    used_p = set(pos_p[pos_p >= 0].tolist())
-                                    rem_sp = [
-                                        i for i in range(len(src_p)) if i not in used_p
-                                    ]
-                                    rem_tp = [
-                                        j
-                                        for j, pv in enumerate(pos_p.tolist())
-                                        if pv < 0
-                                    ]
-                                    sp_norm: dict = {}
-                                    for i in rem_sp:
-                                        sp_norm.setdefault(
-                                            _normalize_id_key(src_p[i]), []
-                                        ).append(i)
-                                    tp_raw_norm: dict = {}
-                                    for j in rem_tp:
-                                        tp_raw_norm.setdefault(
-                                            _normalize_id_key(tgt_p[j]), set()
-                                        ).add(tgt_p[j])
-                                    for j in rem_tp:
-                                        nv = _normalize_id_key(tgt_p[j])
-                                        cands = sp_norm.get(nv)
-                                        if (
-                                            cands
-                                            and len(cands) == 1
-                                            and len(tp_raw_norm.get(nv, ())) == 1
-                                        ):
-                                            pos_p[j] = cands[0]
-                                if (pos_p >= 0).all():
-                                    p_df[col_name] = np.asarray(
-                                        eff_vals[pos_p], dtype=float
-                                    )
-                                    return
-                        p_df[col_name] = eff_vals
-
-                    if (
-                        "non_cash_isa_cash_interest" not in p_df.columns
-                        and has_intervening_detail
-                    ):
-                        _materialize_intervening_person_col(
-                            "non_cash_isa_cash_interest"
-                        )
-                    has_cur_isa = any(
-                        col in p_df.columns
-                        for col in (
-                            "individual_savings_account_interest_income",
-                            "non_cash_isa_cash_interest",
-                            "tax_free_savings_income",
-                        )
-                    )
-                    if (
-                        not has_cur_isa
-                        and (has_intervening_isa_total or has_sidecar_isa)
-                    ) or (
-                        "individual_savings_account_interest_income" not in p_df.columns
-                        and "tax_free_savings_income" not in p_df.columns
-                        and has_intervening_isa_total
-                    ):
-                        _materialize_intervening_person_col(
-                            "individual_savings_account_interest_income"
-                        )
-            uk_metadata: dict[str, Any] = {}
-            year_isa_contract = getattr(sim.dataset[year], "isa_income_contract", None)
-            if year_isa_contract is not None:
-                uk_metadata[ISA_INCOME_CONTRACT_KEY] = dict(year_isa_contract)
-            if int(year) > data_year:
-                data_year_isa_contract = getattr(
-                    sim.dataset[data_year], "isa_income_contract", None
-                )
-                if data_year_isa_contract is not None:
-                    uk_metadata[DATA_YEAR_ISA_INCOME_CONTRACT_KEY] = dict(
-                        data_year_isa_contract
-                    )
             uk_dataset = PolicyEngineUKDataset(
                 id=f"{dataset_stem}_year_{year}",
                 name=f"{dataset_stem}-year-{year}",
                 description=f"UK Dataset for year {year} based on {dataset_stem}",
                 filepath=f"{data_folder}/{dataset_stem}_year_{year}.h5",
                 year=int(year),
-                data=year_data,
+                data=_year_data_with_weights(sim.dataset[year]),
                 data_year=data_year,
                 data_year_data=data_year_data if int(year) > data_year else None,
-                metadata=uk_metadata,
             )
             uk_dataset.save()
 
@@ -573,15 +344,15 @@ def load_datasets(
         dataset_stem = dataset_logical_name(resolved_dataset)
         for year in years:
             filepath = f"{data_folder}/{dataset_stem}_year_{year}.h5"
-            if Path(filepath).exists() and (
-                not _year_file_records_data_year(Path(filepath))
-                or not _year_file_records_isa_income_contract(Path(filepath))
-                or not _year_file_matches_cache_version(Path(filepath))
+            if Path(filepath).exists() and not _year_file_records_data_year(
+                Path(filepath)
             ):
                 raise ValueError(
-                    f"UK year file {filepath} has no recorded data year, ISA "
-                    "income representation contract, or current cache schema version, "
-                    "so it was written by an older policyengine.py cache format. "
+                    f"UK year file {filepath} has no recorded data year, so it "
+                    "was written before policyengine.py kept the observed year "
+                    "its tables were projected from. policyengine-uk would "
+                    "take the projected tables as observed data and uprate the "
+                    "State Pension by CPI rather than the triple lock. "
                     "Regenerate it with ensure_datasets() or create_datasets()."
                 )
             # Constructing with a filepath loads the file.
@@ -628,15 +399,9 @@ def ensure_datasets(
         dataset_stem = dataset_logical_name(resolved_dataset)
         for year in years:
             filepath = Path(f"{data_folder}/{dataset_stem}_year_{year}.h5")
-            # A year file without a recorded data year or ISA income contract
-            # would run with wrong pension projection or double-subtracted ISA,
-            # so it is regenerated rather than reused.
-            if (
-                not filepath.exists()
-                or not _year_file_records_data_year(filepath)
-                or not _year_file_records_isa_income_contract(filepath)
-                or not _year_file_matches_cache_version(filepath)
-            ):
+            # A year file without a recorded data year would run as observed
+            # data, so it is regenerated rather than reused.
+            if not filepath.exists() or not _year_file_records_data_year(filepath):
                 all_exist = False
                 break
         if not all_exist:
