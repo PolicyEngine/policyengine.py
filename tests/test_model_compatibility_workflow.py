@@ -2232,6 +2232,22 @@ def test_the_core_job_opens_one_draft_pull_request_only_after_both_countries_pas
     assert text.index("US certification body") < text.index("UK certification body")
 
 
+def test_the_core_body_says_the_uk_section_is_the_certification_the_us_one_awaits():
+    """From the second core move on, the US run lists the UK as still to
+    certify for the new core; the UK section below it is that certification."""
+
+    script = load_script()
+    body = script.core_pull_request_body(
+        make_core_entry(script),
+        {"us": "US certification body", "uk": "UK certification body"},
+    )
+
+    assert (
+        "Where the US section lists the UK as still to certify for "
+        "policyengine-core 3.47.0, the UK section below is that certification."
+    ) in body
+
+
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("bodies", [(0, 1), (1, 0), (2, 1), (1, 2)])
 def test_the_core_pull_request_needs_one_body_from_each_country(tmp_path, bodies):

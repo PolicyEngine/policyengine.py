@@ -1061,6 +1061,30 @@ def strict_check(runs):
     return next(argv for argv in runs if "--strict-tros" in argv)
 
 
+def snapshot_step(runs):
+    return next(argv for argv in runs if "pytest" in argv)
+
+
+def other_country_command(certify_build, country, core, output_dir):
+    """The full certify-build command for ``country``'s pinned builds and model
+    version, as a run that leaves it on the previous core prints it."""
+
+    record = BUNDLE["data_releases"][country]
+    national = certify_build.pinned_national(record, REPOS[country])
+    local_area = certify_build.pinned_local_area(record, REPOS[country])
+    return " ".join(
+        [
+            "python scripts/bundle.py certify-build --country", country,
+            "--national-release", national.release,
+            "--national-build", national.build,
+            "--national-data-commit", national.commit,
+            "--keep-regional-release" if local_area else "--drop-regional-release",
+            "--model-version", BUNDLE["packages"][MODEL_PACKAGES[country]]["version"],
+            "--core-version", core, "--in-place", "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+
+
 UK_CORE_MOVE = [
     "--country", "uk", "--national-build", "nat-b1", "--local-area-build",
     "loc-b1", "--model-version", "2.200.0",
@@ -1088,6 +1112,9 @@ def test_a_core_move_leaves_the_other_countrys_core_to_its_own_run(
 
     assert code == 0
     assert strict_check(FakeShell.runs)[-2:] == ["--pending-core-country", "us"]
+    # Loading the US model would refuse its certificate on the new core, so
+    # the US snapshots are left to the US run, which regenerates them.
+    assert snapshot_step(FakeShell.runs)[-2:] == ["-k", "not test_us_"]
     body = (tmp_path / "out" / "py.pr-body.md").read_text()
     assert (
         "- **Still to certify for policyengine-core 3.47.0 in this checkout:** "
@@ -1120,6 +1147,7 @@ def test_the_strict_check_covers_every_country_unless_one_is_left_on_the_old_cor
 
     assert code == 0
     assert "--pending-core-country" not in strict_check(FakeShell.runs)
+    assert "-k" not in snapshot_step(FakeShell.runs)
     body = (tmp_path / "out" / "py.pr-body.md").read_text()
     assert "Still to certify" not in body
 
@@ -1165,11 +1193,57 @@ def test_a_core_move_without_push_says_to_certify_the_other_country_next(
 
     assert code == 0
     next_step = capsys.readouterr().out.split("Next: ", 1)[1]
+    # Its own output folder, so the first run's pull request body stays.
+    us_output = tmp_path / "certify-worktree-us"
+    command = other_country_command(certify_build, "us", "3.47.0", us_output)
     assert next_step.startswith(
-        "certify US for policyengine-core 3.47.0 in "
-        f"{args.worktree} with `scripts/bundle.py certify-build --country us "
-        "--core-version 3.47.0 --in-place`"
+        f"in {args.worktree}, run `{command}`, then commit the paths it lists in "
+        f"{us_output / 'certify-worktree.changed-paths.txt'}; then push it with "
     )
+    assert "adding the pull request body each run wrote" in next_step
+
+
+def test_an_in_place_core_move_says_to_commit_before_the_other_countrys_run(
+    certify_build, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path, bundle_with_us_certificate_on(BUNDLE_CORE))
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        [*UK_CORE_MOVE, "--core-version", "3.47.0", "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
+
+    next_step = capsys.readouterr().out.split("Next: ", 1)[1]
+    output = args.output_dir
+    command = other_country_command(certify_build, "us", "3.47.0", output / "py-us")
+    assert next_step.startswith(
+        f"commit the paths listed in {output / 'py.changed-paths.txt'}; then "
+        f"in {checkout}, run `{command}`, then commit the paths it lists in "
+        f"{output / 'py-us' / 'py.changed-paths.txt'}"
+    )
+
+
+def test_the_snapshot_filter_leaves_out_every_test_that_loads_that_country():
+    """certify-build leaves a country out of the snapshot step by the test
+    name prefix ``test_<country>_``, so every snapshot test that loads a
+    country's model through .py must carry it."""
+
+    import ast
+
+    source = (ROOT / "tests" / "test_household_calculator_snapshot.py").read_text()
+    for function in ast.parse(source).body:
+        if not (
+            isinstance(function, ast.FunctionDef) and function.name.startswith("test_")
+        ):
+            continue
+        code = ast.unparse(function)
+        for country in MODEL_PACKAGES:
+            if f"pe.{country}." in code or f"tax_benefit_models.{country}" in code:
+                assert function.name.startswith(f"test_{country}_"), function.name
 
 
 def test_the_run_that_moves_the_core_pin_says_so_in_its_changelog_fragment(
