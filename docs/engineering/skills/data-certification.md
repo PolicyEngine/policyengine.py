@@ -594,3 +594,178 @@ through this path; do not hand-edit bundle data releases. The retired
 `policyengine-bundles` flow (candidates → generated bundle → archive import)
 is preserved read-only in that repo's history; bundles 4.15.x–4.16.x remain
 the historical record of earlier certifications.
+
+## Annual national artifact families
+
+A producer can advertise exact annual inputs through release metadata:
+
+```json
+"metadata": {
+  "dataset_years": {
+    "populace_us_2024": {
+      "2024": "populace_us_2024",
+      "2025": "populace_us_2025"
+    }
+  }
+}
+```
+
+Each value names an ordinary `artifacts` entry with an H5 path, explicit revision
+and SHA256. Each family must map its earliest year to the family/base artifact
+and include every year through its projection horizon, and an artifact may
+belong to only one family and fill only one year. Each annual file has one
+bundle key: no two annual keys may pin the same repository, path and revision,
+and no key outside a family may pin a projected year's file or hold its
+SHA-256, since that key would load the file without its record check. A key
+beside a family's base file is allowed, because the base carries no record.
+A release with annual families names every dataset by a plain key: a key
+spelled as a URI (containing `://`) could equal another artifact's URI, the
+default's included, and selecting it would fetch that artifact under the key's
+pins. Certification rejects gaps, omitted bases, shared artifacts, shared files
+and URI-spelled keys so formula lookbacks retain the complete input history.
+Do not use path templates or implicit extension for missing years. Keep the source base
+release and content identity in producer provenance separately. Certification
+validates this mapping and copies it into `data_releases.us.dataset_years`.
+It does not invent artifact pins or certify an unpublished candidate. A release
+manifest without annual families serializes with no `dataset_years` key, so its
+payload and digests stay as they were.
+
+Annual files use the existing single-year entity tables plus `_time_period`.
+The runtime requires that stored year to match the selected manifest year.
+`pe.us.ensure_datasets(years=[2025])` fetches only the requested annual file and
+loads its native inputs; it does not calculate or uprate those inputs again.
+Return keys name the family as the bundle stores it, such as
+`populace_us_2024_2025`, whichever selector chose it. A US selector alias
+resolves to the same family, so `microcosm_us_2024` and `populace_us_2024`
+select the same year files and share that key, and an exact key wins over its
+alias. The family's Hugging Face URI selects it too; when another key also
+pins the base file, the URI still selects the family. Each route checks that the
+file it materialized for a year has the URI and SHA-256 the family records for
+that year before reading it. Explicit annual artifact names
+work too, with coverage limited to that artifact's year. Families without this
+metadata retain engine extension behavior.
+
+Annual families write no `{stem}_year_{year}.h5` files. `create_datasets`,
+`load_datasets` and `ensure_datasets` all materialize the family's pinned files
+into `.annual-sources/` under the data folder, fetching any not yet cached and
+verifying each SHA256, so `load_datasets` can download for an annual family.
+`load_managed_long_term_datasets` refuses an annual family member: load it
+through its family with `ensure_datasets`.
+
+`pe.us.managed_microsimulation(years=[2025, 2030])` permits external calculations
+for those two years. Without `years`, the wrapper selects the years in an explicit
+`default_calculation_period`, or the current calendar year. With `years` and no
+explicit default period, calculations default to the first selected year. The
+wrapper checks coverage before downloading any files and preserves the chosen
+default after the engine's initialization. External periods outside the selected
+years raise `ValueError`, including years available only for internal lookbacks.
+Legacy families without annual metadata do not accept `years`; their existing
+country-model period behavior remains unchanged. Annual families do not yet
+accept `scoping_strategy` or `native_input_period`.
+
+The country `USMultiYearDataset` receives the selected years and every advertised
+earlier year through the last selected year, with no future inputs. This history
+prefix supplies actual prior-year income for Medicare IRMAA, state tax provisions,
+and recursive employment-income formulas. Selecting an individual annual artifact
+also loads its parent family's earlier inputs. Internal formula lookbacks keep
+their normal behavior; the wrapper supplies no history before the family's first
+year, so earlier lookbacks retain the country's existing assumptions. The loader
+checks schema, row counts and IDs across files, and preserves each year's source
+URI, revision and digest in `policyengine_bundle["annual_datasets"]`.
+
+The ordinary `Simulation(dataset=ensure_datasets(...)[...])` route uses the same
+annual history. `ensure_datasets` records the required source references in the
+dataset's JSON metadata without fetching them; `Simulation.run()` fetches earlier
+files when needed, by their recorded bundle keys, into the data folder the
+selected year was loaded from. Both the baseline and reform use the country multi-year loader,
+including its income-response normalization. Regional runs retain the same current
+household IDs in every earlier input year. The wrapper rejects missing or changed
+history pins, and the output records those references in `annual_input_sources`.
+
+For a 2024–2035 family in calendar year 2026, default construction loads three
+files (2024–2026). Selecting 2035 explicitly loads all 12 files. A local candidate
+built during this integration measured 1,754,538,463 bytes (1.755 GB) for the
+three-year prefix and 5,928,824,315 bytes (5.929 GB) for all 12 files. Its base
+file occupied 826,917,837 bytes; each projected file occupied about 463.81 MB.
+These measurements describe candidate artifacts; release certification remains a
+separate step. `annual_selected_years`, `annual_loaded_years`,
+`annual_input_bytes_by_year`, and `annual_input_bytes` record the actual selection
+and file sizes. The total describes input storage and the maximum download size;
+cached files do not require another download. Memory also includes decoded tables
+and engine arrays, so production adoption still needs a population-scale memory
+check. The wrapper performs one full entity load per annual file; its preliminary
+`_time_period` check reads only that small entry. `ensure_datasets` materializes
+only the requested files and does not load this history prefix.
+
+Each projected year file (every year after the family's base) carries a
+`policyengine_annual_materialization` record, a UTF-8 JSON string dataset in the
+H5 with these fields:
+
+- `engine`: `{"package": "policyengine-us", "version": ...}`, the engine the file
+  was materialized for.
+- `year` and `base_year`: the file's year and its family's base year.
+- `totals` and `indices`: the uprating series the file was solved against, each
+  `{parameter path: {year: value}}`, with each value read as
+  `parameter("<year>-01-01")` from the engine's baseline parameters. Each series
+  gives at least the base year and the file's year, under canonical year keys
+  (`"2025"`), as finite JSON numbers. The two maps hold at least one series
+  between them.
+
+Both annual routes refuse a projected file that has no readable record, whose
+record names another year or base, names a blank engine version or no series,
+or whose series name a path the installed policyengine-us lacks or differ from
+its baseline values (relative tolerance 1e-12). A file built under another
+engine version loads while its series still match, and
+`policyengine_bundle["annual_materialized_for"]` records the version each
+projected year names. The base file is the certified base and carries no record;
+a declared base file that carries one is refused as a projected file. Every
+annual file must be self-contained: an HDF5 external link, external storage or
+virtual dataset that reads bytes from another file is refused before its year,
+record or tables are read, because the certified SHA-256 covers only the file's
+own bytes. An annual dataset rebuilt from its description (for example
+`PolicyEngineUSDataset.model_validate` of a `model_dump` without `data`), or
+reloaded with `load()`, checks its file against its recorded pin's SHA-256,
+year and record before reading any table.
+
+A family whose history includes a registered legacy-SPM source is refused by
+`managed_microsimulation` and `Simulation.run()`, and neither output cache (in
+memory or on disk) serves an output for it, so no cache returns what a fresh run
+would refuse.
+
+Annual files have their own source cache entries. Each is cached under
+`.annual-sources/<key>/<release path>` in the data folder, where the key hashes
+the artifact's repository, repository type, path, revision, SHA-256 and metadata
+SHA-256. Two years at one release path and different revisions therefore never
+replace each other's file while a run loads both. The release-path guards apply
+inside the key folder. No ordinary (non-annual) release path may start with a
+`.annual-sources` folder, whether spelled in another letter case, with format
+or default-ignorable characters such as U+200D or U+FE0F, or with trailing dots
+or spaces, so an ordinary artifact never lands in an annual entry. An annual
+release path sits inside its key folder, so it may start with that name, and
+any release path may hold a folder of that name further down. A spelling the
+check misses costs a fetch, never other bytes, since a cached file is used only
+while its SHA-256 matches. `Simulation.run()` finds the data folder from the
+selected year's cache entry, the part of its path before
+`.annual-sources/<key>/<release path>`, with the release path matched exactly
+and any cache key accepted, and fetches earlier years there. A file found
+anywhere else fetches them into `./data` instead, and so does the entry spelled
+another way, which arises only from a file path the caller supplies, such as an
+edited description, a `load_long_term_datasets` folder or template, or a file
+path set by hand. Either way, offline, the run fails unless `./data` already
+holds those years at their current cache entries. A cached file is reused
+only while its SHA-256, and
+its metadata sidecar's SHA-256 when the manifest records one, match the
+manifest. Loading never rewrites annual native files, and annual families write
+no year files, so year-file stamps do not apply to them. Annual output cache keys also include the selected dataset,
+frozen history pins, and runtime identity, even when a caller reuses an explicit
+simulation ID. The runtime identity carries a format number that moves when the
+checks a fresh annual run applies change, so no saved output from before a check
+is reused.
+
+US regional analysis keeps row filters over the annual national dataset.
+Positional weight replacement cannot establish annual year/ID alignment, so the
+wrapper rejects it for annual inputs. A separate certified alignment contract
+would be necessary before supporting such an overlay. When a family's years
+share one release path at different revisions, a region template naming that
+path resolves to the certified default dataset's pin; a template path that
+matches several pins and not the default raises instead of choosing one.

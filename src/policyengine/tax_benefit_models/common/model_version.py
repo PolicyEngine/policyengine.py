@@ -479,6 +479,16 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     "inputs were mapped when it was calculated; run again "
                     "before saving"
                 )
+            annual_sources = getattr(simulation.dataset, "metadata", {}).get(
+                "annual_input_sources"
+            )
+            if (
+                simulation.output_dataset.metadata.get("annual_input_sources")
+                != annual_sources
+            ):
+                raise ValueError(
+                    "Annual input pins changed since this output was calculated; run again before saving"
+                )
             identity = simulation.output_dataset.metadata.get("output_identity")
             if identity != self._output_cache_identity(simulation, identity):
                 raise ValueError(
@@ -489,6 +499,11 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     "config": simulation.spm_config,
                     "provenance": receipt.model_dump(mode="json"),
                     "output_identity": identity,
+                    **(
+                        {"annual_input_sources": annual_sources}
+                        if annual_sources
+                        else {}
+                    ),
                 },
                 sort_keys=True,
             )
@@ -576,6 +591,23 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             if recorded["config"] != simulation.spm_config:
                 raise StaleOutputError(
                     "Saved US simulation uses different SPM settings"
+                )
+            annual_sources = getattr(simulation.dataset, "metadata", {}).get(
+                "annual_input_sources"
+            )
+            if recorded.get("annual_input_sources") != annual_sources:
+                raise StaleOutputError(
+                    "Saved US simulation uses different annual input pins"
+                )
+            from policyengine.tax_benefit_models.us.datasets import (
+                _annual_history_problem,
+            )
+
+            # A fresh run would refuse these inputs, so no saved output serves them.
+            annual_problem = _annual_history_problem(simulation.dataset)
+            if annual_problem is not None:
+                raise StaleOutputError(
+                    f"Saved US simulation cannot be reused: {annual_problem}"
                 )
             receipt = SPMProvenance.model_validate(recorded["provenance"])
             # Outputs saved before stored inputs were mapped onto renamed
@@ -673,6 +705,10 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 simulation.output_dataset.metadata[LEGACY_SPM_RECORD_KEY] = (
                     recorded_legacy_spm
                 )
+            if recorded.get("annual_input_sources"):
+                simulation.output_dataset.metadata["annual_input_sources"] = recorded[
+                    "annual_input_sources"
+                ]
         if self.country_code == "uk":
             from policyengine.tax_benefit_models.uk.capital_gains_responses import (
                 RECORD_KEY,

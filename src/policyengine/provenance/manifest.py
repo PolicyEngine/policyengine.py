@@ -482,6 +482,7 @@ class CountryReleaseManifest(BaseModel):
     """``compatibility_checked_exact_pair`` when the regional release serves
     the certified model and core on a compatibility check's record, which
     ``data/compatibility/<country>.json`` must hold; otherwise absent."""
+    dataset_years: dict[str, dict[int, str]] = Field(default_factory=dict)
     certified_data_artifact: Optional[CertifiedDataArtifact] = None
     certification: Optional[DataCertification] = None
     source_sha256: Optional[str] = Field(default=None, exclude=True)
@@ -490,6 +491,123 @@ class CountryReleaseManifest(BaseModel):
     def bundled_dataset_key(self, dataset: str) -> str:
         """Resolve a public selector to the key recorded in this bundle."""
         return resolve_bundled_dataset_key(self.country_id, dataset, self.datasets)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_dataset_years(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # A release without annual families serializes as it did before they
+        # existed, so its digests, TRACE records and mirrors do not change.
+        data = handler(self)
+        if isinstance(data, dict) and not self.dataset_years:
+            data.pop("dataset_years", None)
+        return data
+
+    @model_validator(mode="after")
+    def validate_dataset_years(self):
+        if self.dataset_years and self.country_id != "us":
+            raise ValueError(
+                "Annual native dataset families currently support only the US"
+            )
+        # A release with annual families names each dataset by a plain key. A
+        # key spelled as a URI could equal another artifact's URI (the
+        # default's included), and selecting it would fetch that artifact
+        # under this key's pins.
+        spelled = sorted(name for name in self.datasets if "://" in name)
+        if self.dataset_years and spelled:
+            raise ValueError(
+                f"Bundle keys {spelled} are spelled as URIs; a release with "
+                "annual dataset families names each dataset by a plain key"
+            )
+        members: dict[str, str] = {}
+        for family, years in self.dataset_years.items():
+            if family not in self.datasets or not years:
+                raise ValueError(
+                    f"Annual dataset family {family!r} must name a dataset and contain years"
+                )
+            for year, name in years.items():
+                # Each artifact's history must be one family's, so that a run
+                # can rebuild it from the artifact alone.
+                if members.setdefault(name, family) != family:
+                    raise ValueError(
+                        f"Annual dataset {name!r} belongs to families "
+                        f"{members[name]!r} and {family!r}"
+                    )
+                reference = self.datasets.get(name)
+                if year < 1 or reference is None:
+                    raise ValueError(
+                        f"Unknown annual dataset {name!r} for {family!r}, year {year}"
+                    )
+                if not reference.path.endswith(".h5") or not reference.revision:
+                    raise ValueError(
+                        f"Annual dataset {name!r} requires an H5 path and explicit revision"
+                    )
+                digest = reference.sha256 or ""
+                if len(digest) != 64 or any(
+                    c not in "0123456789abcdef" for c in digest
+                ):
+                    raise ValueError(
+                        f"Annual dataset {name!r} requires a SHA256 digest"
+                    )
+            first_year = min(years)
+            if len(years) != max(years) - first_year + 1:
+                raise ValueError(
+                    f"Annual dataset family {family!r} must contain contiguous years"
+                )
+            if years[first_year] != family:
+                raise ValueError(
+                    f"The earliest year of annual dataset family {family!r} "
+                    "must map to the family dataset"
+                )
+            # A file carries one _time_period, so it can fill one year slot.
+            if len(set(years.values())) != len(years):
+                raise ValueError(
+                    f"Annual dataset family {family!r} names one dataset for two years"
+                )
+        self._validate_annual_file_identity(members)
+        return self
+
+    def _annual_pin(self, reference: ArtifactPathReference) -> str:
+        return build_hf_uri(
+            reference.repo_id or self.data_package.repo_id,
+            reference.path,
+            reference.revision or _artifact_revision(self.data_package),
+        )
+
+    def _validate_annual_file_identity(self, members: dict[str, str]) -> None:
+        """Give each annual file one bundle key, so every route checks it.
+
+        Two annual keys for one file would give its URI two families or two
+        years. A key outside the families that pins a projected year file, or
+        holds its bytes, would load that file by the ordinary route, which
+        neither checks its materialization record nor stops the engine from
+        extending it. A key beside a family's base file is allowed: the base
+        is certified data and carries no record.
+        """
+        pins: dict[str, str] = {}
+        for name in members:
+            pin = self._annual_pin(self.datasets[name])
+            if pins.setdefault(pin, name) != name:
+                raise ValueError(
+                    f"Annual datasets {pins[pin]!r} and {name!r} pin one file, {pin}"
+                )
+        projected = {
+            name
+            for years in self.dataset_years.values()
+            for year, name in years.items()
+            if year != min(years)
+        }
+        projected_pins = {self._annual_pin(self.datasets[name]) for name in projected}
+        projected_sha256 = {self.datasets[name].sha256 for name in projected}
+        for name, reference in self.datasets.items():
+            if name in members:
+                continue
+            if (
+                self._annual_pin(reference) in projected_pins
+                or reference.sha256 in projected_sha256
+            ):
+                raise ValueError(
+                    f"Dataset {name!r} pins a projected annual year file outside "
+                    "its family; load that year through the family"
+                )
 
     @property
     def default_dataset_uri(self) -> str:
@@ -1453,6 +1571,80 @@ def resolve_bundled_dataset_key(
     return dataset
 
 
+def _annual_selector_name(
+    manifest: CountryReleaseManifest, dataset: Optional[str]
+) -> str:
+    """Return the bundle key a selector names, for annual family lookups.
+
+    A Hugging Face URI names the key whose artifact it pins. When several keys
+    pin one file, the key in an annual family wins, so the family's URI never
+    falls back to engine extension. A supported alias names the key the bundle
+    stores, and an exact key wins over its alias.
+    """
+    name = dataset or manifest.default_dataset
+    matches = [
+        artifact
+        for artifact, reference in manifest.datasets.items()
+        if name
+        == build_hf_uri(
+            reference.repo_id or manifest.data_package.repo_id,
+            reference.path,
+            reference.revision or _artifact_revision(manifest.data_package),
+        )
+    ]
+    if not matches:
+        return manifest.bundled_dataset_key(name)
+    members = {
+        artifact
+        for years in manifest.dataset_years.values()
+        for artifact in years.values()
+    }
+    annual = [artifact for artifact in matches if artifact in members]
+    if len(annual) > 1:
+        raise ValueError(f"{name!r} pins several annual artifacts: {annual}")
+    return (annual or matches)[0]
+
+
+def _dataset_years(
+    manifest: CountryReleaseManifest,
+    dataset: Optional[str],
+    *,
+    include_history: bool = False,
+) -> dict[int, str]:
+    """Return calculation coverage, or the parent family's input history."""
+    name = _annual_selector_name(manifest, dataset)
+    if name in manifest.dataset_years:
+        return manifest.dataset_years[name]
+    families = [
+        years for years in manifest.dataset_years.values() if name in years.values()
+    ]
+    if len(families) > 1:
+        raise ValueError(f"Annual artifact {name!r} belongs to multiple families")
+    if not families:
+        return {}
+    if include_history:
+        return families[0]
+    return {
+        year: artifact for year, artifact in families[0].items() if artifact == name
+    }
+
+
+def _dataset_for_year(
+    manifest: CountryReleaseManifest, dataset: Optional[str], year: Optional[int]
+) -> Optional[str]:
+    years = _dataset_years(manifest, dataset)
+    if not years:
+        return dataset
+    selected = min(years) if year is None else year
+    if selected not in years:
+        raise ValueError(
+            f"Year {selected} is outside annual dataset coverage for "
+            f"{dataset or manifest.default_dataset!r}: {sorted(years)}. "
+            "The managed family cannot fall back to engine uprating."
+        )
+    return years[selected]
+
+
 def resolve_dataset_reference(country_id: str, dataset: str) -> str:
     if "://" in dataset:
         return dataset
@@ -1604,16 +1796,26 @@ def resolve_region_dataset_path(
 
     # Region datasets may be inherited artifacts pinned to a different
     # repo + revision than the data package; prefer the artifact pin.
-    reference = next(
-        (ref for ref in manifest.datasets.values() if ref.path == resolved_path),
-        None,
-    )
-    if reference is not None:
-        return build_hf_uri(
+    pins = {
+        name: build_hf_uri(
             repo_id=reference.repo_id or manifest.data_package.repo_id,
             path_in_repo=reference.path,
             revision=reference.revision or _artifact_revision(manifest.data_package),
         )
+        for name, reference in manifest.datasets.items()
+        if reference.path == resolved_path
+    }
+    if len(set(pins.values())) > 1:
+        # One path at several revisions (an annual family's years can share
+        # one): the certified default's pin, else no guess.
+        if manifest.default_dataset in pins:
+            return pins[manifest.default_dataset]
+        raise ValueError(
+            f"Region {region_type!r} path {resolved_path!r} matches several "
+            f"pinned datasets {sorted(pins)}; give the region an hf:// template"
+        )
+    if pins:
+        return next(iter(pins.values()))
 
     return build_hf_uri(
         repo_id=manifest.data_package.repo_id,
