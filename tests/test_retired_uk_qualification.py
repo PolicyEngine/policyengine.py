@@ -49,29 +49,29 @@ REMOVED_MODULES = (
     "policyengine.provenance.replay_probe",
     "policyengine.provenance.uk_candidate",
     "policyengine.provenance.uk_qualification",
+    "policyengine.provenance.uk_uc_floor",
 )
 REMOVED_FILES = (
     ".github/qualification-ledger.sh",
     "scripts/check_uk_candidate.py",
+    "scripts/check_uk_uc_floor.py",
     "src/policyengine/data/qualification/replay_policy.md",
     "src/policyengine/data/qualification/uk.json",
     "src/policyengine/data/qualification/uk_budget_critical_inputs.json",
     "src/policyengine/data/qualification/uk_replay_exceptions.json",
     "src/policyengine/data/qualification/uk_review_bounds.json",
+    "src/policyengine/data/qualification/uk_uc_floor.json",
     "src/policyengine/data/schemas/vendor/policyengine-scorecard/replay_receipt.v1.json",
     "src/policyengine/data/schemas/vendor/policyengine-scorecard/replay_status.v1.json",
+    "src/policyengine/provenance/uk_uc_floor.py",
 )
-#: Files in the same folders that other code still reads: certification's
-#: Universal Credit floor check, the schema of the replay request each
-#: release sends policyengine-scorecard, the UK Budget reform contract that
-#: API v2's simulation service imports, and the receipt module the UK Budget
-#: dashboard recomputes certificate digests with.
+#: Files in the same folders that other code still reads: the schema of the
+#: replay request each release sends policyengine-scorecard, the UK Budget
+#: reform contract that API v2's simulation service imports, and the receipt
+#: module the UK Budget dashboard recomputes certificate digests with.
 KEPT_FILES = (
-    "scripts/check_uk_uc_floor.py",
-    "src/policyengine/data/qualification/uk_uc_floor.json",
     "src/policyengine/data/schemas/vendor/policyengine-scorecard/qualification_request.v1.json",
     "src/policyengine/provenance/receipt.py",
-    "src/policyengine/provenance/uk_uc_floor.py",
     "src/policyengine/tax_benefit_models/uk/budget_reform_contract.py",
     "src/policyengine/tax_benefit_models/uk/budget_reform_population.py",
 )
