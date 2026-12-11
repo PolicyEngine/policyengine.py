@@ -24,13 +24,13 @@ from policyengine.provenance.manifest import CountryReleaseManifest
 # release its constituency and local-authority regions are routed to.
 UK_CERTIFIED_NATIONAL_URI = (
     "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/"
-    "uk-frs-calibration-attempt-20261203T195135Z-6608c43f/microcosm_uk_2024_25.h5"
-    "@80834866d45da9965518c4dc5561a0dd523549d3"
+    "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/microcosm_uk_2024_25.h5"
+    "@18b2cf65b66df5c19ffe23e9b081eeeaf37f837b"
 )
 UK_CERTIFIED_LOCAL_AREA_URI = (
     "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-dense/"
-    "uk-local-candidate-f100-s42-20261123T075147Z-7081d968/microcosm_uk_2024_25_dense.h5"
-    "@9da099465da06f020d9125f60e49c88180a9e607"
+    "uk-local-candidate-f100-s42-20261210T234042Z-d9b525cf/microcosm_uk_2024_25_dense.h5"
+    "@651508004c32cfd5380a74f8c74587ef10d99f74"
 )
 UK_AREA_REGION_COUNT = 650 + 361
 
