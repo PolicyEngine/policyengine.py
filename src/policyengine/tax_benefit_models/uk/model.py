@@ -408,18 +408,21 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
         )
     # None records no contract: policyengine-uk applies its default to it,
     # as to an absent key.
-    recorded = [
-        key
-        for key in (ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY)
-        if dataset.metadata.get(key) is not None
-    ]
+    tables_year = {
+        ISA_INCOME_CONTRACT_KEY: year,
+        DATA_YEAR_ISA_INCOME_CONTRACT_KEY: data_year,
+    }
+    recorded = [key for key in tables_year if dataset.metadata.get(key) is not None]
     if len(recorded) == 1:
+        (present,) = recorded
+        (missing,) = [key for key in tables_year if key not in recorded]
         raise ValueError(
-            f"Dataset {dataset.id} for {year} records an ISA income contract "
-            f"for only one of its {year} and {data_year} tables ({recorded[0]} "
-            "in its metadata), so policyengine-uk cannot tell whether the "
-            "other's savings interest includes ISA interest. Record both, as "
-            "create_datasets() does, or neither."
+            f"Dataset {dataset.id} for {year} records no ISA income contract "
+            f"for its {tables_year[missing]} tables ({missing} in its "
+            f"metadata), only for its {tables_year[present]} tables "
+            f"({present}), so policyengine-uk cannot tell whether the "
+            f"{tables_year[missing]} tables' savings interest includes ISA "
+            "interest. Record both, as create_datasets() does, or neither."
         )
     observed_tables = _match_records(
         dataset.data_year_data.entity_data,
