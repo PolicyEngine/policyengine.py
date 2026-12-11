@@ -1479,6 +1479,15 @@ def test_failure_after_the_commit_keeps_the_certification(
 def test_rewritten_constant_files_are_formatted(certify_build, monkeypatch, tmp_path):
     monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
     checkout = bundle_checkout(tmp_path)
+    # BASIS_TESTS pins the US basis as `legacy_compatible_model_package`, so
+    # the checkout's bundle names that basis too, whichever basis the
+    # installed bundle names.
+    bundle_path = checkout / "src/policyengine/data/bundle/manifest.json"
+    bundle = json.loads(bundle_path.read_text())
+    bundle["data_releases"]["us"]["certification"]["compatibility_basis"] = (
+        "legacy_compatible_model_package"
+    )
+    bundle_path.write_text(json.dumps(bundle))
     (checkout / "tests").mkdir()
     (checkout / "tests/test_release_manifests.py").write_text(BASIS_TESTS)
     commit_all(checkout)
