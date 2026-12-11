@@ -296,12 +296,24 @@ poverty median, and `shareholding`, which spreads corporate taxes across
 households (PolicyEngine/policyengine.py#567). Variables of a person or
 benefit unit that do not depend on those match the national run.
 
-Year files written by earlier releases have no recorded data year.
-`ensure_datasets` writes them again and `load_datasets` refuses them. A year
-file opened directly, as `PolicyEngineUKDataset(filepath=...)`, is not
-checked. A saved UK simulation output records the data year its run anchored
-on; `Simulation.load()` refuses an output saved without one, and
-`Simulation.ensure()` runs it again.
+A year file also records policyengine-uk's ISA income contract for each set
+of tables it holds: whether their savings interest includes ISA interest.
+policyengine-uk takes ISA interest out of savings interest when it loads a
+dataset, so a year file's tables exclude it, and a run hands each set of
+tables back with its contract. Without the contract, policyengine-uk would
+read them as including ISA interest and take it out a second time. A
+region-scoped run keeps the contracts. A dataset built in memory records none,
+and policyengine-uk applies its default for tables without one. A contract of
+`None` records none either, and `save()` writes nothing for it. `load()` takes
+the contracts from the file it reads, so loading a file without one into a
+dataset that held one clears it.
+
+Year files written by earlier releases have no recorded data year, or no
+recorded ISA income contract. `ensure_datasets` writes them again and
+`load_datasets` refuses them. A year file opened directly, as
+`PolicyEngineUKDataset(filepath=...)`, is not checked. A saved UK simulation
+output records the data year its run anchored on; `Simulation.load()` refuses
+an output saved without one, and `Simulation.ensure()` runs it again.
 
 ### The UK capital gains realisation response
 
