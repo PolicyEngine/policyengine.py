@@ -2855,8 +2855,10 @@ def _runtime_alias_problem(module: Any, tree: ast.Module) -> Optional[str]:
                 elif is_only_form(node.value, "Annotated") and isinstance(
                     node.slice, ast.Tuple
                 ):
-                    for metadata in node.slice.elts[1:]:
-                        values.update(id(child) for child in ast.walk(metadata))
+                    for annotation_metadata in node.slice.elts[1:]:
+                        values.update(
+                            id(child) for child in ast.walk(annotation_metadata)
+                        )
             if (
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
