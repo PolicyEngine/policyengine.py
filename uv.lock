@@ -2584,9 +2584,9 @@ requires-dist = [
     { name = "policyengine-uk", marker = "extra == 'dev'", specifier = "==2.180.0" },
     { name = "policyengine-uk", marker = "extra == 'models'", specifier = "==2.180.0" },
     { name = "policyengine-uk", marker = "extra == 'uk'", specifier = "==2.180.0" },
-    { name = "policyengine-us", marker = "extra == 'dev'", specifier = "==2.2.2" },
-    { name = "policyengine-us", marker = "extra == 'models'", specifier = "==2.2.2" },
-    { name = "policyengine-us", marker = "extra == 'us'", specifier = "==2.2.2" },
+    { name = "policyengine-us", marker = "extra == 'dev'", specifier = "==2.2.3" },
+    { name = "policyengine-us", marker = "extra == 'models'", specifier = "==2.2.3" },
+    { name = "policyengine-us", marker = "extra == 'us'", specifier = "==2.2.3" },
     { name = "psutil", specifier = ">=5.9.0" },
     { name = "pydantic", specifier = ">=2.10.0" },
     { name = "pytest", marker = "extra == 'dev'" },
@@ -2648,7 +2648,7 @@ wheels = [
 
 [[package]]
 name = "policyengine-us"
-version = "2.2.2"
+version = "2.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "microdf-python" },
@@ -2658,9 +2658,8 @@ dependencies = [
     { name = "tables" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/72/86/1bbc7ab8d689987b364e624ef550a7a43ec49343b863be39b267a7c3477b/policyengine_us-2.2.2.tar.gz", hash = "sha256:a7cd4383d82e2453a3433e49d5501fd21b01b43b3910a66954d0a3cfe65f422b", size = 11947023, upload-time = "2026-11-09T20:52:43.712Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/84/89/12a44d68e4131cc6ad92cfa22959254c69306d1f25fa6760ea1aab851bcb/policyengine_us-2.2.2-py3-none-any.whl", hash = "sha256:82ac620444dc0f246559fcbf7b34daee5a921a57684b63121f319365820811ce", size = 14885748, upload-time = "2026-11-09T20:52:38.979Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/d6/1dc660c43ab27c602eed5a8340ecbb7d474ebc7376018445aac05e00da4b/policyengine_us-2.2.3-py3-none-any.whl", hash = "sha256:5ad424c82535f7bdc03f615e673035bb839f1eb2ecdf55dd2eaee68f9198d35a", size = 14908645, upload-time = "2026-12-10T21:00:30.494Z" },
 ]
 
 [[package]]
