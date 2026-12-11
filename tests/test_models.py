@@ -136,7 +136,7 @@ class TestUSModel:
         assert us_latest.release_manifest is not None
         assert us_latest.release_manifest.country_id == "us"
         assert us_latest.model_package.name == "policyengine-us"
-        assert us_latest.model_package.version == "2.2.2"
+        assert us_latest.model_package.version == "2.2.3"
         assert us_latest.data_package.name == "microcosm-data"
         assert us_latest.data_package.version == "0.1.0"
         assert (

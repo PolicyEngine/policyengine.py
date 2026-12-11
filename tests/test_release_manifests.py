@@ -44,7 +44,7 @@ POLICYENGINE_VERSION = re.search(
     PYPROJECT.read_text(),
     re.MULTILINE,
 ).group(1)
-US_MODEL_VERSION = "2.2.2"
+US_MODEL_VERSION = "2.2.3"
 US_BUILT_WITH_MODEL_VERSION = "2.2.1"
 US_DATA_RELEASE_VERSION = "0.1.0"
 US_DATA_RELEASE_ID = "populace-us-2024-spm-20260915"
@@ -283,9 +283,10 @@ class TestReleaseManifests:
         assert manifest.certified_data_artifact.uri == US_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == US_DATA_RELEASE_ID
-        # Built with 2.2.1; certified for 2.2.2 on the release's claim.
+        # Built with 2.2.1; certified for 2.2.3 by a compatibility check of
+        # that exact wheel on policyengine-core 3.43.0, which binds that core.
         assert manifest.certification.compatibility_basis == (
-            "legacy_compatible_model_package"
+            "compatibility_checked_exact_pair"
         )
         assert manifest.certification.certified_by == US_CERTIFICATION_SOURCE
         assert (
@@ -293,6 +294,8 @@ class TestReleaseManifests:
             == US_BUILT_WITH_MODEL_VERSION
         )
         assert manifest.certification.certified_for_model_version == US_MODEL_VERSION
+        assert manifest.certification.core_binding == "certified"
+        assert manifest.certification.certified_for_core_version == "3.43.0"
 
     def test__given_uk_manifest__then_has_pinned_model_and_data_packages(self):
         manifest = get_release_manifest("uk")
