@@ -542,8 +542,8 @@ and basis afterwards. Its receipts are kept on the
   same gap needed the same explicit acceptance in its pull request. That was
   settled in December 2026: the check moved into Microcosm's UK build as
   `uk_universal_credit_coverage`, measured against the figures the build
-  calibrates to, and .py stopped running its own floor, so later builds need no
-  such acceptance.
+  calibrates to, and .py stopped running its own floor, so a certification no
+  longer asks for that acceptance.
 - **Comparison checks.** The metrics review and the scorecard replay measure a
   candidate against the previous certified pair, and a change of data source
   moves the totals by design, so they were not run for that switch; its pull
