@@ -457,8 +457,8 @@ def test_managed_reform_maps_its_baseline_too(tmp_path):
         },
     )
 
-    # The baseline branch exists before the mapping runs, so it must be
-    # mapped as well or reform-minus-baseline would include WIC.
+    # The mapping reaches the baseline branch (building it first if core has
+    # not), or reform-minus-baseline would include WIC.
     assert microsim.baseline is not None
     _check_managed(microsim)
     _check_managed(microsim.baseline)

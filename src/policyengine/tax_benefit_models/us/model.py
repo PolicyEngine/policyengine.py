@@ -422,7 +422,7 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             # BACKWARD COMPATIBILITY (#597, #598): after construction, so every
             # policy and structural reform is in place, and before populations
             # are built, so stored declarations load as inputs in the reform
-            # and its baseline.
+            # and its current-law copy (built here if core has not built it).
             legacy_spm_mode = prepare_microsimulation(microsim)
         # Use ``microsim.tax_benefit_system``, not the module-level
         # ``system``: ``Microsimulation.__init__`` applies structural

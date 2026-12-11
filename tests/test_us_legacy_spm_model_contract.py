@@ -241,3 +241,27 @@ def test_branches_must_agree_on_the_mode():
     simulation = _FakeSimulation({}, {"baseline": native})
     with pytest.raises(ValueError, match="disagree"):
         prepare_microsimulation(simulation)
+
+
+def test_the_override_reaches_a_current_law_copy_not_built_yet():
+    # policyengine-core 3.41 and later build a reform simulation's current-law
+    # copy when ``baseline`` is first read, not during construction, so the
+    # copy is not among the simulation's branches when the override runs.
+    from policyengine_us import Microsimulation
+
+    class EmptyMicrosimulation(Microsimulation):
+        default_dataset = None
+
+    reform_simulation = EmptyMicrosimulation(
+        situation={},
+        reform={
+            "gov.irs.credits.ctc.amount.base[0].amount": {
+                "2024-01-01.2100-12-31": 3_000
+            }
+        },
+    )
+
+    assert prepare_microsimulation(reform_simulation) == "override"
+    current_law_variables = reform_simulation.baseline.tax_benefit_system.variables
+    assert UNIVERSE_VARIABLE in current_law_variables
+    assert ADAPTER_MARKER in current_law_variables[UNIVERSE_VARIABLE].metadata

@@ -12,6 +12,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from requests import Timeout
 
 from policyengine.core.tax_benefit_model import TaxBenefitModel
@@ -44,7 +45,7 @@ POLICYENGINE_VERSION = re.search(
     PYPROJECT.read_text(),
     re.MULTILINE,
 ).group(1)
-US_MODEL_VERSION = "2.2.2"
+US_MODEL_VERSION = "2.2.3"
 US_BUILT_WITH_MODEL_VERSION = "2.2.1"
 US_DATA_RELEASE_VERSION = "0.1.0"
 US_DATA_RELEASE_ID = "populace-us-2024-spm-20260915"
@@ -83,7 +84,7 @@ US_LOCAL_AREA_PATH = (
 US_LOCAL_AREA_DATASET_URI = (
     f"hf://policyengine/populace-us/{US_LOCAL_AREA_PATH}@{US_LOCAL_AREA_REVISION}"
 )
-UK_MODEL_VERSION = "2.180.0"
+UK_MODEL_VERSION = "3.0.1"
 UK_BUILT_WITH_MODEL_VERSION = "2.180.0"
 UK_DATA_RELEASE_VERSION = "0.1.0"
 UK_DATA_RELEASE_ID = "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8"
@@ -283,9 +284,10 @@ class TestReleaseManifests:
         assert manifest.certified_data_artifact.uri == US_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == US_DATA_RELEASE_ID
-        # Built with 2.2.1; certified for 2.2.2 on the release's claim.
+        # Built with 2.2.1; certified for 2.2.3 by a compatibility check of
+        # that exact wheel on policyengine-core 3.43.0, which binds that core.
         assert manifest.certification.compatibility_basis == (
-            "legacy_compatible_model_package"
+            "compatibility_checked_exact_pair"
         )
         assert manifest.certification.certified_by == US_CERTIFICATION_SOURCE
         assert (
@@ -293,6 +295,8 @@ class TestReleaseManifests:
             == US_BUILT_WITH_MODEL_VERSION
         )
         assert manifest.certification.certified_for_model_version == US_MODEL_VERSION
+        assert manifest.certification.core_binding == "certified"
+        assert manifest.certification.certified_for_core_version == "3.43.0"
 
     def test__given_uk_manifest__then_has_pinned_model_and_data_packages(self):
         manifest = get_release_manifest("uk")
@@ -316,13 +320,20 @@ class TestReleaseManifests:
         assert manifest.certified_data_artifact.uri == UK_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == UK_DATA_RELEASE_ID
-        assert manifest.certification.compatibility_basis == "built_with_model_package"
+        assert (
+            manifest.certification.compatibility_basis
+            == "compatibility_checked_exact_pair"
+        )
         assert manifest.certification.certified_by == UK_CERTIFICATION_SOURCE
         assert (
             manifest.certification.built_with_model_version
             == UK_BUILT_WITH_MODEL_VERSION
         )
         assert manifest.certification.certified_for_model_version == UK_MODEL_VERSION
+        # Built with 2.180.0; certified for 3.0.1 by a compatibility check of
+        # that exact wheel on policyengine-core 3.43.0, which binds that core.
+        assert manifest.certification.core_binding == "certified"
+        assert manifest.certification.certified_for_core_version == "3.43.0"
 
     def test__given_us_dataset_name__then_resolves_to_versioned_hf_url(self):
         resolved = resolve_dataset_reference("us", "populace_us_2024")
@@ -926,26 +937,30 @@ class TestReleaseManifests:
 
         assert certification == bundled_certification
 
-    def test__given_manifest_fetch_failure_and_version_mismatch__then_fallback_is_unverified(
+    def test__given_manifest_fetch_failure_and_version_mismatch__then_regional_record_refuses(
         self,
     ):
+        # The bundle's US regional release rests on a compatibility check of
+        # one model and one core, so another model is refused even when the
+        # data release manifest can't be fetched. A national certificate alone
+        # falls back to an unverified certificate there
+        # (test_compatibility_certification.py,
+        # test__given_manifest_unavailable_and_no_record__then_unverified).
         get_data_release_manifest.cache_clear()
 
-        with patch(
-            "policyengine.provenance.manifest.requests.get",
-            side_effect=Timeout("network timeout"),
+        with (
+            patch(
+                "policyengine.provenance.manifest.requests.get",
+                side_effect=Timeout("network timeout"),
+            ),
+            pytest.raises(
+                ValueError, match="regional release on a compatibility check"
+            ),
         ):
-            certification = certify_data_release_compatibility(
+            certify_data_release_compatibility(
                 "us",
                 runtime_model_version="1.602.0",
             )
-
-        assert (
-            certification.compatibility_basis
-            == "unverified_data_release_manifest_unavailable"
-        )
-        assert certification.certified_for_model_version == "1.602.0"
-        assert certification.certified_by == US_CERTIFICATION_SOURCE
 
     def test__given_offline_hf__then_us_import_defers_until_certification(
         self,
@@ -1054,7 +1069,7 @@ class TestReleaseManifests:
         assert bundle["default_dataset_uri"] == manifest.default_dataset_uri
         assert bundle["certified_data_build_id"] == UK_DATA_RELEASE_ID
         assert bundle["data_build_model_version"] == UK_BUILT_WITH_MODEL_VERSION
-        assert bundle["compatibility_basis"] == "built_with_model_package"
+        assert bundle["compatibility_basis"] == "compatibility_checked_exact_pair"
         assert bundle["certified_by"] == UK_CERTIFICATION_SOURCE
 
     def test__given_runtime_certification__then_release_bundle_prefers_runtime_value(
