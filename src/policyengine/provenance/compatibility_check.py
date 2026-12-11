@@ -354,15 +354,6 @@ def check_build_compatibility(
         raise CompatibilityCheckError(
             f"The build was built with {build_model.name}, not {model_package}."
         )
-    if build_model.version == model_version:
-        raise CompatibilityCheckError(
-            f"The build was built with {model_package} {model_version}; it is "
-            "certified on that basis and needs no compatibility check."
-        )
-    build_id = release_build_id(build)
-    if not build_id:
-        raise CompatibilityCheckError("The build's manifest names no build.")
-    microdata = _microdata_artifacts(manifest.artifacts)
     core_version = core_version or (packages.get("policyengine-core") or {}).get(
         "version"
     )
@@ -371,6 +362,19 @@ def check_build_compatibility(
             "No policyengine-core version: pass --core-version or pin the core "
             "in the bundle."
         )
+    # The build's own model on another core is checked like a new model: the
+    # sample run under that core is the check, and the column comparison of
+    # the model with itself finds nothing dropped.
+    if (build_model.version, build_core.version) == (model_version, core_version):
+        raise CompatibilityCheckError(
+            f"The build was built with {model_package} {model_version} and "
+            f"policyengine-core {core_version}; it is certified on that basis "
+            "and needs no compatibility check."
+        )
+    build_id = release_build_id(build)
+    if not build_id:
+        raise CompatibilityCheckError("The build's manifest names no build.")
+    microdata = _microdata_artifacts(manifest.artifacts)
     extra_requirements = []
     spm_version = (packages.get("spm-calculator") or {}).get("version")
     if country == "us" and spm_version:

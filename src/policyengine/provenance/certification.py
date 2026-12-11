@@ -425,8 +425,9 @@ def validate_release_manifest(
     ``compatibility_record`` (``bundle.py check-compatibility``) admits
     exactly the model, core and build the check ran, on the basis
     ``compatibility_checked_exact_pair``. It replaces a publisher claim and
-    covers a core outside the release's core claims, but never applies to
-    the build's own model, which is certified on its build.
+    covers a core outside the release's core claims. It applies to the
+    build's own model only on another core: the build's own model and core
+    are certified on the build itself.
     """
     warnings: list[str] = []
     if "national" not in manifest.default_datasets:
@@ -543,10 +544,14 @@ def _compatibility_record_basis(
             f"{'; '.join(problems)}."
         )
     basis, _, _ = _release_model_basis(manifest, model_package, model_version)
-    if basis == BASIS_BUILT_WITH:
+    built_with_core, _ = _core_claims(manifest)
+    # A check of the build's own model on another core certifies that core;
+    # the build's own model and core need no record.
+    if basis == BASIS_BUILT_WITH and core_version == built_with_core:
         raise CertificationError(
-            f"The build was built with {model_package} {model_version}; certify "
-            "it without a compatibility record."
+            f"The build was built with {model_package} {model_version} and "
+            f"policyengine-core {core_version}; certify it without a "
+            "compatibility record."
         )
     warnings.append(
         f"certifying exactly {model_package}=={model_version} with "

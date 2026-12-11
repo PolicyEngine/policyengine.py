@@ -28,7 +28,8 @@ python scripts/bundle.py certify-build --country <us|uk> \
   --push --open-pr
 ```
 
-It checks each build not made with the model version against it, certifies the national build
+It checks each build not made with the model version against it (with
+`--core-version`, also each build made on another core), certifies the national build
 with its regional route, regenerates everything derived from the bundle, and
 opens a draft pull request. The model version defaults to the national
 build's own; `--model-version` certifies the builds for another. Certifying
@@ -37,9 +38,10 @@ a newer model, pass that pin as `--model-version` to keep it. The
 [Microcosm certification runbook](../runbooks/microcosm-certification.md)
 gives the steps, every option and what the pull request should change.
 
-For a new model release you usually run nothing: the
-[scheduled workflow](#the-scheduled-workflow) checks each country's newest
-model release twice a week and opens the pull request itself.
+For a new model or `policyengine-core` release you usually run nothing:
+the [scheduled workflow](#the-scheduled-workflow) checks each country's
+newest model release, and the newest core release against both countries,
+twice a week and opens the pull request itself.
 
 ### Builds in their own release folders
 
@@ -119,9 +121,12 @@ pinned model version. Certification refuses a build that has none of them:
   the certificate at load time only when that file holds a matching record
   for the running model and core. The certificate names the core it ran
   with. Certification refuses a record for other manifest bytes, another
-  build, model, wheel or core.
+  build, model, wheel or core, and a record for the build's own model on
+  the build's own core, which is certified on `built_with_model_package`.
   Commit the records file with the bundle.
-  `certify-build` uses this basis whenever the model is not the build's own.
+  `certify-build` uses this basis whenever the model is not the build's own
+  and, with `--core-version`, whenever the core is not the one the build was
+  made with.
   Such a certificate always binds its core (`core_binding: certified`), and
   the record's core takes the place of the release's core claims: the core
   claim check below doesn't apply to it.
@@ -148,9 +153,10 @@ python scripts/bundle.py check-compatibility --country <us|uk> \
 
 It checks one build against one model version and runs from a checkout of
 .py, with a Hugging Face token that can read the build in
-`HUGGING_FACE_TOKEN` or `HF_TOKEN`. It refuses a build whose own model is the
-version given: certify that on `built_with_model_package`. It passes only
-when all of these hold:
+`HUGGING_FACE_TOKEN` or `HF_TOKEN`. It refuses a build whose own model and
+core are the versions given: certify that on `built_with_model_package`. The
+build's own model on another core is checked like any other model. It passes
+only when all of these hold:
 
 1. The build's manifest passes the checks `certify-data` makes before it
    downloads anything: a listed build in its own release folder, a recorded
@@ -193,6 +199,17 @@ version. A pass opens a draft pull request from branch
 opens or comments on the country's "Model compatibility check failed" issue.
 Each run uploads a `compatibility-<country>` result file per country it
 checks. A person reviews and merges the pull request; earlier ones stay open.
+
+The same runs check the newest `policyengine-core` release (or a version
+given by hand with `check: core`) when the bundle doesn't pin it yet. One
+job runs `certify-build --in-place --core-version <version>` for the US
+with its pinned model version and builds, commits the result in its
+checkout, and then does the same for the UK on top of that commit. Only
+when both pass does it open one draft pull request moving the core pin,
+from branch `certify/core/policyengine-core-<version>/<digest of both
+countries' pinned builds and model versions>`. A failure opens or comments
+on the "policyengine-core compatibility check failed" issue. Each core run
+uploads a `compatibility-core` result file.
 The
 [runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
 the details.
@@ -399,7 +416,9 @@ country. A certificate says how it covers it:
   takes the place of the release's core claims, and a model accepts the
   certificate only with that core. So every certification the
   [scheduled workflow](#the-scheduled-workflow) makes for a model other than
-  the build's own must be made again before the core pin moves.
+  the build's own must be made again before the core pin moves. The
+  workflow's core check does that for both countries' pinned builds and
+  model versions, in the pull request that moves the pin.
 
 Use the default unless a release must not run on any other core.
 

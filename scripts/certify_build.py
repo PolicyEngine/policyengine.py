@@ -13,9 +13,10 @@ its regions use, named by release and build:
    ``main`` lists the build and has not withdrawn it, and check that the disk
    has room for the files the compatibility check downloads;
 3. ``scripts/bundle.py check-compatibility`` for each build made with another
-   model version, whose record certification then takes as its compatibility
-   basis; a build made with the model version is certified on that basis,
-   with no check;
+   model version and, with ``--core-version``, each build made on another
+   core, whose record certification then takes as its compatibility basis; a
+   build made with the model version (and, with ``--core-version``, on that
+   core) is certified on that basis, with no check;
 4. ``scripts/bundle.py certify-data`` with the national build and the chosen
    regional route;
 5. ``uv lock`` and ``scripts/release_lock.py``;
@@ -1470,11 +1471,16 @@ def _certify(
             commit=old_local_area.commit,
         )
     # A build made with another model version is certified on its compatibility
-    # record. certify-data then binds the certificate to the core the check
-    # ran, as it does to a named --core-version, and refuses a build without a
-    # record that was not made with that core and does not claim it.
+    # record, and so, with a named --core-version, is a build made on another
+    # core: the check runs the build's own model on that core. certify-data
+    # then binds the certificate to the core the check ran, as it does to a
+    # named --core-version, and refuses a build without a record that was not
+    # made with that core and does not claim it.
     recorded = [
-        build for build in (national, local_area) if build and build.model != model
+        build
+        for build in (national, local_area)
+        if build
+        and (build.model != model or (args.core_version and build.core != core))
     ]
     bound_core = core if (args.core_version or recorded) else None
     if bound_core is not None:
@@ -1596,9 +1602,9 @@ def _certify(
             "--python", PEPY_PYTHON]  # fmt: skip
     run(sync, step="sync", credentials=False)
 
-    # The check runs on each build made with another model version, which is
-    # certified on its record. The check refuses a build made with this one,
-    # and certify-data refuses a record for it: it is certified on that basis.
+    # The check runs on each build in `recorded`, which is certified on its
+    # record. The check refuses a build made with this model and core, and
+    # certify-data refuses a record for it: it is certified on that basis.
     checks = []
     record_flags: list[str] = []
     for build, flag in (

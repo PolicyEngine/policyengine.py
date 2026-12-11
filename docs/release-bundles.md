@@ -678,6 +678,25 @@ The same for the US and the UK:
    builds for `M`. Pull requests for earlier versions stay open, so any
    version that passed can be chosen.
 
+### A new policyengine-core release
+
+1. `policyengine-core` publishes version `C` to PyPI.
+2. At 06:17 UTC on the next Tuesday or Friday, if `C` is still the newest
+   version on PyPI and the bundle doesn't pin it,
+   `.github/workflows/check-model-compatibility.yaml` runs `certify-build
+   --core-version C` for the US, then for the UK on top of the US result,
+   each with the model version and the national and local-area builds the
+   bundle pins: the compatibility check on each build, then certification on
+   its record.
+3. When both countries pass, it opens one draft pull request moving the core
+   pin to `C`, from branch `certify/core/policyengine-core-C/<digest of both
+   countries' pinned builds and model versions>`; when either fails, it
+   opens or comments on the "policyengine-core compatibility check failed"
+   issue, and no data rebuild starts.
+4. A person reviews and merges the pull request, and the next
+   `policyengine.py` release ships a runtime bundle certifying both
+   countries' existing builds for `C`.
+
 ### A new data build
 
 1. Microcosm publishes a build in its own folder and lists it in

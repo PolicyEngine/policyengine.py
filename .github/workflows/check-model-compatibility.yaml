@@ -24,6 +24,21 @@
 # check passed. A failure opens or comments on the country's "Model
 # compatibility check failed" issue; the next pass closes it, and a cancelled
 # run leaves it as it is.
+#
+# The same runs check the newest policyengine-core release (or the version
+# named by hand) against both countries' pinned builds and model versions.
+# The plan leaves it out when the bundle already pins it, or a pull request
+# or a branch exists for
+# certify/core/policyengine-core-<version>/<digest of both countries' pinned
+# builds and model versions>, so it is checked again once a pin changes. The
+# check-core job runs beside the model checks, in one checkout:
+# certify-build --core-version for the US with its pinned model version and
+# builds, a commit, then the same for the UK on top of that commit. Only when
+# both pass does it make the App token, push the branch and open one draft
+# pull request moving the core pin, which a person merges. Every core run
+# uploads a compatibility-core result file and opens, comments on or closes
+# the "policyengine-core compatibility check failed" issue, which names the
+# country and step that failed.
 
 name: Check model compatibility
 
@@ -39,7 +54,15 @@ on:
         options: [both, us, uk]
         default: both
       model_version:
-        description: Model version to check (default the newest on PyPI); needs one country
+        description: Model version to check (default the newest on PyPI); needs one country and check models
+        required: false
+      check:
+        description: What to check; scheduled runs check all
+        type: choice
+        options: [all, models, core]
+        default: all
+      core_version:
+        description: policyengine-core version to check against both countries (default the newest on PyPI); needs check core
         required: false
 
 permissions:
@@ -71,6 +94,8 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       any: ${{ steps.plan.outputs.any }}
+      core_entry: ${{ steps.plan.outputs.core_entry }}
+      core_any: ${{ steps.plan.outputs.core_any }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -78,19 +103,23 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Choose the model version to check for each country
+      - name: Choose the model version for each country and the core version
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          CHECK: ${{ inputs.check || 'all' }}
           COUNTRY: ${{ inputs.country || 'both' }}
           MODEL_VERSION: ${{ inputs.model_version }}
+          CORE_VERSION: ${{ inputs.core_version }}
         run: |
           python scripts/compatibility_workflow.py plan \
+            --check "$CHECK" \
             --country "$COUNTRY" \
             --model-version "$MODEL_VERSION" \
+            --core-version "$CORE_VERSION" \
             --repository "$GITHUB_REPOSITORY" \
             --github-output "$GITHUB_OUTPUT"
-      # After the outputs are written, so the other country is still checked.
+      # After the outputs are written, so the other checks still run.
       - name: Fail when a country could not be planned
         if: steps.plan.outputs.unplanned != ''
         env:
@@ -253,6 +282,243 @@ jobs:
           python3 scripts/compatibility_workflow.py report \
             --entry "$ENTRY" \
             --certify-outcome "$CERTIFY_OUTCOME" \
+            --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
+            --job-status "$JOB_STATUS" \
+            --pull-request "$PULL_REQUEST" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --repository "$GITHUB_REPOSITORY"
+
+  # One core version against both countries' pinned builds and model
+  # versions, in one checkout: one core pin serves both countries, and each
+  # certify-build run rewrites the lock file, so the UK run starts from the
+  # US commit. It runs beside the model checks, not after them.
+  check-core:
+    needs: plan
+    # Also when the plan job failed for a country.
+    if: ${{ !cancelled() && needs.plan.outputs.core_any == 'true' }}
+    runs-on: ${{ vars.CERTIFY_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CERTIFY_RUNNER_X64 || 'ubuntu-latest' }}
+    # Under the six hours GitHub-hosted runners allow, with time for both
+    # checks (150 minutes each), the setup and the result steps.
+    timeout-minutes: 340
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # First, so the result and issue steps below always have the script.
+      # The checkout keeps no token: certify-build runs without one, and the
+      # pull request step pushes with the App's token.
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      # The US check downloads about 11 GB of builds and certify-build wants
+      # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These
+      # directories hold tools this job does not use.
+      - name: Free disk space on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      # certify-build syncs each country's extra itself before its check.
+      - name: Install the pinned environment
+        run: uv sync --frozen --extra us --extra dev --python "$PYTHON_VERSION"
+      # A step that reaches its limit fails, and is recorded as a failed
+      # check. A job that reaches its limit is cancelled, which would be
+      # recorded as cancelled and leave the failure issue alone.
+      - name: Check and certify the US builds for the core version
+        id: certify-us
+        timeout-minutes: 150
+        env:
+          HUGGING_FACE_TOKEN: ${{ secrets.HUGGING_FACE_TOKEN }}
+          CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
+          MODEL_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).countries.us.model_version }}
+          NATIONAL_RELEASE: ${{ fromJSON(needs.plan.outputs.core_entry).countries.us.national_release }}
+          NATIONAL_BUILD: ${{ fromJSON(needs.plan.outputs.core_entry).countries.us.national_build }}
+          LOCAL_AREA_RELEASE: ${{ fromJSON(needs.plan.outputs.core_entry).countries.us.local_area_release }}
+          LOCAL_AREA_BUILD: ${{ fromJSON(needs.plan.outputs.core_entry).countries.us.local_area_build }}
+          OUTPUT_DIR: ${{ runner.temp }}/certification-us
+          FOOTER: >-
+            Opened by the check-model-compatibility workflow in
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+        run: |
+          uv run --no-sync python scripts/bundle.py certify-build \
+            --country us \
+            --core-version "$CORE_VERSION" \
+            --model-version "$MODEL_VERSION" \
+            --national-release "$NATIONAL_RELEASE" \
+            --national-build "$NATIONAL_BUILD" \
+            --local-area-release "$LOCAL_AREA_RELEASE" \
+            --local-area-build "$LOCAL_AREA_BUILD" \
+            --in-place \
+            --output-dir "$OUTPUT_DIR" \
+            --pr-body-footer "$FOOTER"
+      # A commit in this checkout only, so the UK run starts from a checkout
+      # with no changes. Nothing is pushed until both countries pass.
+      - name: Commit the US certification in the checkout
+        id: commit-us
+        env:
+          COUNTRY: us
+          CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
+          OUTPUT_DIR: ${{ runner.temp }}/certification-us
+        run: |
+          shopt -s nullglob
+          changed=("$OUTPUT_DIR"/*.changed-paths.txt)
+          if (( ${#changed[@]} != 1 )); then
+            echo "::error::certify-build left ${#changed[@]} changed-path lists in $OUTPUT_DIR, not one."
+            exit 1
+          fi
+          git add --pathspec-from-file="${changed[0]}"
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Certify the Microcosm US builds for policyengine-core $CORE_VERSION"
+          # The builds the check downloaded, so the next check has the disk.
+          # The pull request body stays for the pull request step.
+          rm -rf "${OUTPUT_DIR:?}"/*.compatibility
+      - name: Check and certify the UK builds for the core version
+        id: certify-uk
+        timeout-minutes: 150
+        env:
+          HUGGING_FACE_TOKEN: ${{ secrets.HUGGING_FACE_TOKEN }}
+          CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
+          MODEL_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).countries.uk.model_version }}
+          NATIONAL_RELEASE: ${{ fromJSON(needs.plan.outputs.core_entry).countries.uk.national_release }}
+          NATIONAL_BUILD: ${{ fromJSON(needs.plan.outputs.core_entry).countries.uk.national_build }}
+          LOCAL_AREA_RELEASE: ${{ fromJSON(needs.plan.outputs.core_entry).countries.uk.local_area_release }}
+          LOCAL_AREA_BUILD: ${{ fromJSON(needs.plan.outputs.core_entry).countries.uk.local_area_build }}
+          OUTPUT_DIR: ${{ runner.temp }}/certification-uk
+          FOOTER: >-
+            Opened by the check-model-compatibility workflow in
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+        run: |
+          uv run --no-sync python scripts/bundle.py certify-build \
+            --country uk \
+            --core-version "$CORE_VERSION" \
+            --model-version "$MODEL_VERSION" \
+            --national-release "$NATIONAL_RELEASE" \
+            --national-build "$NATIONAL_BUILD" \
+            --local-area-release "$LOCAL_AREA_RELEASE" \
+            --local-area-build "$LOCAL_AREA_BUILD" \
+            --in-place \
+            --output-dir "$OUTPUT_DIR" \
+            --pr-body-footer "$FOOTER"
+      - name: Commit the UK certification in the checkout
+        id: commit-uk
+        env:
+          COUNTRY: uk
+          CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
+          OUTPUT_DIR: ${{ runner.temp }}/certification-uk
+        run: |
+          shopt -s nullglob
+          changed=("$OUTPUT_DIR"/*.changed-paths.txt)
+          if (( ${#changed[@]} != 1 )); then
+            echo "::error::certify-build left ${#changed[@]} changed-path lists in $OUTPUT_DIR, not one."
+            exit 1
+          fi
+          git add --pathspec-from-file="${changed[0]}"
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Certify the Microcosm UK builds for policyengine-core $CORE_VERSION"
+          # The builds the check downloaded, so the next check has the disk.
+          # The pull request body stays for the pull request step.
+          rm -rf "${OUTPUT_DIR:?}"/*.compatibility
+      # Made after both checks, because App tokens last an hour and the
+      # checks can take several. A push and a pull request made with the
+      # App's token start the pull request's own workflows; the job's token
+      # would not.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - name: Open one draft pull request moving the core pin
+        id: pull-request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ENTRY: ${{ needs.plan.outputs.core_entry }}
+          BRANCH: ${{ fromJSON(needs.plan.outputs.core_entry).branch }}
+          CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
+          US_OUTPUT_DIR: ${{ runner.temp }}/certification-us
+          UK_OUTPUT_DIR: ${{ runner.temp }}/certification-uk
+        run: |
+          shopt -s nullglob
+          us_bodies=("$US_OUTPUT_DIR"/*.pr-body.md)
+          uk_bodies=("$UK_OUTPUT_DIR"/*.pr-body.md)
+          if (( ${#us_bodies[@]} != 1 || ${#uk_bodies[@]} != 1 )); then
+            echo "::error::certify-build left ${#us_bodies[@]} US and ${#uk_bodies[@]} UK pull request bodies, not one each."
+            exit 1
+          fi
+          body="$RUNNER_TEMP/core-pull-request-body.md"
+          python3 scripts/compatibility_workflow.py core-body \
+            --entry "$ENTRY" \
+            --body "${us_bodies[0]}" \
+            --body "${uk_bodies[0]}" \
+            --out "$body"
+          # git asks gh for credentials, and gh gives it GH_TOKEN.
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$BRANCH"
+          url=$(gh pr create --draft --base main --head "$BRANCH" \
+            --title "Move policyengine-core to $CORE_VERSION for both countries' pinned builds" \
+            --body-file "$body")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      # python3, not python: the runner has it even when setup-python failed.
+      - name: Write the result file
+        if: always()
+        env:
+          ENTRY: ${{ needs.plan.outputs.core_entry }}
+          US_CERTIFY_OUTCOME: ${{ steps.certify-us.outcome }}
+          US_COMMIT_OUTCOME: ${{ steps.commit-us.outcome }}
+          UK_CERTIFY_OUTCOME: ${{ steps.certify-uk.outcome }}
+          UK_COMMIT_OUTCOME: ${{ steps.commit-uk.outcome }}
+          PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
+        run: |
+          python3 scripts/compatibility_workflow.py record \
+            --entry "$ENTRY" \
+            --us-certify-outcome "$US_CERTIFY_OUTCOME" \
+            --us-commit-outcome "$US_COMMIT_OUTCOME" \
+            --uk-certify-outcome "$UK_CERTIFY_OUTCOME" \
+            --uk-commit-outcome "$UK_COMMIT_OUTCOME" \
+            --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
+            --job-status "$JOB_STATUS" \
+            --pull-request "$PULL_REQUEST" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --out "$RUNNER_TEMP/compatibility/compatibility-core.json"
+      - name: Upload the result file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compatibility-core
+          path: ${{ runner.temp }}/compatibility/compatibility-core.json
+          if-no-files-found: error
+      - name: Open, update or close the failure issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENTRY: ${{ needs.plan.outputs.core_entry }}
+          US_CERTIFY_OUTCOME: ${{ steps.certify-us.outcome }}
+          US_COMMIT_OUTCOME: ${{ steps.commit-us.outcome }}
+          UK_CERTIFY_OUTCOME: ${{ steps.certify-uk.outcome }}
+          UK_COMMIT_OUTCOME: ${{ steps.commit-uk.outcome }}
+          PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
+        run: |
+          python3 scripts/compatibility_workflow.py report \
+            --entry "$ENTRY" \
+            --us-certify-outcome "$US_CERTIFY_OUTCOME" \
+            --us-commit-outcome "$US_COMMIT_OUTCOME" \
+            --uk-certify-outcome "$UK_CERTIFY_OUTCOME" \
+            --uk-commit-outcome "$UK_COMMIT_OUTCOME" \
             --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
             --job-status "$JOB_STATUS" \
             --pull-request "$PULL_REQUEST" \
