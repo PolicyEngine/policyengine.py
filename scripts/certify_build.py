@@ -24,8 +24,7 @@ its regions use, named by release and build:
    certified constants the tests pin (then ``ruff format`` on those files),
    the household snapshots, then
    ``scripts/bundle.py check --published-spm --include-tros --strict-tros``;
-7. for the UK, the Universal Credit floor (weighted national totals);
-8. a commit on a new branch in a new worktree, and a pull request body that
+7. a commit on a new branch in a new worktree, and a pull request body that
    lists every judgment left to a person. ``--push`` pushes the branch and
    ``--open-pr`` opens a draft pull request into ``--pr-base`` (``main``
    unless named). It never merges or releases.
@@ -65,7 +64,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 import shlex
@@ -959,51 +957,6 @@ def dropped_overlays(
 # --- Results -----------------------------------------------------------------
 
 
-def uc_floor_summary(receipt: object) -> tuple[bool, str]:
-    """The Universal Credit floor's verdict and a summary of its ratios.
-
-    Only a complete receipt is accepted: the ``uk_uc_floor`` check with a
-    boolean verdict, and measures including ``benefit_units`` and ``spend``,
-    each with a unique name, a boolean verdict and a finite ratio, whose
-    verdicts together give the overall one. Anything else is the check failing
-    to run, never a crash.
-    """
-
-    incomplete = CertifyError(
-        "the Universal Credit floor check did not run: incomplete receipt."
-    )
-    if not isinstance(receipt, dict) or receipt.get("check") != "uk_uc_floor":
-        raise incomplete
-    passed, measures = receipt.get("passed"), receipt.get("measures")
-    if not isinstance(passed, bool) or not isinstance(measures, list):
-        raise incomplete
-    rows: list[tuple[str, float, bool]] = []
-    for measure in measures:
-        if not isinstance(measure, dict):
-            raise incomplete
-        name, ratio, verdict = (measure.get(k) for k in ("name", "ratio", "passed"))
-        if not isinstance(name, str) or not name or not isinstance(verdict, bool):
-            raise incomplete
-        if isinstance(ratio, bool) or not isinstance(ratio, (int, float)):
-            raise incomplete
-        try:
-            ratio = float(ratio)
-        except OverflowError:
-            raise incomplete from None
-        if not math.isfinite(ratio):
-            raise incomplete
-        rows.append((name, ratio, verdict))
-    names = [name for name, _, _ in rows]
-    if len(set(names)) != len(names) or not {"benefit_units", "spend"} <= set(names):
-        raise incomplete
-    if passed != all(verdict for _, _, verdict in rows):
-        raise incomplete
-    ratios = ", ".join(f"{name}={ratio:.6f}" for name, ratio, _ in rows)
-    return passed, (
-        f"{'passed' if passed else 'FAILED'}; measured/benchmark ratios: {ratios}"
-    )
-
-
 def core_summary(core: str, core_binding: str) -> str:
     if core_binding == "certified":
         return f"policyengine-core {core} (`core_binding: certified`)"
@@ -1058,11 +1011,6 @@ def pr_body(context: Mapping[str, Any]) -> str:
         "## Results",
         "",
     ]
-    if context["country"] == "uk":
-        lines.append(
-            "- Universal Credit floor (weighted national totals, "
-            f"`scripts/check_uk_uc_floor.py`): {context.get('uc_floor', 'not run')}"
-        )
     if still_on_core:
         labels = country_labels(still_on_core)
         lines.append(
@@ -1077,12 +1025,6 @@ def pr_body(context: Mapping[str, Any]) -> str:
         f"- Certified-constant files rewritten: {context.get('constants') or 'none'}",
     ]
     needs = []
-    if context.get("uc_floor_passed") is False:
-        needs.append(
-            "- [ ] **Universal Credit floor.** This build fails the floor; accept "
-            "it explicitly in this pull request (data-certification.md, "
-            "recorded exceptions). Accepted by: ___"
-        )
     if context.get("shared_old_commit"):
         regional = local_area.commit if local_area is not None else None
         needs.append(
@@ -1835,37 +1777,6 @@ def _certify(
         step="strict check",
     )  # fmt: skip
 
-    uc_passed: Optional[bool] = None
-    uc_summary = None
-    if country == "uk":
-        receipt_path = output_dir / f"{checkout.name}.uc_floor.json"
-        # An earlier run's receipt must not stand in for this one.
-        receipt_path.unlink(missing_ok=True)
-        uc_floor = run(
-            [python, "scripts/check_uk_uc_floor.py", "--dataset",
-             new_record["default_dataset"], "--output", str(receipt_path)],
-            check=False,
-            step="Universal Credit floor",
-            env={"POLICYENGINE_SKIP_COUNTRY_IMPORTS": "1"},
-        )  # fmt: skip
-        if not receipt_path.exists():
-            raise CertifyError(
-                f"the Universal Credit floor check did not run (exit "
-                f"{uc_floor.returncode}) and wrote no receipt; see {log}."
-            )
-        try:
-            receipt = json.loads(receipt_path.read_text())
-        except json.JSONDecodeError as error:
-            raise CertifyError(
-                "the Universal Credit floor check wrote an unreadable receipt."
-            ) from error
-        uc_passed, uc_summary = uc_floor_summary(receipt)
-        if uc_floor.returncode != (0 if uc_passed else 1):
-            raise CertifyError(
-                f"the Universal Credit floor check exited {uc_floor.returncode}, "
-                "which disagrees with its receipt."
-            )
-
     context = {
         "country": country,
         "national_build": national.build,
@@ -1881,8 +1792,6 @@ def _certify(
         "base_commit": base_commit,
         "checks": checks,
         "commands": run.public_commands(),
-        "uc_floor": None if uc_summary is None else f"`{uc_summary}`",
-        "uc_floor_passed": uc_passed,
         "constants": ", ".join(constants),
         "shared_old_commit": shared_old_commit,
         "held_constants": held_constants,

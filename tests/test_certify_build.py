@@ -602,8 +602,6 @@ def body_context(country, **changes):
         "base_commit": COMMIT_C,
         "checks": [{"build": "nat-b1", "summary": "passed: no dropped columns"}],
         "commands": ["python scripts/bundle.py certify-data --country uk"],
-        "uc_floor": "`passed`",
-        "uc_floor_passed": True,
     }
     context.update(changes)
     return context
@@ -621,17 +619,14 @@ def test_body_lists_the_check_results_and_asks_for_no_qualification_receipts(
     assert "Needs a person" not in body
 
 
-def test_uk_body_asks_a_person_to_accept_a_failed_universal_credit_floor(
-    certify_build,
-):
-    body = certify_build.pr_body(
-        body_context(
-            "uk", uc_floor="`FAILED`", uc_floor_passed=False, footer="Made by a tool"
-        )
-    )
+def test_uk_body_says_nothing_about_universal_credit(certify_build):
+    # Microcosm's UK build check `uk_universal_credit_coverage` refuses a
+    # build whose Universal Credit totals miss its targets, so certification
+    # neither reports nor asks a person to accept them.
+    body = certify_build.pr_body(body_context("uk", footer="Made by a tool"))
 
-    assert "Universal Credit floor (weighted national totals" in body
-    assert "- [ ] **Universal Credit floor.**" in body
+    assert "Universal Credit" not in body
+    assert "Needs a person" not in body
     assert body.rstrip().endswith("Made by a tool")
 
 
@@ -703,16 +698,6 @@ class FakeShell:
             (self.cwd / f"changelog.d/certify-{country}-nat-b1.changed.md").write_text(
                 "x\n"
             )
-        elif "check_uk_uc_floor.py" in argv[1]:
-            receipt = {
-                "check": "uk_uc_floor",
-                "passed": True,
-                "measures": [
-                    {"name": "benefit_units", "ratio": 1.0, "passed": True},
-                    {"name": "spend", "ratio": 1.0, "passed": True},
-                ],
-            }
-            Path(argv[argv.index("--output") + 1]).write_text(json.dumps(receipt))
         elif "check-compatibility" in argv:
             # Like the real check: a build asked about the model version and
             # the core it was made with is refused (exit 1) and gets no record.
@@ -870,7 +855,7 @@ def test_in_place_run_checks_the_build_made_with_another_model_then_certifies(
         "generate",
         "snapshots",
         "check",
-    ] + (["check_uk_uc_floor.py"] if country == "uk" else [])
+    ]
     assert step_names(FakeShell.runs) == expected
     (check,) = [argv for argv in FakeShell.runs if "check-compatibility" in argv]
     local_uri = check[check.index("--manifest-uri") + 1]

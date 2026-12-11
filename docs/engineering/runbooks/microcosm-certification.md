@@ -104,9 +104,7 @@ The one command:
 6. runs `scripts/bundle.py generate --include-tros`, rewrites the certified
    constants that tests pin, regenerates the household snapshots, then runs
    `scripts/bundle.py check --published-spm --include-tros --strict-tros`;
-7. for the UK, runs the Universal Credit floor check (weighted national
-   totals only);
-8. commits on a new branch in a new worktree and writes a pull request body
+7. commits on a new branch in a new worktree and writes a pull request body
    that lists every decision left to a reviewer. `--push` pushes the branch
    and `--open-pr` opens a draft pull request. It never merges or releases.
 
@@ -131,7 +129,7 @@ them. Never run the full test suite locally for a certification.
 | `--in-place` | Change this checkout's files, which must have no changes to tracked files; make no worktree, branch or commit, and skip the check for another pull request or branch certifying the same builds and model. Not with `--worktree`, `--push`, `--co-author`, a `--base-ref` other than `origin/main` or a `--pr-base` other than `main`. |
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
-| `--output-dir PATH` | Where the command log, the pull request body, the compatibility check's downloads, the UK Universal Credit floor receipt and, with `--in-place`, the list of changed files go (default: the folder that holds the worktree or checkout). |
+| `--output-dir PATH` | Where the command log, the pull request body, the compatibility check's downloads and, with `--in-place`, the list of changed files go (default: the folder that holds the worktree or checkout). |
 | `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same builds and model. |
 | `--push` / `--open-pr` | Push the branch; open a draft pull request (needs `--push`). |
 | `--pr-base BRANCH` | The branch the draft pull request merges into (default: `main`). |
@@ -185,8 +183,7 @@ The expected diff is:
 - the certified constants tests pin and the household snapshots.
 
 Investigate any other change before the pull request is marked ready. Check
-the decisions the pull request body lists, and for the UK the Universal Credit
-floor result (see [acceptance evidence for a UK default switch](../skills/data-certification.md#acceptance-evidence-for-a-uk-default-switch)).
+the decisions the pull request body lists.
 Confirm that `region_datasets` routes the national region type to the
 national build and the local region types to the local-area build, and that
 no derived `states/*.h5` or `districts/*.h5` files are runtime inputs.

@@ -497,24 +497,20 @@ Warnings (recorded, not blocking): artifacts without sha256, the
 publisher-claim basis, and a core pin outside a release's core claims under
 `core_binding: bundle_pin`.
 
-## Acceptance evidence for a UK default switch
+## UK Universal Credit coverage and quoted UK figures
 
-A PR that changes the UK default dataset carries the Universal Credit
-coverage floor from #491: benefit units with Universal Credit and Universal
-Credit spend in Great Britain within 10% of DWP's and the OBR's figures.
-`certify-build` runs it for every UK certification and reports a failure in
-the pull request body. To run it alone:
+Universal Credit coverage is checked when Microcosm builds the data, not
+when .py certifies it. Microcosm's UK build check
+`uk_universal_credit_coverage` (PolicyEngine/microcosm#1880, merged on
+4 December 2026; builds made with older Microcosm code never ran it) refuses
+any national or local-area build whose Great Britain benefit units on
+Universal Credit, or whose Universal Credit spend, is more than 10% from the
+DWP Stat-Xplore and OBR figures the build calibrates to, and allows no
+exception. It measures the build with the policyengine-uk version the build
+was made with. `certify-build` does not repeat it, for that version or for
+another version certified on a compatibility check.
 
-```bash
-python scripts/check_uk_uc_floor.py --dataset <candidate .h5 or bundle dataset name> \
-  --year 2025 --output uc_floor.json
-```
-
-The benchmarks and their sources are in
-`src/policyengine/data/qualification/uk_uc_floor.json`. The receipt holds
-weighted national totals only.
-
-Before quoting any other figure from UK data in a PR, apply the UKDS output
+Before quoting any figure from UK data in a PR, apply the UKDS output
 rules: no unit-record values, no cells under 10 unweighted cases, no
 differencing.
 
@@ -569,11 +565,15 @@ and basis afterwards. Its receipts are kept on the
 - **UC floor.** The Microcosm UK national build
   `microcosm-uk-2024-25-national-20261019T083323Z-6cba5d71` became the default
   with benefit units at 0.897 of the floor's 6.7m benchmark; spend passed at
-  0.959. The floor's benchmarks are not the figures Microcosm calibrates to
+  0.959. The floor's benchmarks were not the figures Microcosm calibrates to
   (DWP Stat-Xplore's 6.2m households on Universal Credit in payment, and its own
-  OBR spend figure). Their definitions are to be settled when the UK data checks
-  move to the data pipelines. Until then, a later Microcosm build with the same
-  gap needs the same explicit acceptance in its pull request, recorded here.
+  OBR spend figure), so their definitions were left to be settled when the UK
+  data checks moved to the data pipelines, and a later Microcosm build with the
+  same gap needed the same explicit acceptance in its pull request. That was
+  settled in December 2026: the check moved into Microcosm's UK build as
+  `uk_universal_credit_coverage`, measured against the figures the build
+  calibrates to, and .py stopped running its own floor, so a certification no
+  longer asks for that acceptance.
 - **Comparison checks.** The metrics review and the scorecard replay measure a
   candidate against the previous certified pair, and a change of data source
   moves the totals by design, so they were not run for that switch; its pull
