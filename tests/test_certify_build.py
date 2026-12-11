@@ -3,6 +3,7 @@ Microcosm build of either country, named by release and build."""
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Optional
 
 import pytest
 
@@ -744,11 +746,11 @@ def certify_outcome(certify_build, args, hub, checkout, shell_factory=None):
         return refusal
 
 
-def bundle_checkout(tmp_path: Path) -> Path:
+def bundle_checkout(tmp_path: Path, bundle: Optional[dict] = None) -> Path:
     checkout = git_repository(tmp_path / "py")
     bundle_path = checkout / "src/policyengine/data/bundle/manifest.json"
     bundle_path.parent.mkdir(parents=True)
-    bundle_path.write_text(json.dumps(BUNDLE))
+    bundle_path.write_text(json.dumps(BUNDLE if bundle is None else bundle))
     commit_all(checkout)
     return checkout
 
@@ -1042,6 +1044,170 @@ def test_without_a_named_core_a_build_made_with_the_model_is_not_checked(
 
     assert code == 0
     assert not [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+
+
+def bundle_with_us_certificate_on(core: str) -> dict:
+    """The bundle, with the US certificate naming ``core``, as a certification
+    on a compatibility record leaves it."""
+
+    bundle = copy.deepcopy(BUNDLE)
+    certification = bundle["data_releases"]["us"]["certification"]
+    certification["core_binding"] = "certified"
+    certification["certified_for_core_version"] = core
+    return bundle
+
+
+def strict_check(runs):
+    return next(argv for argv in runs if "--strict-tros" in argv)
+
+
+UK_CORE_MOVE = [
+    "--country", "uk", "--national-build", "nat-b1", "--local-area-build",
+    "loc-b1", "--model-version", "2.200.0",
+]  # fmt: skip
+
+
+def test_a_core_move_leaves_the_other_countrys_core_to_its_own_run(
+    certify_build, monkeypatch, tmp_path
+):
+    """Moving the shared core pin for the UK leaves the US certificate on the
+    previous core until the US is certified for the new one in the same
+    checkout; the strict check leaves out only that comparison, and the
+    output and pull request body say so."""
+
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path, bundle_with_us_certificate_on(BUNDLE_CORE))
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        [*UK_CORE_MOVE, "--core-version", "3.47.0", "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert strict_check(FakeShell.runs)[-2:] == ["--pending-core-country", "us"]
+    body = (tmp_path / "out" / "py.pr-body.md").read_text()
+    assert (
+        "- **Still to certify for policyengine-core 3.47.0 in this checkout:** "
+        f"US, whose certificate names policyengine-core {BUNDLE_CORE}."
+    ) in body
+
+
+@pytest.mark.parametrize(
+    ("bundle", "core_arguments"),
+    [
+        (BUNDLE, ["--core-version", "3.47.0"]),
+        (bundle_with_us_certificate_on(BUNDLE_CORE), []),
+        (bundle_with_us_certificate_on("3.47.0"), ["--core-version", "3.47.0"]),
+    ],
+    ids=["follows-the-pin", "core-not-moved", "already-on-the-new-core"],
+)
+def test_the_strict_check_covers_every_country_unless_one_is_left_on_the_old_core(
+    certify_build, monkeypatch, tmp_path, bundle, core_arguments
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path, bundle)
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        [*UK_CORE_MOVE, *core_arguments, "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert "--pending-core-country" not in strict_check(FakeShell.runs)
+    body = (tmp_path / "out" / "py.pr-body.md").read_text()
+    assert "Still to certify" not in body
+
+
+@pytest.mark.parametrize("publish", [["--push"], ["--push", "--open-pr"]])
+def test_a_core_move_with_another_country_still_to_certify_is_not_pushed(
+    certify_build, monkeypatch, tmp_path, publish
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path, bundle_with_us_certificate_on(BUNDLE_CORE))
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    worktree = tmp_path / "certify-worktree"
+    args = certify_build.parse(
+        [*UK_CORE_MOVE, "--core-version", "3.47.0", "--base-ref", "HEAD",
+         "--worktree", str(worktree), "--skip-writer-check", "testing", *publish]
+    )  # fmt: skip
+    FakeShell.runs = []
+
+    outcome = certify_outcome(certify_build, args, hub, checkout)
+
+    assert isinstance(outcome, certify_build.CertifyError)
+    assert "US" in str(outcome)
+    assert "--in-place" in str(outcome)
+    assert FakeShell.runs == []
+    assert not worktree.exists()
+
+
+def test_a_core_move_without_push_says_to_certify_the_other_country_next(
+    certify_build, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path, bundle_with_us_certificate_on(BUNDLE_CORE))
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    worktree = tmp_path / "certify-worktree"
+    args = certify_build.parse(
+        [*UK_CORE_MOVE, "--core-version", "3.47.0", "--base-ref", "HEAD",
+         "--worktree", str(worktree), "--skip-writer-check", "testing"]
+    )  # fmt: skip
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    next_step = capsys.readouterr().out.split("Next: ", 1)[1]
+    assert next_step.startswith(
+        "certify US for policyengine-core 3.47.0 in "
+        f"{args.worktree} with `scripts/bundle.py certify-build --country us "
+        "--core-version 3.47.0 --in-place`"
+    )
+
+
+def test_the_run_that_moves_the_core_pin_says_so_in_its_changelog_fragment(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        [*UK_CORE_MOVE, "--core-version", "3.47.0", "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
+
+    fragment = checkout / "changelog.d/certify-uk-nat-b1.changed.md"
+    assert fragment.read_text() == (
+        f"x It moves policyengine-core from {BUNDLE_CORE} to 3.47.0.\n"
+    )
+
+
+def test_a_run_that_keeps_the_core_pin_leaves_its_changelog_fragment(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        [*UK_CORE_MOVE, "--core-version", BUNDLE_CORE, "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    assert certify_outcome(certify_build, args, hub, checkout) == 0
+
+    fragment = checkout / "changelog.d/certify-uk-nat-b1.changed.md"
+    assert fragment.read_text() == "x\n"
 
 
 def test_check_summary_names_what_the_check_found(certify_build):

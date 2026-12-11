@@ -141,6 +141,76 @@ def test_runtime_core_must_match_a_core_the_certificate_names(release):
         generator.generated_tros(strict=True)
 
 
+def write_certified_core(release_dir, *, certified_core, pin, model=None):
+    path = release_dir / "manifest.json"
+    payload = json.loads(path.read_bytes())
+    certification = payload["data_releases"]["us"]["certification"]
+    certification["certified_for_core_version"] = certified_core
+    payload["packages"]["policyengine-core"]["version"] = pin
+    if model is not None:
+        payload["packages"]["policyengine-us"]["version"] = model
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+
+
+def test_a_country_still_to_certify_for_a_new_core_skips_only_that_comparison(
+    release,
+):
+    """certify-build moving the core pin for one country leaves the other's
+    certificate on the previous core until its own run in the same checkout;
+    only that comparison is left out."""
+
+    write_certified_core(release[0], certified_core="3.26.11", pin="99.0.0")
+
+    generator.generated_tros(strict=True, pending_core_countries={"us"})
+
+    # Every other strict check still applies to that country.
+    write_certified_core(
+        release[0], certified_core="3.26.11", pin="99.0.0", model="1.824.1"
+    )
+    with pytest.raises(ValueError, match="runtime.*model"):
+        generator.generated_tros(strict=True, pending_core_countries={"us"})
+
+
+def test_a_country_still_to_certify_must_be_in_the_bundle(release):
+    with pytest.raises(ValueError, match="xx"):
+        generator.generated_tros(strict=True, pending_core_countries={"xx"})
+
+
+def test_the_bundle_check_passes_countries_still_to_certify_to_the_strict_check(
+    monkeypatch,
+):
+    import generate_bundle_artifacts as artifacts
+
+    for name in (
+        "load_bundle_manifest",
+        "validate_bundle_measurements",
+        "validate_dataset_overlays",
+    ):
+        monkeypatch.setattr(artifacts, name, lambda *args, **kwargs: {})
+    monkeypatch.setattr(artifacts, "generate", lambda check: 0)
+    seen = []
+
+    def fake_generated_tros(*, strict=False, pending_core_countries=frozenset()):
+        seen.append((strict, set(pending_core_countries)))
+        return []
+
+    monkeypatch.setattr(generator, "generated_tros", fake_generated_tros)
+    args = maintenance._parser().parse_args(
+        ["check", "--include-tros", "--strict-tros",
+         "--pending-core-country", "uk", "--pending-core-country", "us"]
+    )  # fmt: skip
+
+    assert maintenance._check(args) == 0
+    assert seen == [(True, {"uk", "us"})]
+
+
+def test_countries_still_to_certify_need_the_strict_check(capsys):
+    with pytest.raises(SystemExit):
+        maintenance.main(["check", "--include-tros", "--pending-core-country", "uk"])
+    assert "--pending-core-country requires --strict-tros" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("pin", "warned"), [("3.26.11", False), ("99.0.0", True)])
 def test_a_certificate_that_follows_the_pin_reports_an_unclaimed_pin(
     release, capsys, pin, warned
