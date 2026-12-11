@@ -696,16 +696,6 @@ class FakeShell:
             (self.cwd / f"changelog.d/certify-{country}-nat-b1.changed.md").write_text(
                 "x\n"
             )
-        elif "check_uk_uc_floor.py" in argv[1]:
-            receipt = {
-                "check": "uk_uc_floor",
-                "passed": True,
-                "measures": [
-                    {"name": "benefit_units", "ratio": 1.0, "passed": True},
-                    {"name": "spend", "ratio": 1.0, "passed": True},
-                ],
-            }
-            Path(argv[argv.index("--output") + 1]).write_text(json.dumps(receipt))
         elif "check-compatibility" in argv:
             # Like the real check: a build made with the model version it is
             # asked about is refused (exit 1) and gets no record.
