@@ -1057,6 +1057,17 @@ def bundle_with_us_certificate_on(core: str) -> dict:
     return bundle
 
 
+def bundle_with_us_certificate_following_the_pin() -> dict:
+    """The bundle, with the US certificate following the core pin instead of
+    naming a core, as a certification on the build's own model leaves it."""
+
+    bundle = copy.deepcopy(BUNDLE)
+    certification = bundle["data_releases"]["us"]["certification"]
+    certification["core_binding"] = "bundle_pin"
+    certification.pop("certified_for_core_version", None)
+    return bundle
+
+
 def strict_check(runs):
     return next(argv for argv in runs if "--strict-tros" in argv)
 
@@ -1132,7 +1143,7 @@ def test_a_core_move_leaves_the_other_countrys_core_to_its_own_run(
 @pytest.mark.parametrize(
     ("bundle", "core_arguments"),
     [
-        (BUNDLE, ["--core-version", "3.47.0"]),
+        (bundle_with_us_certificate_following_the_pin(), ["--core-version", "3.47.0"]),
         (bundle_with_us_certificate_on(BUNDLE_CORE), []),
         (bundle_with_us_certificate_on("3.47.0"), ["--core-version", "3.47.0"]),
     ],
