@@ -17,7 +17,12 @@ from policyengine.tax_benefit_models.common.model_version import (
     output_dataset_filepath as _output_dataset_filepath,
 )
 
-from .datasets import PolicyEngineUKDataset, UKYearData
+from .datasets import (
+    DATA_YEAR_ISA_INCOME_CONTRACT_KEY,
+    ISA_INCOME_CONTRACT_KEY,
+    PolicyEngineUKDataset,
+    UKYearData,
+)
 
 if TYPE_CHECKING:
     from policyengine.core.simulation import Simulation
@@ -215,6 +220,8 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 # scoped records by ID when the input is built.
                 data_year=dataset.data_year,
                 data_year_data=dataset.data_year_data,
+                # Carries the ISA income contracts of both sets of tables.
+                metadata=dict(dataset.metadata),
             )
 
         policy = simulation.policy
@@ -356,6 +363,17 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
 
     Any other dataset is passed as observed data for its year, as
     policyengine-uk treats a single-year dataset.
+
+    Each set of tables goes with the ISA income contract ``create_datasets``
+    recorded for it (``ISA_INCOME_CONTRACT_KEY`` and
+    ``DATA_YEAR_ISA_INCOME_CONTRACT_KEY`` in ``dataset.metadata``), which says
+    whether their savings interest includes ISA interest. Tables cut from
+    policyengine-uk's projection exclude it; without the contract
+    policyengine-uk would read them as including it and take it out again.
+    A dataset that records neither, such as one built in memory, gets
+    policyengine-uk's default for tables without a contract. A key holding
+    None records no contract. A projected dataset that records only one of
+    the two is refused.
     """
     from policyengine_uk.data import UKMultiYearDataset, UKSingleYearDataset
 
@@ -363,11 +381,14 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
     # Copies: policyengine-uk encodes enum columns in place on the tables of a
     # multi-year dataset it is given (a single-year dataset is copied when
     # policyengine-uk projects it), which would change the caller's dataset.
+    # policyengine-uk validates and copies the contract; None takes its
+    # default.
     simulated = UKSingleYearDataset(
         person=pd.DataFrame(dataset.data.person).copy(),
         benunit=pd.DataFrame(dataset.data.benunit).copy(),
         household=pd.DataFrame(dataset.data.household).copy(),
         fiscal_year=year,
+        isa_income_contract=dataset.metadata.get(ISA_INCOME_CONTRACT_KEY),
     )
     if dataset.data_year is None or int(dataset.data_year) >= year:
         return simulated
@@ -385,6 +406,24 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
             "simulated. Run the year file it came from, or set data_year=None "
             f"to treat its tables as observed data for {year}."
         )
+    # None records no contract: policyengine-uk applies its default to it,
+    # as to an absent key.
+    tables_year = {
+        ISA_INCOME_CONTRACT_KEY: year,
+        DATA_YEAR_ISA_INCOME_CONTRACT_KEY: data_year,
+    }
+    recorded = [key for key in tables_year if dataset.metadata.get(key) is not None]
+    if len(recorded) == 1:
+        (present,) = recorded
+        (missing,) = [key for key in tables_year if key not in recorded]
+        raise ValueError(
+            f"Dataset {dataset.id} for {year} records no ISA income contract "
+            f"for its {tables_year[missing]} tables ({missing} in its "
+            f"metadata), only for its {tables_year[present]} tables "
+            f"({present}), so policyengine-uk cannot tell whether the "
+            f"{tables_year[missing]} tables' savings interest includes ISA "
+            "interest. Record both, as create_datasets() does."
+        )
     observed_tables = _match_records(
         dataset.data_year_data.entity_data,
         dataset.data.entity_data,
@@ -399,7 +438,11 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
         observed_tables[entity] = observed_tables[entity].drop(
             columns=[column], errors="ignore"
         )
-    observed = UKSingleYearDataset(**observed_tables, fiscal_year=data_year)
+    observed = UKSingleYearDataset(
+        **observed_tables,
+        fiscal_year=data_year,
+        isa_income_contract=dataset.metadata.get(DATA_YEAR_ISA_INCOME_CONTRACT_KEY),
+    )
     projected = extend_single_year_dataset(observed, system.parameters)
     if year not in projected.years:
         projected = extend_single_year_dataset(
