@@ -471,12 +471,14 @@ publisher-claim basis, and a core pin outside a release's core claims under
 
 Universal Credit coverage is checked when Microcosm builds the data, not
 when .py certifies it. Microcosm's UK build check
-`uk_universal_credit_coverage` (PolicyEngine/microcosm#1880) refuses any
-national or local-area build whose Great Britain benefit units on Universal
-Credit, or whose Universal Credit spend, is more than 10% from the DWP
-Stat-Xplore and OBR figures the build calibrates to, and allows no exception.
-So a build that reaches certification has passed it, and `certify-build` does
-not repeat it.
+`uk_universal_credit_coverage` (PolicyEngine/microcosm#1880, merged on
+4 December 2026; builds made with older Microcosm code never ran it) refuses
+any national or local-area build whose Great Britain benefit units on
+Universal Credit, or whose Universal Credit spend, is more than 10% from the
+DWP Stat-Xplore and OBR figures the build calibrates to, and allows no
+exception. It measures the build with the policyengine-uk version the build
+was made with. `certify-build` does not repeat it, for that version or for
+another version certified on a compatibility check.
 
 Before quoting any figure from UK data in a PR, apply the UKDS output
 rules: no unit-record values, no cells under 10 unweighted cases, no

@@ -10,7 +10,10 @@ certified on a compatibility check (``bundle.py check-compatibility``, basis
 ``compatibility_checked_exact_pair``).
 
 These tests keep the pipeline from returning and keep what other code still
-reads from the same folders.
+reads from the same folders. They also keep out the Universal Credit floor
+check that ``certify-build`` ran on UK builds until Microcosm's UK build check
+``uk_universal_credit_coverage`` replaced it, with its module, script and
+benchmarks.
 """
 
 from __future__ import annotations
