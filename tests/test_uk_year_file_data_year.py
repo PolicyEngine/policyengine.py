@@ -831,6 +831,25 @@ def test_year_file_without_an_isa_income_contract_is_refused_and_regenerated(
     _assert_matches_direct(_run(reloaded), isa_direct, 2026)
 
 
+def _other_isa_income_contract(key: str) -> str:
+    (other,) = [
+        contract
+        for contract in (ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY)
+        if contract != key
+    ]
+    return other
+
+
+def _names_missing_isa_income_contract(message: str, missing: str) -> bool:
+    """Whether a one-contract refusal names the missing metadata key with the
+    year of the tables it covers."""
+    tables_year = 2026 if missing == ISA_INCOME_CONTRACT_KEY else DATA_YEAR
+    return (
+        f"no ISA income contract for its {tables_year} tables "
+        f"({missing} in its metadata)"
+    ) in message
+
+
 @pytest.mark.parametrize(
     "key", [ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY]
 )
@@ -848,8 +867,12 @@ def test_projected_dataset_recording_one_isa_income_contract_is_refused(
         metadata={key: projected.metadata[key]},
     )
 
-    with pytest.raises(ValueError, match="only one of its 2026 and 2024 tables"):
+    with pytest.raises(ValueError, match="ISA income contract") as refused:
         _policyengine_uk_input(half)
+
+    assert _names_missing_isa_income_contract(
+        str(refused.value), _other_isa_income_contract(key)
+    ), "the refusal did not name the missing contract with its tables' year"
 
 
 @pytest.mark.parametrize(
@@ -860,7 +883,7 @@ def test_projected_dataset_with_the_other_isa_income_contract_none_is_refused(
 ):
     """A contract of None records nothing, as an absent key does."""
     projected = isa_year_files["isa_uk_2024_2026"]
-    (other,) = {ISA_INCOME_CONTRACT_KEY, DATA_YEAR_ISA_INCOME_CONTRACT_KEY} - {key}
+    other = _other_isa_income_contract(key)
     half = PolicyEngineUKDataset(
         name="one contract and None",
         description="one contract and None",
@@ -871,8 +894,12 @@ def test_projected_dataset_with_the_other_isa_income_contract_none_is_refused(
         metadata={key: projected.metadata[key], other: None},
     )
 
-    with pytest.raises(ValueError, match="only one of its 2026 and 2024 tables"):
+    with pytest.raises(ValueError, match="ISA income contract") as refused:
         _policyengine_uk_input(half)
+
+    assert _names_missing_isa_income_contract(str(refused.value), other), (
+        "the refusal did not name the missing contract with its tables' year"
+    )
 
 
 def test_saving_writes_no_isa_income_contract_for_none(
