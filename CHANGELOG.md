@@ -1,3 +1,10 @@
+## [6.26.0] - 2026-12-11
+
+### Removed
+
+- `certify-build` no longer runs the UK Universal Credit coverage check, and the check's module (`policyengine.provenance.uk_uc_floor`), script (`scripts/check_uk_uc_floor.py`) and benchmarks are removed: Microcosm's UK build check `uk_universal_credit_coverage` (in builds made since microcosm#1880) measures the same two totals, with the policyengine-uk version the build was made with, against the figures the build calibrates to and refuses a failing build.
+
+
 ## [6.25.2] - 2026-12-11
 
 ### Changed
