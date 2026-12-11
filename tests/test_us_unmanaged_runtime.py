@@ -194,6 +194,18 @@ def test_managed_use_refuses_unverified_offline_fallback(monkeypatch):
         raise DataReleaseManifestUnavailableError("test offline manifest")
 
     monkeypatch.setattr(manifest, "get_data_release_manifest", offline)
+    # The bundled US regional release rests on a compatibility record, which
+    # refuses 2.3.0 before the national certificate is read
+    # (test_static_managed_selection_leaves_certification_to_materialization).
+    # Without that record, the national certificate falls back to an
+    # unverified one offline, which managed use must refuse.
+    bundled = manifest.get_release_manifest("us")
+    without_regional_record = bundled.model_copy(
+        update={"regional_compatibility_basis": None}
+    )
+    monkeypatch.setattr(
+        manifest, "get_release_manifest", lambda country: without_regional_record
+    )
     monkeypatch.setattr(metadata, "version", lambda name: "2.3.0")
     monkeypatch.setattr(loaded, "loaded_versions", lambda: {"policyengine-us": "2.3.0"})
     monkeypatch.setattr(
@@ -627,7 +639,10 @@ def test_static_managed_selection_leaves_certification_to_materialization(
         resolve_managed_dataset_reference("us")
         == get_release_manifest("us").default_dataset_uri
     )
-    with pytest.raises(ValueError, match="Cannot certify the bundled US data"):
+    # The bundle's US regional release rests on a compatibility check of
+    # policyengine-us 2.2.3, so materialising refuses the 2.3.0 this runtime
+    # reports before it reaches the unavailable data release manifest.
+    with pytest.raises(ValueError, match="regional release on a compatibility check"):
         materialization.materialize_dataset("us", data_dir=tmp_path)
 
 
@@ -705,7 +720,7 @@ def test_supplied_run_record_tro_matches_certified_us_bundle(
             raise DataReleaseManifestUnavailableError("test offline manifest")
         bundle = get_release_manifest(country)
         certificate = bundle.certification
-        return manifest.DataReleaseManifest.model_validate(
+        publisher_manifest = manifest.DataReleaseManifest.model_validate(
             {
                 "schema_version": 1,
                 "data_package": bundle.data_package,
@@ -725,6 +740,12 @@ def test_supplied_run_record_tro_matches_certified_us_bundle(
                 ],
             }
         )
+        # The US certificate rests on a compatibility record, which holds only
+        # for the manifest bytes it names: those the bundle's TRO names too.
+        publisher_manifest.source_sha256 = (
+            manifest.bundled_data_release_manifest_sha256(country)
+        )
+        return publisher_manifest
 
     monkeypatch.setattr(manifest, "get_data_release_manifest", load_publisher_manifest)
     monkeypatch.setattr(
@@ -747,7 +768,7 @@ def test_supplied_run_record_tro_matches_certified_us_bundle(
     if mismatch == "runtime":
         performance["pe:certifiedForModelVersion"] = "2.3.0"
     if mismatch == "core-binding":
-        performance["pe:coreBinding"] = "certified"
+        performance["pe:coreBinding"] = "bundle_pin"
     if mismatch == "core-version":
         performance["pe:certifiedForCoreVersion"] = "3.34.9"
     if mismatch == "fingerprint":

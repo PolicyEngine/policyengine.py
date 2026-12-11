@@ -26,7 +26,9 @@
 
 The override must be applied after the simulation is constructed (so policy
 and structural reforms are in place) and before populations are built (so the
-stored declaration loads as an input). Applying it again changes nothing.
+stored declaration loads as an input). It reaches a reform's current-law copy
+too, building the copy first if core has not built it yet. Applying it again
+changes nothing.
 """
 
 from __future__ import annotations

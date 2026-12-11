@@ -415,8 +415,8 @@ def apply_legacy_input_renames_to_microsimulation(microsimulation) -> dict[str, 
 
     The stored tables come from the dataset the Microsimulation loaded (see
     :func:`stored_entity_tables`). The Microsimulation and every branch it
-    already has (a reform's ``baseline`` is branched off during construction,
-    before this runs) are each mapped.
+    has are each mapped, a reform's current-law copy included: it is built
+    first if core has not built it yet.
 
     Returns:
         The renames applied, ``{legacy: live}``.
@@ -656,6 +656,16 @@ def _record_input_variables(simulation, live_names: Iterable[str]) -> None:
 
 
 def _simulation_and_branches(simulation) -> Iterator[Any]:
+    """Yield a simulation and every branch it has, its current-law copy included.
+
+    policyengine-core 3.41 and later build a reform simulation's current-law
+    copy (its ``baseline`` branch) when ``baseline`` is first read, not during
+    construction. Reading it here builds the copy from the simulation as it
+    stands, so the walk reaches it. Under an earlier core the copy already
+    exists and the read changes nothing; a simulation without a reform has no
+    copy.
+    """
+    getattr(simulation, "baseline", None)
     seen: set[int] = set()
     stack = [simulation]
     while stack:

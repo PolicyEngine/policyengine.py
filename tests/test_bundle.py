@@ -10,6 +10,11 @@ from policyengine.cli import main as cli_main
 from policyengine.provenance.dataset_materialization import MaterializedDataset
 from policyengine.provenance.manifest import get_release_manifest
 
+#: The one policyengine-core release both country models install with. It
+#: carries 3.37's faster calculations (plain arrays inside formulas, parameter
+#: children built when first read).
+PINNED_CORE_VERSION = "3.43.0"
+
 
 def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
@@ -81,6 +86,15 @@ def test_bundle_install_requirements_are_country_scoped():
         "spm-calculator==1.1.0",
     ]
     assert not any("policyengine-us-data" in req for req in us_requirements)
+
+
+def test_both_countries_install_the_pinned_core_release():
+    manifest = bundle.get_current_bundle()
+
+    assert manifest["packages"]["policyengine-core"]["version"] == PINNED_CORE_VERSION
+    for country in ("uk", "us"):
+        requirements = bundle.bundle_install_requirements(manifest, countries=[country])
+        assert f"policyengine-core=={PINNED_CORE_VERSION}" in requirements
 
 
 def test_selected_dataset_plan_uses_certified_release_metadata(tmp_path):
