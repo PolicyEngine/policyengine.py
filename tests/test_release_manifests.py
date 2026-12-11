@@ -12,6 +12,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from requests import Timeout
 
 from policyengine.core.tax_benefit_model import TaxBenefitModel
@@ -936,26 +937,30 @@ class TestReleaseManifests:
 
         assert certification == bundled_certification
 
-    def test__given_manifest_fetch_failure_and_version_mismatch__then_fallback_is_unverified(
+    def test__given_manifest_fetch_failure_and_version_mismatch__then_regional_record_refuses(
         self,
     ):
+        # The bundle's US regional release rests on a compatibility check of
+        # one model and one core, so another model is refused even when the
+        # data release manifest can't be fetched. A national certificate alone
+        # falls back to an unverified certificate there
+        # (test_compatibility_certification.py,
+        # test__given_manifest_unavailable_and_no_record__then_unverified).
         get_data_release_manifest.cache_clear()
 
-        with patch(
-            "policyengine.provenance.manifest.requests.get",
-            side_effect=Timeout("network timeout"),
+        with (
+            patch(
+                "policyengine.provenance.manifest.requests.get",
+                side_effect=Timeout("network timeout"),
+            ),
+            pytest.raises(
+                ValueError, match="regional release on a compatibility check"
+            ),
         ):
-            certification = certify_data_release_compatibility(
+            certify_data_release_compatibility(
                 "us",
                 runtime_model_version="1.602.0",
             )
-
-        assert (
-            certification.compatibility_basis
-            == "unverified_data_release_manifest_unavailable"
-        )
-        assert certification.certified_for_model_version == "1.602.0"
-        assert certification.certified_by == US_CERTIFICATION_SOURCE
 
     def test__given_offline_hf__then_us_import_defers_until_certification(
         self,

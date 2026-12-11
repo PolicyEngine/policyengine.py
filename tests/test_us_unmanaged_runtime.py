@@ -627,7 +627,10 @@ def test_static_managed_selection_leaves_certification_to_materialization(
         resolve_managed_dataset_reference("us")
         == get_release_manifest("us").default_dataset_uri
     )
-    with pytest.raises(ValueError, match="Cannot certify the bundled US data"):
+    # The bundle's US regional release rests on a compatibility check of
+    # policyengine-us 2.2.3, so materialising refuses the 2.3.0 this runtime
+    # reports before it reaches the unavailable data release manifest.
+    with pytest.raises(ValueError, match="regional release on a compatibility check"):
         materialization.materialize_dataset("us", data_dir=tmp_path)
 
 
