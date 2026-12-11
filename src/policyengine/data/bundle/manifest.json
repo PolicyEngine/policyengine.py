@@ -1,10 +1,10 @@
 {
-  "bundle_version": "6.25.0",
+  "bundle_version": "6.25.1",
   "citation": {
     "publisher": "PolicyEngine",
-    "title": "PolicyEngine bundle 6.25.0",
+    "title": "PolicyEngine bundle 6.25.1",
     "type": "software-bundle",
-    "version": "6.25.0"
+    "version": "6.25.1"
   },
   "countries": {
     "uk": {
@@ -17,7 +17,7 @@
   "data_releases": {
     "uk": {
       "build_id": "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8",
-      "bundle_id": "uk-6.25.0",
+      "bundle_id": "uk-6.25.1",
       "certification": {
         "built_with_model_version": "2.180.0",
         "certified_by": "policyengine.py bundle certification",
@@ -117,7 +117,7 @@
         "version": "2.180.0",
         "wheel_url": "https://files.pythonhosted.org/packages/fd/9e/a8ab950e772e48e0f480e7b18b1d320012ae593870f2d2377edf9f247d98/policyengine_uk-2.180.0-py3-none-any.whl"
       },
-      "policyengine_version": "6.25.0",
+      "policyengine_version": "6.25.1",
       "region_datasets": {
         "constituency": {
           "path_template": "releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261210T234042Z-d9b525cf/microcosm_uk_2024_25_dense.h5"
@@ -140,7 +140,7 @@
     },
     "us": {
       "build_id": "populace-us-2024-spm-20260915",
-      "bundle_id": "us-6.25.0",
+      "bundle_id": "us-6.25.1",
       "certification": {
         "built_with_model_version": "2.2.1",
         "certified_by": "policyengine.py bundle certification",
@@ -246,7 +246,7 @@
         "version": "2.2.2",
         "wheel_url": "https://files.pythonhosted.org/packages/84/89/12a44d68e4131cc6ad92cfa22959254c69306d1f25fa6760ea1aab851bcb/policyengine_us-2.2.2-py3-none-any.whl"
       },
-      "policyengine_version": "6.25.0",
+      "policyengine_version": "6.25.1",
       "region_datasets": {
         "congressional_district": {
           "path_template": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/populace_us_2024_acs_local.h5"
@@ -15898,10 +15898,10 @@
   "packages": {
     "policyengine": {
       "import_name": "policyengine",
-      "install_requirement": "policyengine==6.25.0",
+      "install_requirement": "policyengine==6.25.1",
       "name": "policyengine",
       "role": "bundle_carrier",
-      "version": "6.25.0"
+      "version": "6.25.1"
     },
     "policyengine-core": {
       "import_name": "policyengine_core",
@@ -15937,6 +15937,6 @@
       "wheel_url": "https://files.pythonhosted.org/packages/35/91/12a744eb7f3445db8899dc187bbd193c884f9fe4c373851c0ddb24cc0f5e/spm_calculator-1.1.0-py3-none-any.whl"
     }
   },
-  "policyengine_version": "6.25.0",
+  "policyengine_version": "6.25.1",
   "schema_version": 2
 }

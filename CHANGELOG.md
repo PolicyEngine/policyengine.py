@@ -1,3 +1,14 @@
+## [6.25.1] - 2026-12-11
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261211T015746Z-e735f9c8` (microcosm_uk_2024_25, policyengine-uk 2.180.0) into the PolicyEngine bundle manifest.
+
+### Fixed
+
+- UK year files and region-scoped UK runs now keep policyengine-uk's ISA income contract with their tables, so policyengine-uk no longer takes ISA interest out of savings interest a second time when it runs a year file. `load_datasets()` refuses year files written without the contract and `ensure_datasets()` writes them again. The refusal names each missing contract and the year of the tables it covers.
+
+
 ## [6.25.0] - 2026-12-09
 
 ### Added
