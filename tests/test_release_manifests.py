@@ -83,7 +83,7 @@ US_LOCAL_AREA_PATH = (
 US_LOCAL_AREA_DATASET_URI = (
     f"hf://policyengine/populace-us/{US_LOCAL_AREA_PATH}@{US_LOCAL_AREA_REVISION}"
 )
-UK_MODEL_VERSION = "2.180.0"
+UK_MODEL_VERSION = "3.0.1"
 UK_BUILT_WITH_MODEL_VERSION = "2.180.0"
 UK_DATA_RELEASE_VERSION = "0.1.0"
 UK_DATA_RELEASE_ID = "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8"
@@ -319,13 +319,20 @@ class TestReleaseManifests:
         assert manifest.certified_data_artifact.uri == UK_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == UK_DATA_RELEASE_ID
-        assert manifest.certification.compatibility_basis == "built_with_model_package"
+        assert (
+            manifest.certification.compatibility_basis
+            == "compatibility_checked_exact_pair"
+        )
         assert manifest.certification.certified_by == UK_CERTIFICATION_SOURCE
         assert (
             manifest.certification.built_with_model_version
             == UK_BUILT_WITH_MODEL_VERSION
         )
         assert manifest.certification.certified_for_model_version == UK_MODEL_VERSION
+        # Built with 2.180.0; certified for 3.0.1 by a compatibility check of
+        # that exact wheel on policyengine-core 3.43.0, which binds that core.
+        assert manifest.certification.core_binding == "certified"
+        assert manifest.certification.certified_for_core_version == "3.43.0"
 
     def test__given_us_dataset_name__then_resolves_to_versioned_hf_url(self):
         resolved = resolve_dataset_reference("us", "populace_us_2024")
@@ -1057,7 +1064,7 @@ class TestReleaseManifests:
         assert bundle["default_dataset_uri"] == manifest.default_dataset_uri
         assert bundle["certified_data_build_id"] == UK_DATA_RELEASE_ID
         assert bundle["data_build_model_version"] == UK_BUILT_WITH_MODEL_VERSION
-        assert bundle["compatibility_basis"] == "built_with_model_package"
+        assert bundle["compatibility_basis"] == "compatibility_checked_exact_pair"
         assert bundle["certified_by"] == UK_CERTIFICATION_SOURCE
 
     def test__given_runtime_certification__then_release_bundle_prefers_runtime_value(
