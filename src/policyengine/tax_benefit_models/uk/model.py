@@ -422,7 +422,7 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
             f"metadata), only for its {tables_year[present]} tables "
             f"({present}), so policyengine-uk cannot tell whether the "
             f"{tables_year[missing]} tables' savings interest includes ISA "
-            "interest. Record both, as create_datasets() does, or neither."
+            "interest. Record both, as create_datasets() does."
         )
     observed_tables = _match_records(
         dataset.data_year_data.entity_data,
