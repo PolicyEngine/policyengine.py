@@ -155,10 +155,11 @@ The core pin is shared by both countries. When `--core-version` moves it and
 the other country's certificate names the core pinned before (`core_binding:
 certified`), that country must be certified for the new core in the same
 checkout before anything is pushed. The run's strict check then leaves out
-only the comparison of that country's certificate with the new pin, its
-household snapshot step leaves out that country's tests (loading its model
-would refuse its certificate on the new core), its output and pull request
-body name the country, and `--push` and `--open-pr` are refused. Run it
+only the comparison of that country's certificate with the new pin, it
+regenerates no household snapshots (every run of the snapshot tests loads
+both countries' models, and loading that country's model would refuse its
+certificate on the new core), its output and pull request body name the
+country, and `--push` and `--open-pr` are refused. Run it
 without them. It prints the full `certify-build --in-place` command for the
 other country's pinned builds and model version, with its own `--output-dir`
 so the first run's pull request body stays. Commit the first run's changes

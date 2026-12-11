@@ -409,8 +409,9 @@ country. A certificate says how it covers it:
   bundle's core pin to it. When the other country's certificate names the
   core pinned before, `certify-build` leaves only that comparison out of its
   strict check (`bundle.py check --include-tros --strict-tros
-  --pending-core-country <country>`) and that country's tests out of its
-  household snapshot step, names the country in its output and pull request
+  --pending-core-country <country>`), regenerates no household snapshots
+  (loading that country's model would refuse its certificate on the new
+  core; the second run regenerates them all), names the country in its output and pull request
   body, and refuses `--push` and `--open-pr`. It prints the command that
   certifies that country for the same core in the same checkout with
   `--in-place`; commit each run's changes, and push after the second run,
