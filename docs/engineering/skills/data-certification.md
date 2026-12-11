@@ -204,7 +204,8 @@ The same runs check the newest `policyengine-core` release (or a version
 given by hand with `check: core`) when the bundle doesn't pin it yet. One
 job runs `certify-build --in-place --core-version <version>` for the US
 with its pinned model version and builds, commits the result in its
-checkout, and then does the same for the UK on top of that commit. Only
+checkout, and then does the same for the UK on top of that commit; the UK
+run's strict check covers both countries. Only
 when both pass does it open one draft pull request moving the core pin,
 from branch `certify/core/policyengine-core-<version>/<digest of both
 countries' pinned builds and model versions>`. A failure opens or comments
@@ -405,7 +406,14 @@ country. A certificate says how it covers it:
   release neither was built with nor claims, and the strict check refuses a
   pin that differs from the named core, so moving the core needs a
   re-certification first. `certify-build --core-version` also moves the
-  bundle's core pin to it.
+  bundle's core pin to it. When the other country's certificate names the
+  core pinned before, `certify-build` leaves only that comparison out of its
+  strict check (`bundle.py check --strict-tros --pending-core-country
+  <country>`), names that country in its output and pull request body, and
+  refuses `--push` and `--open-pr`: certify that country for the same core
+  in the same checkout with `--in-place` next, whose strict check covers
+  both, and push after that (see the
+  [runbook](../runbooks/microcosm-certification.md#options)).
 - **A certificate on a compatibility record** always has `core_binding:
   certified`, naming the core the check ran with (the bundle's pin, unless
   `--core-version` named another), even without `--core-version`. This holds

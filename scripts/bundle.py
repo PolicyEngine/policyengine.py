@@ -260,7 +260,10 @@ def _check(args: argparse.Namespace) -> int:
     result = generate(check=True)
     if not args.include_tros:
         return result
-    return result or _check_tros(strict=args.strict_tros)
+    return result or _check_tros(
+        strict=args.strict_tros,
+        pending_core_countries=frozenset(args.pending_core_countries),
+    )
 
 
 def _set_spm(args: argparse.Namespace) -> int:
@@ -321,11 +324,15 @@ def _generate_tros(*, strict: bool = False) -> int:
     return 0
 
 
-def _check_tros(*, strict: bool = False) -> int:
+def _check_tros(
+    *, strict: bool = False, pending_core_countries: frozenset[str] = frozenset()
+) -> int:
     from generate_trace_tros import generated_tros
 
     changed = False
-    for path, payload in generated_tros(strict=strict):
+    for path, payload in generated_tros(
+        strict=strict, pending_core_countries=pending_core_countries
+    ):
         if path.exists() and path.read_bytes() == payload:
             continue
         print(
@@ -568,6 +575,19 @@ def _parser() -> argparse.ArgumentParser:
             "HUGGING_FACE_TOKEN or HF_TOKEN."
         ),
     )
+    check.add_argument(
+        "--pending-core-country",
+        dest="pending_core_countries",
+        action="append",
+        default=[],
+        metavar="COUNTRY",
+        help=(
+            "A country whose certificate still names the previous "
+            "policyengine-core pin, to be certified for the new pin in this "
+            "checkout next: the strict check leaves out only that comparison "
+            "for it. certify-build passes it; repeatable; requires --strict-tros."
+        ),
+    )
     check.set_defaults(func=_check)
 
     for command in (generate, check):
@@ -593,6 +613,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(arguments)
         if getattr(args, "strict_tros", False) and not args.include_tros:
             parser.error("--strict-tros requires --include-tros")
+        if getattr(args, "pending_core_countries", None) and not args.strict_tros:
+            parser.error("--pending-core-country requires --strict-tros")
         needs_runtime = args.command in _RUNTIME_COMMANDS or getattr(
             args, "include_tros", False
         )

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Collection
 from importlib.resources import files
 from pathlib import Path
 
@@ -163,8 +164,16 @@ def _validate_reviewed_inputs(
         )
 
 
-def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> None:
-    """Connect the certification to the package and wheel installed by the lock."""
+def _validate_runtime_model(
+    bundle: dict, country: CountryReleaseManifest, *, core_pending: bool = False
+) -> None:
+    """Connect the certification to the package and wheel installed by the lock.
+
+    ``core_pending`` leaves out only the comparison of the certificate's core
+    with the core pin: ``certify-build`` sets it for another country whose
+    certificate still names the core pinned before this run moved it, until
+    that country's own run in the same checkout certifies it for the new one.
+    """
     key = f"policyengine-{country.country_id}"
     component = bundle.get("packages", {}).get(key, {})
     model = country.model_package
@@ -203,6 +212,7 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
         certification is not None
         and certification.certified_for_core_version
         and core.get("version") != certification.certified_for_core_version
+        and not core_pending
     ):
         # Receipts certify the core the certificate names, not the pin, so a
         # core-only pin change would leave every receipt uncertified.
@@ -251,8 +261,15 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
         )
 
 
-def generated_tros(*, strict: bool = False) -> list[tuple[Path, bytes]]:
-    """Prepare and schema-validate every serialized country TRO without writes."""
+def generated_tros(
+    *, strict: bool = False, pending_core_countries: Collection[str] = frozenset()
+) -> list[tuple[Path, bytes]]:
+    """Prepare and schema-validate every serialized country TRO without writes.
+
+    ``pending_core_countries`` names countries whose certificates may still
+    name the previous core pin (see ``_validate_runtime_model``); each must be
+    in the bundle.
+    """
     source = getattr(policyengine, "__file__", None)
     if (
         not source
@@ -264,6 +281,12 @@ def generated_tros(*, strict: bool = False) -> list[tuple[Path, bytes]]:
         )
     payloads: list[tuple[Path, bytes]] = []
     bundle = json.loads(BUNDLE_MANIFEST.read_text())
+    unknown = set(pending_core_countries) - bundle.get("data_releases", {}).keys()
+    if unknown:
+        raise ValueError(
+            "Countries still to certify for the core pin must be in the bundle: "
+            + ", ".join(sorted(unknown))
+        )
     schema = json.loads(
         files("policyengine")
         .joinpath("data", "schemas", "trace_tro.schema.json")
@@ -284,7 +307,11 @@ def generated_tros(*, strict: bool = False) -> list[tuple[Path, bytes]]:
         tro_path = BUNDLE_TRO_DIR / f"{country_id}.trace.tro.jsonld"
         country_manifest = get_release_manifest(country_id)
         if strict:
-            _validate_runtime_model(bundle, country_manifest)
+            _validate_runtime_model(
+                bundle,
+                country_manifest,
+                core_pending=country_id in pending_core_countries,
+            )
         try:
             data_release_manifest = get_data_release_manifest(country_id)
         except DataReleaseManifestUnavailableError as exc:

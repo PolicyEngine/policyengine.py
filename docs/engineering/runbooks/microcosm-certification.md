@@ -127,7 +127,7 @@ them. Never run the full test suite locally for a certification.
 | `--local-area-release RELEASE` | With `--local-area-build`: the build's release (default: the bundle's). |
 | `--local-area-data-commit COMMIT` | With `--local-area-build`: read it at this commit on `main` (a full 40-character commit). |
 | `--model-version VERSION` | The model version to certify for (default: the national build's own; pass the bundle's pin to keep a newer pin, see Step 1). |
-| `--core-version VERSION` | Run the check with this policyengine-core, bind the certificate to it and move the bundle's core pin to it (default: the bundle's pin; see the note below). |
+| `--core-version VERSION` | Run the check with this policyengine-core, bind the certificate to it and move the bundle's core pin to it (default: the bundle's pin; see the notes below). |
 | `--in-place` | Change this checkout's files, which must have no changes to tracked files; make no worktree, branch or commit, and skip the check for another pull request or branch certifying the same builds and model. Not with `--worktree`, `--push`, `--co-author`, a `--base-ref` other than `origin/main` or a `--pr-base` other than `main`. |
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
@@ -151,6 +151,19 @@ refuses such a certificate until the build is certified again with the new
 core. Only a certification with no compatibility record for either build and
 no `--core-version` follows the pin (`core_binding: bundle_pin`).
 
+The core pin is shared by both countries. When `--core-version` moves it and
+the other country's certificate names the core pinned before (`core_binding:
+certified`), that country must be certified for the new core in the same
+checkout before anything is pushed. The run's strict check then leaves out
+only the comparison of that country's certificate with the new pin, its
+output and pull request body name the country, and `--push` and `--open-pr`
+are refused. Run it without them, then run `certify-build --country <other>
+--core-version <version> --in-place` in the checkout or worktree it used,
+with that country's builds and model version; that run's strict check covers
+both countries. Push the branch and open the pull request after that. The
+run that moves the pin adds "It moves policyengine-core from <old> to <new>."
+to its changelog fragment.
+
 ## Step 3: review the pull request
 
 The expected diff is:
@@ -161,7 +174,8 @@ The expected diff is:
 - `src/policyengine/data/compatibility/<country>.json`, when a build was
   certified on the compatibility check's record;
 - `pyproject.toml` and `uv.lock`, only when the model or core pin moved;
-- one Towncrier fragment under `changelog.d/`;
+- one Towncrier fragment under `changelog.d/` for each country certified
+  (two in the scheduled workflow's core pull request);
 - the certified constants tests pin and the household snapshots.
 
 Investigate any other change before the pull request is marked ready. Check
@@ -179,7 +193,8 @@ Follow [github-prs](../skills/github-prs.md) for the tracking issue and the
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
 Tuesdays and Fridays, and by hand (`workflow_dispatch`). A hand run sets
 `check` to `all` (the default, as in scheduled runs), `models` or `core`;
-`country` to `both`, `us` or `uk`; an optional `model_version`, which needs
+`country` to `both`, `us` or `uk`, which chooses the model checks only (the
+core check always covers both countries); an optional `model_version`, which needs
 `check: models` and a single country; and an optional `core_version`, which
 needs `check: core`. Each run checks each country's newest model release
 against that country's pinned builds, and the newest `policyengine-core`
@@ -218,11 +233,13 @@ release against both countries' pinned builds and model versions.
   the US with the US model version and builds the bundle pins, and commits
   the result in the checkout without pushing it. It then does the same for
   the UK on top of that commit, so the second run starts from a checkout
-  with no changes. Only when both countries pass does it push the branch
+  with no changes. When the UK certificate names the previous core, the US
+  run leaves that comparison to the UK run, whose strict check covers both
+  countries (see the notes under Options). Only when both countries pass does it push the branch
   and open one draft pull request, titled "Move policyengine-core to
   <version> for both countries' pinned builds", whose body holds both
   countries' `certify-build` bodies. A person reviews and merges it as in
-  Step 3.
+  Step 3, for each country.
 - For each country it checks, a run uploads a `compatibility-<country>`
   result file: the model version, the builds, whether the run passed,
   failed or was cancelled, and the pull request. A core check uploads a

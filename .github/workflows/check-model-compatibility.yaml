@@ -49,7 +49,7 @@ on:
   workflow_dispatch:
     inputs:
       country:
-        description: Country to check
+        description: Country for the model checks (the core check always covers both)
         type: choice
         options: [both, us, uk]
         default: both
@@ -291,7 +291,9 @@ jobs:
   # One core version against both countries' pinned builds and model
   # versions, in one checkout: one core pin serves both countries, and each
   # certify-build run rewrites the lock file, so the UK run starts from the
-  # US commit. It runs beside the model checks, not after them.
+  # US commit. When the UK certificate names the previous core, the US run's
+  # strict check leaves that comparison to the UK run, whose strict check
+  # covers both countries. It runs beside the model checks, not after them.
   check-core:
     needs: plan
     # Also when the plan job failed for a country.
@@ -372,7 +374,7 @@ jobs:
           shopt -s nullglob
           changed=("$OUTPUT_DIR"/*.changed-paths.txt)
           if (( ${#changed[@]} != 1 )); then
-            echo "::error::certify-build left ${#changed[@]} changed-path lists in $OUTPUT_DIR, not one."
+            echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
           git add --pathspec-from-file="${changed[0]}"
@@ -419,7 +421,7 @@ jobs:
           shopt -s nullglob
           changed=("$OUTPUT_DIR"/*.changed-paths.txt)
           if (( ${#changed[@]} != 1 )); then
-            echo "::error::certify-build left ${#changed[@]} changed-path lists in $OUTPUT_DIR, not one."
+            echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
           git add --pathspec-from-file="${changed[0]}"

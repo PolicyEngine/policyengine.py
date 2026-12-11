@@ -682,7 +682,8 @@ The same for the US and the UK:
 
 1. `policyengine-core` publishes version `C` to PyPI.
 2. At 06:17 UTC on the next Tuesday or Friday, if `C` is still the newest
-   version on PyPI and the bundle doesn't pin it,
+   version on PyPI, the bundle doesn't pin it, and no pull request or branch
+   exists yet for `C` on both countries' current pins,
    `.github/workflows/check-model-compatibility.yaml` runs `certify-build
    --core-version C` for the US, then for the UK on top of the US result,
    each with the model version and the national and local-area builds the
