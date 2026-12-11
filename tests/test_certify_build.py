@@ -712,13 +712,20 @@ class FakeShell:
             }
             Path(argv[argv.index("--output") + 1]).write_text(json.dumps(receipt))
         elif "check-compatibility" in argv:
-            # Like the real check: a build made with the model version it is
-            # asked about is refused (exit 1) and gets no record.
+            # Like the real check: a build asked about the model version and
+            # the core it was made with is refused (exit 1) and gets no record.
             uri = argv[argv.index("--manifest-uri") + 1]
             commit, path = uri.split("@", 1)[1].split("/", 1)
             manifest = FakeHubSession.latest.files[(path, commit)]
-            built_with = manifest["built_with_model_package"]["version"]
-            if built_with == argv[argv.index("--model-version") + 1]:
+            built_with = (
+                manifest["built_with_model_package"]["version"],
+                manifest["built_with_core_package"]["version"],
+            )
+            asked = (
+                argv[argv.index("--model-version") + 1],
+                argv[argv.index("--core-version") + 1],
+            )
+            if built_with == asked:
                 return subprocess.CompletedProcess(argv, 1, "", "")
             record = Path(argv[argv.index("--output") + 1])
             record.parent.mkdir(parents=True, exist_ok=True)
@@ -940,6 +947,101 @@ def test_each_build_made_with_another_model_is_certified_on_its_record(
         str(work_dir / "loc-b1.record.json")
     )
     assert certify_data[certify_data.index("--core-version") + 1] == "3.37.0"
+
+
+def test_a_named_core_checks_builds_made_with_the_certified_model(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "uk")
+    # Both builds were made with the model version certified for, on the
+    # bundle's core, and claim no other core.
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--model-version", "2.200.0", "--core-version", "3.47.0",
+         "--in-place", "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    work_dir = tmp_path / "out" / "py.compatibility"
+    checks = [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+    assert [argv[argv.index("--output") + 1] for argv in checks] == [
+        str(work_dir / "nat-b1.record.json"),
+        str(work_dir / "loc-b1.record.json"),
+    ]
+    for argv in checks:
+        assert argv[argv.index("--model-version") + 1] == "2.200.0"
+        assert argv[argv.index("--core-version") + 1] == "3.47.0"
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    assert certify_data[certify_data.index("--compatibility-record") + 1] == str(
+        work_dir / "nat-b1.record.json"
+    )
+    assert certify_data[certify_data.index("--regional-compatibility-record") + 1] == (
+        str(work_dir / "loc-b1.record.json")
+    )
+    assert certify_data[certify_data.index("--core-version") + 1] == "3.47.0"
+    body = (tmp_path / "out" / "py.pr-body.md").read_text()
+    assert "no compatibility check" not in body
+    assert "`nat-b1`: passed" in body
+    assert "`loc-b1`: passed" in body
+
+
+def test_a_named_core_equal_to_the_build_core_runs_no_check(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "uk")
+    # The national build was made with the model version and the core named;
+    # the local-area build with the same model version on the bundle's core.
+    session.add_build(
+        RELEASES["uk"][0], "nat-b1", COMMIT_A, model="2.200.0", core="3.47.0"
+    )
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--model-version", "2.200.0", "--core-version", "3.47.0",
+         "--in-place", "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    checks = [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+    assert [
+        argv[argv.index("--manifest-uri") + 1].split("/")[-2] for argv in checks
+    ] == ["loc-b1"]
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    assert "--compatibility-record" not in certify_data
+    assert "--regional-compatibility-record" in certify_data
+    body = (tmp_path / "out" / "py.pr-body.md").read_text()
+    assert (
+        "`nat-b1`: made with policyengine-uk 2.200.0, so certified on that basis "
+        "with no compatibility check." in body
+    )
+
+
+def test_without_a_named_core_a_build_made_with_the_model_is_not_checked(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "uk")
+    session.add_build(RELEASES["uk"][1], "loc-b1", COMMIT_B, model="2.200.0")
+    args = certify_build.parse(
+        ["--country", "uk", "--national-build", "nat-b1", "--local-area-build",
+         "loc-b1", "--model-version", "2.200.0", "--in-place",
+         "--output-dir", str(tmp_path / "out")]
+    )  # fmt: skip
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert not [argv for argv in FakeShell.runs if "check-compatibility" in argv]
 
 
 def test_check_summary_names_what_the_check_found(certify_build):

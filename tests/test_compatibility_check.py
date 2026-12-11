@@ -58,6 +58,8 @@ UK_DATASET = "microcosm_uk_2024_25"
 BUILD_MODEL_VERSION = "2.179.2"
 TARGET_MODEL_VERSION = "2.180.0"
 CORE_VERSION = "3.34.10"
+#: A newer core than the one the build was made with.
+OTHER_CORE_VERSION = "3.47.0"
 WHEEL_BYTES = b"policyengine-uk wheel"
 WHEEL_URL = (
     "https://files.pythonhosted.org/packages/aa/bb/"
@@ -551,9 +553,61 @@ class TestCheckBuildCompatibility:
         with pytest.raises(CompatibilityCheckError, match="wheel"):
             _check(tmp_path, monkeypatch, wheel_sha256="0" * 64)
 
-    def test__given_the_builds_own_model__then_refuses(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("core_version", [None, CORE_VERSION])
+    def test__given_the_builds_own_model_and_core__then_refuses(
+        self, tmp_path, monkeypatch, core_version
+    ):
+        # Without a named core, the check runs the bundle's pin, which is the
+        # build's own core here.
         with pytest.raises(CompatibilityCheckError, match="built with"):
-            _check(tmp_path, monkeypatch, model_version=BUILD_MODEL_VERSION)
+            _check(
+                tmp_path,
+                monkeypatch,
+                model_version=BUILD_MODEL_VERSION,
+                core_version=core_version,
+            )
+
+    def test__given_the_builds_own_model_on_another_core__then_checks_it(
+        self, tmp_path, monkeypatch
+    ):
+        uv = FakeUv()
+        uv.probe_result = {
+            "model_version": BUILD_MODEL_VERSION,
+            "core_version": OTHER_CORE_VERSION,
+            "policyengine_version": "6.20.5",
+            # The build model compared with itself: nothing is dropped.
+            "variables": BUILD_VARIABLES,
+            "inputs": BUILD_INPUTS,
+            "input_aliases": {},
+            "artifacts": {
+                UK_DATASET: {
+                    "households": 3,
+                    "sample_households": 3,
+                    "sample_household_ids_sha256": household_ids_sha256([1, 2, 3]),
+                    "totals": dict(UK_TOTALS),
+                }
+            },
+        }
+
+        record, uv, _ = _check(
+            tmp_path,
+            monkeypatch,
+            uv=uv,
+            model_version=BUILD_MODEL_VERSION,
+            core_version=OTHER_CORE_VERSION,
+        )
+
+        assert record.model_package.version == BUILD_MODEL_VERSION
+        assert record.core_version == OTHER_CORE_VERSION
+        assert record.build == UK_TAG
+        assert record.built_with_model_version == BUILD_MODEL_VERSION
+        assert record.built_with_core_version == CORE_VERSION
+        assert record.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+        build_read, probe = uv.commands
+        assert f"policyengine-core=={OTHER_CORE_VERSION}" in probe
+        (request,) = uv.requests
+        assert request["model_version"] == BUILD_MODEL_VERSION
+        assert request["core_version"] == OTHER_CORE_VERSION
 
     def test__given_build_records_no_core__then_refuses(self, tmp_path, monkeypatch):
         manifest = _uk_manifest("0" * 64, built_with_core_package=None)

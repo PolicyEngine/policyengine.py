@@ -15,7 +15,8 @@ to them:
    read: the organisation's default token can write, and a moved job takes
    its token to the other runner. The compatibility workflow's check job
    keeps the GitHub App key and a token that can write issues, so it has its
-   own variable, for GitHub-hosted larger runners only.
+   own variable, for GitHub-hosted larger runners only. Its core check job
+   keeps the same key and token, so it uses the same variable.
 """
 
 from itertools import product
@@ -40,6 +41,7 @@ COVERED = {
     ("push.yaml", "Lint"): "CI_RUNNER_X64",
     ("push.yaml", "Test"): "CI_RUNNER_X64",
     ("check-model-compatibility.yaml", "check"): "CERTIFY_RUNNER_X64",
+    ("check-model-compatibility.yaml", "check-core"): "CERTIFY_RUNNER_X64",
 }
 
 NEVER_MOVED = {
