@@ -833,21 +833,55 @@ def country_labels(countries: Sequence[str]) -> str:
     return " and ".join(country.upper() for country in countries)
 
 
-def certify_next_instruction(
-    countries: Sequence[str], core: str, checkout: Path
+def other_country_command(
+    bundle: Mapping[str, Any], country: str, core: str, output_dir: Path
 ) -> str:
-    """What to run next when other countries are still on the previous core."""
+    """The certify-build command that certifies ``country``'s pinned builds and
+    model version for ``core`` in the same checkout."""
 
-    commands = " and ".join(
-        f"`scripts/bundle.py certify-build --country {country} "
-        f"--core-version {core} --in-place`"
-        for country in countries
+    record = bundle["data_releases"][country]
+    repo = MICROCOSM_RELEASE_REPOS[country]
+    national = pinned_national(record, repo)
+    argv = ["python", "scripts/bundle.py", "certify-build", "--country", country]
+    if national is not None:
+        argv += [
+            "--national-release", national.release,
+            "--national-build", national.build,
+            "--national-data-commit", national.commit,
+        ]  # fmt: skip
+    argv.append(
+        "--keep-regional-release"
+        if pinned_local_area(record, repo) is not None
+        else "--drop-regional-release"
     )
-    return (
-        f"certify {country_labels(countries)} for policyengine-core {core} in "
-        f"{checkout} with {commands}, naming each country's builds and model "
-        "version"
-    )
+    argv += [
+        "--model-version", bundle["packages"][COUNTRY_MODEL_PACKAGES[country]]["version"],
+        "--core-version", core, "--in-place", "--output-dir", str(output_dir),
+    ]  # fmt: skip
+    return shlex.join(argv)
+
+
+def other_country_steps(
+    bundle: Mapping[str, Any],
+    countries: Sequence[str],
+    core: str,
+    checkout: Path,
+    output_dir: Path,
+) -> str:
+    """What to run next when other countries are still on the previous core:
+    each country's run in the same checkout, in its own output folder so this
+    run's pull request body stays, and a commit of the paths it lists."""
+
+    steps = []
+    for country in countries:
+        country_output = output_dir / f"{checkout.name}-{country}"
+        command = other_country_command(bundle, country, core, country_output)
+        changed = country_output / f"{checkout.name}.changed-paths.txt"
+        steps.append(
+            f"in {checkout}, run `{command}`, then commit the paths it lists in "
+            f"{changed}"
+        )
+    return "; then ".join(steps)
 
 
 def split_shared_values(
@@ -1567,9 +1601,11 @@ def _certify(
         raise CertifyError(
             f"moving policyengine-core from {pinned_core} to {core} leaves the "
             f"{country_labels(still_on_core)} certificate on {pinned_core}, so "
-            "the bundle cannot be pushed yet. Run without --push and --open-pr, "
-            f"then certify {country_labels(still_on_core)} for policyengine-core "
-            f"{core} in the same checkout with --in-place, and push after that."
+            "the bundle cannot be pushed yet. Run without --push and --open-pr: "
+            "the run prints the commands that certify "
+            f"{country_labels(still_on_core)} for policyengine-core {core} in "
+            "the same checkout with --in-place and commit each result. Push "
+            "after that."
         )
 
     if local_area is None:
@@ -1770,11 +1806,21 @@ def _certify(
     if constants:
         # A rewritten literal can change a line's length, and CI checks format.
         run([python, "-m", "ruff", "format", *constants], step="format constants")
+    # Loading the model of a country still on the previous core refuses its
+    # certificate on the new one, so its snapshots wait for its own run in
+    # this checkout. The snapshot tests that load a country's model are named
+    # test_<country>_.
+    snapshot_filter = (
+        ["-k", " and ".join(f"not test_{other}_" for other in still_on_core)]
+        if still_on_core
+        else []
+    )
     run(
-        [python, "-m", "pytest", "tests/test_household_calculator_snapshot.py", "-q"],
+        [python, "-m", "pytest", "tests/test_household_calculator_snapshot.py", "-q",
+         *snapshot_filter],
         env={"PE_UPDATE_SNAPSHOTS": "1"},
         step="household snapshots",
-    )
+    )  # fmt: skip
     run(
         [python, "scripts/bundle.py", "check", "--published-spm", "--include-tros",
          "--strict-tros",
@@ -1851,7 +1897,10 @@ def _certify(
             f"pull request body: {body}"
         )
         if still_on_core:
-            print(f"Next: {certify_next_instruction(still_on_core, core, checkout)}.")
+            steps = other_country_steps(
+                old_bundle, still_on_core, core, checkout, output_dir
+            )
+            print(f"Next: commit the paths listed in {changed_paths}; then {steps}.")
         return 0
     title = pull_request_title(country, national.build, model_label)
     if paths:
@@ -1877,9 +1926,12 @@ def _certify(
     )
     if not args.push:
         if still_on_core:
+            steps = other_country_steps(
+                old_bundle, still_on_core, core, checkout, output_dir
+            )
             print(
-                f"Next: {certify_next_instruction(still_on_core, core, checkout)}; "
-                f"then {push_instruction} and {open_instruction}."
+                f"Next: {steps}; then {push_instruction} and {open_instruction}, "
+                "adding the pull request body each run wrote."
             )
         else:
             print(f"Next: {push_instruction} and {open_instruction}.")

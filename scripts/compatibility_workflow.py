@@ -764,7 +764,9 @@ def core_pull_request_body(entry: Mapping[str, Any], bodies: Mapping[str, str]) 
         "and model versions. The check-model-compatibility workflow ran "
         f"`certify-build --core-version {entry['core_version']}` for the US, "
         "committed it, then ran it for the UK on top of that commit in the "
-        "same checkout.",
+        "same checkout. Where the US section lists the UK as still to certify "
+        f"for {entry['core_package']} {entry['core_version']}, the UK section "
+        "below is that certification.",
         "",
         "| Country | Model | National build | Local-area build |",
         "|---|---|---|---|",

@@ -156,13 +156,18 @@ the other country's certificate names the core pinned before (`core_binding:
 certified`), that country must be certified for the new core in the same
 checkout before anything is pushed. The run's strict check then leaves out
 only the comparison of that country's certificate with the new pin, its
-output and pull request body name the country, and `--push` and `--open-pr`
-are refused. Run it without them, then run `certify-build --country <other>
---core-version <version> --in-place` in the checkout or worktree it used,
-with that country's builds and model version; that run's strict check covers
-both countries. Push the branch and open the pull request after that. The
-run that moves the pin adds "It moves policyengine-core from <old> to <new>."
-to its changelog fragment.
+household snapshot step leaves out that country's tests (loading its model
+would refuse its certificate on the new core), its output and pull request
+body name the country, and `--push` and `--open-pr` are refused. Run it
+without them. It prints the full `certify-build --in-place` command for the
+other country's pinned builds and model version, with its own `--output-dir`
+so the first run's pull request body stays. Commit the first run's changes
+if it ran with `--in-place` (a worktree run has committed them), run that
+command in the same checkout or worktree, and commit the paths it lists.
+That run's strict check and snapshots cover both countries. Push the branch
+and open one pull request with both bodies after that. The run that moves
+the pin adds "It moves policyengine-core from <old> to <new>." to its
+changelog fragment.
 
 ## Step 3: review the pull request
 

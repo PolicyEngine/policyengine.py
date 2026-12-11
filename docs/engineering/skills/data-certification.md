@@ -408,11 +408,13 @@ country. A certificate says how it covers it:
   re-certification first. `certify-build --core-version` also moves the
   bundle's core pin to it. When the other country's certificate names the
   core pinned before, `certify-build` leaves only that comparison out of its
-  strict check (`bundle.py check --strict-tros --pending-core-country
-  <country>`), names that country in its output and pull request body, and
-  refuses `--push` and `--open-pr`: certify that country for the same core
-  in the same checkout with `--in-place` next, whose strict check covers
-  both, and push after that (see the
+  strict check (`bundle.py check --include-tros --strict-tros
+  --pending-core-country <country>`) and that country's tests out of its
+  household snapshot step, names the country in its output and pull request
+  body, and refuses `--push` and `--open-pr`. It prints the command that
+  certifies that country for the same core in the same checkout with
+  `--in-place`; commit each run's changes, and push after the second run,
+  whose checks cover both countries (see the
   [runbook](../runbooks/microcosm-certification.md#options)).
 - **A certificate on a compatibility record** always has `core_binding:
   certified`, naming the core the check ran with (the bundle's pin, unless
