@@ -217,7 +217,7 @@ def map_to_entity(
             # Merge with target, preserving original order
             target_pd = pd.DataFrame(target_df)[[target_key, target_weight]]
             target_pd = target_pd.reset_index(drop=False)
-            result = target_pd.merge(aggregated, on=target_key, how="left")
+            result = _merge_on_id(target_pd, aggregated, target_key)
 
             # Sort back to original order
             result = (
@@ -252,7 +252,7 @@ def map_to_entity(
             if join_key != source_key and source_key in source_df.columns:
                 source_df = source_df.rename(columns={source_key: join_key})
 
-            result = target_pd.merge(source_df, on=join_key, how="left")
+            result = _merge_on_id(target_pd, source_df, join_key)
 
             # Handle divide operation
             if how == "divide":
@@ -325,11 +325,10 @@ def map_to_entity(
                     columns={source_key: source_link_key}
                 )
 
-            # Join source data with target key
-            source_with_target = source_df_copy.merge(
-                person_link,
-                on=source_link_key,
-                how="inner" if how == "divide" else "left",
+            # A source with no members contributes to no target. A left join
+            # would promote integer target IDs to floats to accommodate it.
+            source_with_target = _merge_on_id(
+                source_df_copy, person_link, source_link_key, how="inner"
             )
 
             # Aggregate to target level
@@ -363,8 +362,8 @@ def map_to_entity(
                     .size()
                     .rename(columns={"size": "__source_count"})
                 )
-                source_with_target = source_with_target.merge(
-                    source_group_counts, on=source_link_key, how="left"
+                source_with_target = _merge_on_id(
+                    source_with_target, source_group_counts, source_link_key
                 )
 
                 # Divide values by source group count (per-person share)
@@ -387,7 +386,7 @@ def map_to_entity(
             # Merge with target, preserving original order
             target_pd = pd.DataFrame(target_df)[[target_key, target_weight]]
             target_pd = target_pd.reset_index(drop=False)
-            result = target_pd.merge(aggregated, on=target_key, how="left")
+            result = _merge_on_id(target_pd, aggregated, target_key)
 
             # Sort back to original order
             result = (
@@ -403,3 +402,29 @@ def map_to_entity(
             return result_df
 
     raise ValueError(f"Unsupported mapping from {source_entity} to {target_entity}")
+
+
+def _merge_on_id(
+    left: pd.DataFrame, right: pd.DataFrame, key: str, how: str = "left"
+) -> pd.DataFrame:
+    """Match mixed numeric IDs without rounding integers to a common float."""
+    left_ids, right_ids = left[key], right[key]
+    kinds = {left_ids.dtype.kind, right_ids.dtype.kind}
+    if kinds not in ({"i", "f"}, {"u", "f"}, {"i", "u"}):
+        return left.merge(right, on=key, how=how)
+
+    # Python compares integers and floats at their actual values. Box each
+    # side before concatenating so pandas never rounds an ID to its neighbour.
+    ids = np.concatenate(
+        [left_ids.to_numpy(dtype=object), right_ids.to_numpy(dtype=object)]
+    )
+    codes, _ = pd.factorize(ids)
+
+    # Keep the left ID column and its dtype. A private label avoids colliding
+    # with any columns the caller wants to map.
+    match = object()
+    left = left.copy(deep=False)
+    right = right.drop(columns=key)
+    left[match] = codes[: len(left)]
+    right[match] = codes[len(left) :]
+    return left.merge(right, on=[match], how=how).drop(columns=[match])
