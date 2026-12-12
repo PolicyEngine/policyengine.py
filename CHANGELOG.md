@@ -1,3 +1,16 @@
+## [6.27.1] - 2026-12-12
+
+### Changed
+
+- Test how the UK model calculates the labour supply response when a dynamic sets elasticities after a policy modifier reads household net income.
+
+### Fixed
+
+- `LRUCache.add` now replaces the value for an existing key and marks that key as most recently used.
+- The survey-weighted Gini now preserves gaps between adjacent integer incomes above `2**53`, avoids integer weight overflow and computes float32 weight fractions at float64 precision.
+- `map_to_entity` now keeps each row’s weight when you map an entity to itself with `values` or select columns.
+
+
 ## [6.27.0] - 2026-12-12
 
 ### Added
