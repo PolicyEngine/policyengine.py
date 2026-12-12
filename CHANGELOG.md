@@ -1,3 +1,10 @@
+## [6.27.0] - 2026-12-12
+
+### Added
+
+- The twice-weekly compatibility workflow checks each new policyengine-core release against both countries' pinned Microcosm builds and model versions, and opens one draft pull request moving the core pin when both pass.
+
+
 ## [6.26.0] - 2026-12-11
 
 ### Removed
