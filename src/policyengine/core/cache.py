@@ -27,8 +27,12 @@ class LRUCache(Generic[T]):
         return self._cache[key]
 
     def add(self, key: str, value: T) -> None:
-        """Add item to cache with LRU eviction when full."""
+        """Store or replace a value and mark its key as most recently used.
+
+        A new key evicts the least recently used entry if the cache is full.
+        """
         if key in self._cache:
+            self._cache[key] = value
             self._cache.move_to_end(key)
         else:
             self._cache[key] = value

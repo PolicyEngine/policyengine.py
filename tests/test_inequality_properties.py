@@ -198,3 +198,60 @@ def test_gini_matches_exact_pairwise_oracle(rows):
             assert _gini(*sample) == 0.0
         else:
             assert _gini(*sample) == pytest.approx(expected, rel=1e-12, abs=0)
+
+
+@pytest.mark.parametrize(
+    ("values", "weights"),
+    [
+        ([0.0, 1.0], np.array([2**63 - 1, 1], dtype=np.int64)),
+        ([0.0, 1.0], np.array([2**64 - 1, 1], dtype=np.uint64)),
+        ([0.0, 1.0], np.array([0.125, 0.25], dtype=np.float32)),
+        (np.array([2**53, 2**53 + 1], dtype=np.int64), [1.0, 1.0]),
+        (np.array([2**53, 2**53 + 1], dtype=np.uint64), [1.0, 1.0]),
+        ([-(2**63), 2**63 - 1], [1.0, 1.0]),
+        ([-1.0, 1.0], [2**53, 2**53 + 1]),
+        ([-(2**53 + 1), 2**53, 1], [1.0] * 3),
+        ([1, 2], [2**53 + 1, -(2**53 + 1)]),
+        ([0.0, 1.0, 2.0], [2**62, 1, 2**62 - 2]),
+    ],
+    ids=[
+        "int64-sum",
+        "uint64-sum",
+        "float32-fractions",
+        "int64-gap",
+        "uint64-gap",
+        "signed-span",
+        "one-unit-weight-difference",
+        "zero-income",
+        "zero-weight",
+        "large-representable-sum",
+    ],
+)
+def test_gini_preserves_input_precision(values, weights):
+    values, weights = np.asarray(values), np.asarray(weights)
+    expected = float(_exact_gini(values, weights))
+    for order in (slice(None), slice(None, None, -1)):
+        assert _gini(values[order], weights[order]) == pytest.approx(
+            expected, rel=1e-15, abs=0
+        )
+
+
+@given(
+    st.lists(st.tuples(st.integers(0, 32), st.integers(1, 20)), min_size=1, max_size=8),
+    st.sampled_from([np.int64, np.uint64]),
+)
+def test_gini_preserves_large_integer_gaps_when_splitting_weights(rows, dtype):
+    values = np.array([2**53 + offset for offset, _ in rows], dtype=dtype)
+    weights = np.array([weight for _, weight in rows], dtype=np.float32)
+    expected = float(_exact_gini(values, weights))
+
+    assert _gini(values, weights) == pytest.approx(expected, rel=1e-15, abs=0)
+    assert _gini(np.repeat(values, 2), np.repeat(weights / 2, 2)) == pytest.approx(
+        expected, rel=1e-15, abs=0
+    )
+
+
+@pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf])
+def test_gini_keeps_nonfinite_inputs_out_of_exact_arithmetic(invalid):
+    with np.errstate(invalid="ignore"):
+        assert np.isnan(_gini(np.array([2**53 + 1, 0]), np.array([invalid, 1.0])))
