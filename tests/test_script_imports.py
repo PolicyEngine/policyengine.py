@@ -452,7 +452,7 @@ sys.path[:0] = [other_scripts, scripts_dir]
 original_path = sys.path
 path = list(sys.path)
 
-def check_tros(*, strict):
+def check_tros(*, strict, pending_core_countries=frozenset()):
     helper = find_spec("generate_trace_tros")
     assert helper.origin == str(Path(scripts_dir, "generate_trace_tros.py")), helper.origin
     sys.path = ["rebound by callback"]
@@ -492,7 +492,7 @@ def test_bundle_tros_use_the_checkouts_runtime(tmp_path, command, foreign_cached
     (scripts / "generate_trace_tros.py").write_text(
         "from pathlib import Path\n"
         "from policyengine import BUNDLE\n"
-        "def generated_tros(*, strict):\n"
+        "def generated_tros(*, strict, pending_core_countries=frozenset()):\n"
         "    yield Path(__file__).with_name('sidecar'), BUNDLE\n"
         "def regenerate_all(*, strict):\n"
         "    for path, payload in generated_tros(strict=strict):\n"

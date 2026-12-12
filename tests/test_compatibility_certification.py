@@ -285,7 +285,7 @@ class TestValidateWithRecord:
                 compatibility_record=_record(),
             )
 
-    def test__given_record_for_the_builds_own_model__then_refuses(self):
+    def test__given_record_for_the_builds_own_model_and_core__then_refuses(self):
         with pytest.raises(CertificationError, match="built with"):
             validate_release_manifest(
                 _manifest(built_with=TARGET_MODEL),
@@ -294,6 +294,24 @@ class TestValidateWithRecord:
                 core_version=CORE,
                 compatibility_record=_record(),
             )
+
+    def test__given_record_for_the_builds_own_model_on_another_core__then_certifies_the_exact_pair(
+        self,
+    ):
+        basis, warnings = validate_release_manifest(
+            _manifest(built_with=TARGET_MODEL),
+            "policyengine-uk",
+            TARGET_MODEL,
+            core_version=OTHER_CORE,
+            compatibility_record=_record(
+                built_with_model_version=TARGET_MODEL, core_version=OTHER_CORE
+            ),
+        )
+
+        assert basis == BASIS_COMPATIBILITY_CHECKED
+        assert any(
+            f"policyengine-core=={OTHER_CORE}" in warning for warning in warnings
+        )
 
     def test__given_regional_record__then_regional_basis_is_the_exact_pair(self):
         basis, warnings = model_compatibility_basis(
@@ -400,6 +418,48 @@ class TestCertifyWithRecord:
         records_path = tmp_path / "data" / "compatibility" / "uk.json"
         assert records_path == compatibility_records_path(tmp_path / "data", "uk")
         assert read_compatibility_records(records_path, "uk") == [record]
+
+    def test__given_record_for_the_builds_own_model_on_another_core__then_certifies_that_core(
+        self, tmp_path
+    ):
+        bundle_path = _bundle(tmp_path)
+        record = _record(built_with_model_version=TARGET_MODEL, core_version=OTHER_CORE)
+
+        _certify(
+            bundle_path,
+            manifests={
+                UK_MANIFEST_URI: (_manifest(built_with=TARGET_MODEL), MANIFEST_SHA256)
+            },
+            compatibility_record=record,
+            core_version=OTHER_CORE,
+        )
+
+        bundle = json.loads(bundle_path.read_text())
+        certification = bundle["data_releases"]["uk"]["certification"]
+        assert certification["compatibility_basis"] == BASIS_COMPATIBILITY_CHECKED
+        assert certification["certified_for_model_version"] == TARGET_MODEL
+        assert certification["built_with_model_version"] == TARGET_MODEL
+        assert certification["certified_for_core_version"] == OTHER_CORE
+        assert certification["core_binding"] == "certified"
+        assert bundle["packages"]["policyengine-core"]["version"] == OTHER_CORE
+        records_path = compatibility_records_path(tmp_path / "data", "uk")
+        assert read_compatibility_records(records_path, "uk") == [record]
+
+    def test__given_record_for_the_builds_own_model_and_core__then_certify_data_refuses(
+        self, tmp_path
+    ):
+        with pytest.raises(CertificationError, match="built with"):
+            _certify(
+                _bundle(tmp_path),
+                manifests={
+                    UK_MANIFEST_URI: (
+                        _manifest(built_with=TARGET_MODEL),
+                        MANIFEST_SHA256,
+                    )
+                },
+                compatibility_record=_record(built_with_model_version=TARGET_MODEL),
+                core_version=CORE,
+            )
 
     def test__given_record_for_other_manifest_bytes__then_refuses(self, tmp_path):
         with pytest.raises(CertificationError, match="manifest_sha256"):
