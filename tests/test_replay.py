@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 from microdf import MicroSeries
+from pydantic import ValidationError
 
 from policyengine.provenance.replay import (
     ReplayComparison,
@@ -73,7 +74,9 @@ def test_second_analyst_recovers_household_and_weighted_pair(tmp_path):
     before = {p.name: p.read_bytes() for p in first.iterdir()}
     sidecar = tmp_path / "expected.json"
     sidecar.write_text(_capture(report).model_dump_json())
-    assert "p1" not in sidecar.read_text()
+    saved = sidecar.read_text()
+    assert "p1" not in saved and str(tmp_path) not in saved
+    assert all("location" not in item for item in json.loads(saved)["artifacts"])
     expected = ReplayRecord.model_validate_json(sidecar.read_bytes())
 
     inputs = json.loads((first / "input.json").read_bytes())
@@ -172,6 +175,8 @@ def test_a_skipped_dependency_alone_prevents_a_match(tmp_path, report):
     result = compare_replay(_capture(report), _capture(skipped))
     assert not result.matched and not result.mismatches
     assert result.incomplete == ("actual:artifact:runtime",)
+    reverse = compare_replay(_capture(skipped), _capture(report))
+    assert reverse.incomplete == ("expected:artifact:runtime",)
 
 
 def test_missing_requirement_even_when_both_runs_omit_it(report):
@@ -196,14 +201,40 @@ def test_missing_and_tampered_files_are_distinct(tmp_path, report):
     (directory / "results.json").write_bytes(b"{}")
     actual = _capture(verify_trace_tro_path(directory / "run.json"))
     result = compare_replay(expected, actual)
-    assert result.mismatches == ("artifact:results",)
+    assert result.mismatches == ("actual:artifact:results",)
+    assert compare_replay(actual, expected).mismatches == ("expected:artifact:results",)
     assert result.incomplete == ("actual:artifact:runtime",)
     assert not result.matched
 
 
 def test_bad_fingerprint_cannot_pass(report):
     bad = _capture(replace(report, fingerprint_status="mismatch"))
-    assert compare_replay(bad, _capture(report)).mismatches == ("fingerprint",)
+    assert compare_replay(bad, _capture(report)).mismatches == ("expected:fingerprint",)
+    unknown = _capture(replace(report, fingerprint_status="unknown"))
+    assert compare_replay(unknown, _capture(report)).incomplete == (
+        "expected:fingerprint",
+    )
+
+
+def test_required_artifacts_cannot_be_a_bare_string(report):
+    record = _capture(report)
+    with pytest.raises(TypeError, match="required_artifacts"):
+        compare_replay(record, record, required_artifacts="runtime")
+
+
+@pytest.mark.parametrize(
+    "changes", [{"entity": " "}, {"period": ""}, {"row_count": 0, "ids": []}]
+)
+def test_incomplete_table_context(report, changes):
+    result = compare_replay(_capture(report, **changes), _capture(report))
+    assert result.incomplete == ("expected:ordered_ids",)
+
+
+@pytest.mark.parametrize("change", [{"ordered_ids_sha256": "bad"}, {"unexpected": 1}])
+def test_reject_malformed_saved_record(report, change):
+    saved = _capture(report).model_dump(mode="json") | change
+    with pytest.raises(ValidationError):
+        ReplayRecord.model_validate_json(json.dumps(saved))
 
 
 @pytest.mark.parametrize("digest", [None, "", "bad"])

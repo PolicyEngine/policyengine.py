@@ -3,7 +3,8 @@
 Save the first ReplayRecord independently as JSON. Capture the second from a
 fresh verification report and the IDs observed in that run. A match covers
 only this evidence. It cannot establish that a computation ran or certify
-a release. No files are opened and the record omits raw row IDs and paths.
+a release. The record omits raw row IDs and paths. Protect the digest like
+the source data because someone could use it to check a guessed ID list.
 
 For example, given a saved record and a new verify_trace_tro_path report::
 
@@ -74,7 +75,11 @@ class ReplayRecord(BaseModel, frozen=True, strict=True, extra="forbid"):
         row_count: int,
         ids: Sequence[str | int | None] | None,
     ) -> Self:
-        """Use the table's independent row count and IDs in observed order."""
+        """Use the table's independent row count and IDs in observed order.
+
+        Pass a text period and native Python integers or strings for IDs.
+        For a pandas Series or NumPy array, use its tolist() method.
+        """
         return cls(
             entity=entity,
             period=period,
@@ -100,7 +105,11 @@ class ReplayRecord(BaseModel, frozen=True, strict=True, extra="forbid"):
 
 
 class ReplayComparison(BaseModel, frozen=True, strict=True, extra="forbid"):
-    """A comparison can have both known differences and gaps in evidence."""
+    """A comparison can have both known differences and gaps in evidence.
+
+    A prefix of expected: or actual: identifies a problem within that run.
+    Unprefixed mismatches describe differences between the two runs.
+    """
 
     mismatches: tuple[str, ...]
     incomplete: tuple[str, ...]
@@ -122,6 +131,8 @@ def compare_replay(
     declared by either report. Specify additional requirements independently
     (e.g. {"runtime"}) to detect omissions common to both runs.
     """
+    if isinstance(required_artifacts, str | bytes):
+        raise TypeError("Pass required_artifacts as a set of names")
     mismatches = set()
     incomplete = set()
     required = {"input", "results", "bundle_tro"} | set(required_artifacts)
@@ -130,7 +141,7 @@ def compare_replay(
 
     def verified(side: str, record: ReplayRecord) -> dict[str, str]:
         if record.fingerprint_status == "mismatch":
-            mismatches.add("fingerprint")
+            mismatches.add(f"{side}:fingerprint")
         elif record.fingerprint_status != "ok":
             incomplete.add(f"{side}:fingerprint")
         if record._order is None:
@@ -146,7 +157,7 @@ def compare_replay(
                 continue
             seen.add(name)
             if check.status == "mismatch":
-                mismatches.add(f"artifact:{name}")
+                mismatches.add(f"{side}:artifact:{name}")
             elif (
                 check.status != "ok"
                 or not check.expected_sha256
