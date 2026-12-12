@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import numpy as np
 import pandas as pd
-from microdf import MicroDataFrame
+from microdf import MicroDataFrame, MicroSeries
 from pydantic import BaseModel, ConfigDict, Field
 
 from .tax_benefit_model import TaxBenefitModel
@@ -34,21 +34,22 @@ class YearData(BaseModel):
         self,
         source_entity: str,
         target_entity: str,
-        columns: list[str] = None,
-        values: list = None,
+        columns: Optional[list[str]] = None,
+        values: list | np.ndarray | None = None,
         how: str = "sum",
-    ) -> MicroDataFrame:
+    ) -> MicroDataFrame | MicroSeries:
         """Map data from source entity to target entity using join keys.
 
         Args:
             source_entity (str): The source entity name.
             target_entity (str): The target entity name.
             columns (list[str], optional): List of column names to map. If None, maps all columns.
-            values (list, optional): List of values to use instead of column data.
+            values: List or array of values in source row order. Overrides columns.
             how (str): Aggregation method ('sum' or 'first') when mapping to higher-level entities (default 'sum').
 
         Returns:
-            MicroDataFrame: The mapped data at the target entity level.
+            A MicroSeries with target weights when you supply values.
+            Otherwise, a MicroDataFrame with target weights.
 
         Raises:
             ValueError: If source or target entity is invalid.
@@ -100,13 +101,13 @@ def map_to_entity(
     target_entity: str,
     person_entity: str = "person",
     columns: Optional[list[str]] = None,
-    values: Optional[np.ndarray] = None,
+    values: list | np.ndarray | None = None,
     how: str = "sum",
-) -> MicroDataFrame:
+) -> MicroDataFrame | MicroSeries:
     """Map data from source entity to target entity using join keys.
 
     This is a generic entity mapping utility that handles:
-    - Same entity mapping (returns as is)
+    - Same entity mapping (preserves row order and weights)
     - Person to group entity mapping (aggregates values)
     - Group to person entity mapping (expands values)
     - Group to group entity mapping (aggregates through person entity)
@@ -117,7 +118,7 @@ def map_to_entity(
         target_entity: The target entity name
         person_entity: The name of the person entity (default "person")
         columns: List of column names to map. If None, maps all columns
-        values: List of values to use instead of column data. If provided, creates a single unnamed column
+        values: List or array of values in source row order. Overrides columns.
         how: Aggregation method (default 'sum')
             - For person → group: 'sum' (aggregate), 'first' (take first value)
             - For group → person: 'project' (broadcast), 'divide' (split equally)
@@ -128,7 +129,8 @@ def map_to_entity(
               can round or overflow.
 
     Returns:
-        MicroDataFrame: The mapped data at the target entity level
+        A MicroSeries with target weights when you supply values.
+        Otherwise, a MicroDataFrame with target weights.
 
     Raises:
         ValueError: If source or target entity is invalid or unsupported aggregation method
@@ -147,31 +149,26 @@ def map_to_entity(
     # Get source data (convert to plain DataFrame to avoid weighted operations during mapping)
     source_df = pd.DataFrame(entity_data[source_entity])
 
-    # Track if we should return a MicroSeries (values is a numpy array, not a list)
-    return_series = values is not None
-
-    # Handle values parameter - create a temporary column with the provided values
-    if values is not None:
-        if len(values) != len(source_df):
-            raise ValueError(
-                f"Length of values ({len(values)}) must match source entity length ({len(source_df)})"
-            )
-        # Create a temporary DataFrame with just ID columns and the values column
-        id_cols = {col for col in source_df.columns if col.endswith("_id")}
-        source_df = source_df[[col for col in id_cols]]
-        source_df["__mapped_value"] = values
-        columns = ["__mapped_value"]
-
-    if columns:
-        # Select only requested columns (keep all ID columns for joins)
-        id_cols = {col for col in source_df.columns if col.endswith("_id")}
-        cols_to_keep = list(set(columns) | id_cols)
-        source_df = source_df[cols_to_keep]
-
-    # Determine weight column for target entity
     target_weight = f"{target_entity}_weight"
+    return_series = values is not None
+    if values is not None and len(values) != len(source_df):
+        raise ValueError(
+            f"Length of values ({len(values)}) must match source entity length ({len(source_df)})"
+        )
 
-    # Same entity - return as is
+    if values is not None or columns:
+        # Cross-entity joins supply the target weights. Same-entity maps
+        # need to keep them alongside the IDs when selecting columns.
+        required = {col for col in source_df.columns if col.endswith("_id")}
+        if source_entity == target_entity:
+            required.add(target_weight)
+
+        if values is not None:
+            source_df = source_df[list(required)].copy()
+            source_df["__mapped_value"] = values
+        elif columns:
+            source_df = source_df[list(set(columns) | required)]
+
     if source_entity == target_entity:
         result = MicroDataFrame(source_df, weights=target_weight)
         if return_series:
