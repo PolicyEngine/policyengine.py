@@ -176,14 +176,6 @@ def test_projection_from_categorical_ids_gives_each_person_one_row():
     assert pd.Series(result).tolist() == [99]
 
 
-def test_results_follow_the_order_of_the_target_rows():
-    data = _tables([101, 102], [101, 102], [10, 20], [10, 20])
-    data["household"].index = [1, 0]
-    result = map_to_entity(data, "tax_unit", "household")
-    assert pd.DataFrame(result)["household_id"].tolist() == [10, 20]
-    assert pd.DataFrame(result)["value"].tolist() == [7, 99]
-
-
 @pytest.mark.parametrize("how", [*METHODS, "divide"])
 def test_a_missing_id_matches_nothing(how):
     data = _tables([101, np.nan], [101, np.nan], [10, 20], [10, 20])
@@ -193,6 +185,62 @@ def test_a_missing_id_matches_nothing(how):
         people = map_to_entity(data, "tax_unit", "person", values=[7, 99], how=how)
         assert pd.Series(people).iat[0] == 7
         assert pd.isna(pd.Series(people).iat[1])
+
+
+def test_numpy_numbers_in_object_columns_match_exactly():
+    low, high = 2**55, 2**55 + 4
+    units = pd.Series([np.int64(high), np.int64(low)], dtype=object)
+    link = pd.Series([float(low)], dtype=object)
+    data = _tables(units, link, [10], [10, 20])
+    people = map_to_entity(data, "tax_unit", "person", values=[7, 99], how="project")
+    assert pd.Series(people).tolist() == [99]
+    units = map_to_entity(data, "person", "tax_unit", values=[7])
+    assert pd.Series(units).tolist() == [0, 7]
+
+
+@pytest.mark.parametrize("how, expected", [("sum", [106, 0]), ("first", [7, 0])])
+def test_people_who_share_a_household(how, expected):
+    data = _tables([101, 102], [101, 101], [10, 10], [10, 20])
+    mapped = map_to_entity(data, "person", "household", values=[7, 99], how=how)
+    assert pd.Series(mapped).tolist() == expected
+
+
+@pytest.mark.parametrize("index", [[1, 0], [5, 9], ["a", "b"], [3, 3]])
+@pytest.mark.parametrize("target", ["household", "person"])
+def test_results_keep_the_targets_index(target, index):
+    """So that a filter on the target's own columns picks the right rows."""
+    data = _tables([101, 102], [101, 102], [10, 20], [10, 20])
+    data[target] = data[target].set_axis(index)
+    mapped = map_to_entity(data, "tax_unit", target, values=[7, 99])
+    assert mapped.index.tolist() == index
+    assert pd.Series(mapped).tolist() == [7, 99]
+
+
+@pytest.mark.parametrize("name", ["index", "__group_count", "source", "row", "self"])
+@pytest.mark.parametrize("how", ["sum", "divide"])
+def test_any_column_name_survives(name, how):
+    data = _tables([101, 102], [101, 102, 102], [10, 20, 20], [10, 20])
+    unit = pd.DataFrame(data["tax_unit"])
+    unit["value"] = [7, 99]
+    unit[name] = [7, 99]
+    data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
+    households = map_to_entity(data, "tax_unit", "household", how=how)
+    people = map_to_entity(data, "tax_unit", "person", how=how)
+    share = 49.5 if how == "divide" else 99
+    for column in ("value", name):
+        assert households[column].tolist() == [7, 99]
+        assert people[column].tolist() == [7, share, share]
+
+
+def test_one_column_can_mix_text_and_numbers():
+    data = _tables(
+        pd.Series([1, "x"], dtype=object),
+        pd.Series(["x"], dtype=object),
+        [10],
+        [10, 20],
+    )
+    people = map_to_entity(data, "tax_unit", "person", values=[7, 99], how="project")
+    assert pd.Series(people).tolist() == [99]
 
 
 def test_text_and_numeric_ids_are_refused():

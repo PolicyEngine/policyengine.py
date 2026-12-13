@@ -190,7 +190,8 @@ def map_to_entity(
 
         if join_key in source_df.columns:
             members, targets = _number_ids(source_df[join_key], target_df[target_key])
-            grouped = source_df[value_cols].groupby(members)
+            known = members >= 0
+            grouped = source_df.loc[known, value_cols].groupby(members[known])
             if how == "sum":
                 aggregated = grouped.sum()
             elif how == "first":
@@ -225,13 +226,13 @@ def map_to_entity(
 
         if join_key in target_df.columns:
             members, sources = _number_ids(target_df[join_key], source_df[source_key])
-            source_df = _link_groups(
+            source_df = _keep_groups_with_members(
                 source_df.drop(columns=source_key),
                 sources,
                 members,
                 divide=value_cols if how == "divide" else [],
             )
-            if not np.isin(members, sources).all():
+            if (_count_members(members, sources) == 0).any():
                 # A person with no group has no value for the group's other IDs.
                 # Nullable integers leave the IDs of everyone else unrounded.
                 source_df = source_df.astype(
@@ -241,10 +242,14 @@ def map_to_entity(
                         if col.endswith("_id") and source_df[col].dtype.kind in "iu"
                     }
                 )
-            result = (
-                target_df.assign(__source=members)
-                .merge(source_df, on="__source", how="left")
-                .drop(columns="__source")
+            result = target_df.set_axis(members).merge(
+                source_df, how="left", left_index=True, right_index=True
+            )
+            # Keep the people's index unless repeated group IDs repeat people.
+            result.index = (
+                target_df.index
+                if len(result) == len(target_df)
+                else pd.RangeIndex(len(result))
             )
 
             result_df = MicroDataFrame(result, weights=target_weight)
@@ -281,20 +286,20 @@ def map_to_entity(
             target_links, targets = _number_ids(
                 person_df[target_link_key], target_df[target_key]
             )
-            links = pd.DataFrame({"__source": source_links, "__target": target_links})
+            links = pd.DataFrame({"source": source_links, "target": target_links})
+            links = links[(source_links >= 0) & (target_links >= 0)]
             if how != "divide":
                 # Divide needs one link per member so each share reaches its target.
                 links = links.drop_duplicates()
-            grouped = (
-                _link_groups(
-                    source_df[value_cols],
-                    sources,
-                    source_links,
-                    divide=value_cols if how == "divide" else [],
-                )
-                .merge(links, on="__source", how="inner")
-                .groupby("__target")[value_cols]
+            values = _keep_groups_with_members(
+                source_df[value_cols],
+                sources,
+                source_links,
+                divide=value_cols if how == "divide" else [],
             )
+            rows = pd.DataFrame({"source": values.index, "row": np.arange(len(values))})
+            links = rows.merge(links, on="source")
+            grouped = values.iloc[links["row"]].groupby(links["target"].to_numpy())
             if how in ["sum", "divide"]:
                 aggregated = grouped.sum()
             elif how in ["first", "project"]:
@@ -315,43 +320,60 @@ def map_to_entity(
 
 
 def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
-    """Give equal IDs the same number in every column, and missing IDs NaN.
+    """Give equal IDs the same number in every column, and missing IDs -1.
 
     pandas can convert IDs to floats when it joins, groups or counts them,
     which rounds some integers above 2**53 to their neighbours. Joins on these
     small numbers can't.
     """
     dtypes = {column.dtype for column in columns}
-    if len(dtypes) == 1 and dtypes.pop().kind in "iuf":
+    if len(dtypes) == 1 and str(dtypes.pop()) in ("int64", "int32", "float64"):
         ids = pd.concat(columns, ignore_index=True)
     else:
-        # Python compares integers and floats at their exact values.
-        boxed = [column.astype(object) for column in columns]
-        is_text = {
-            pd.api.types.infer_dtype(ids, skipna=True) == "string"
+        # Python compares whole numbers and floats at their exact values.
+        boxed = [
+            pd.Series(
+                [
+                    value.item() if isinstance(value, np.generic) else value
+                    for value in column.astype(object)
+                ],
+                dtype=object,
+            )
+            for column in columns
+        ]
+        kinds = {
+            pd.api.types.infer_dtype(ids, skipna=True)
             for ids in boxed
             if ids.notna().any()
         }
-        if len(is_text) > 1:
+        if "string" in kinds and kinds & {"integer", "floating", "mixed-integer-float"}:
             names = " and ".join(f"'{column.name}'" for column in columns)
             raise ValueError(f"{names} can't match: one holds text and one numbers.")
-        ids = np.concatenate([column.to_numpy() for column in boxed])
-    codes, _ = pd.factorize(ids)
-    numbers = np.where(codes < 0, np.nan, codes)
+        ids = pd.concat(boxed, ignore_index=True)
+    numbers, _ = pd.factorize(ids)
     return np.split(numbers, np.cumsum([len(column) for column in columns])[:-1])
 
 
-def _link_groups(
+def _count_members(groups: np.ndarray, members: np.ndarray) -> np.ndarray:
+    """How many of ``members`` are in each of ``groups``. A missing ID is not
+    a group, so it has none."""
+    counts = np.bincount(members[members >= 0], minlength=groups.max(initial=0) + 1)
+    return np.where(groups >= 0, counts[groups], 0)
+
+
+def _keep_groups_with_members(
     df: pd.DataFrame, groups: np.ndarray, members: np.ndarray, divide: list[str]
 ) -> pd.DataFrame:
-    """Number each group's row and keep those with members.
+    """Drop the groups with no members and number the rest in the index.
 
-    Divides the ``divide`` columns by the number of members. A missing ID is
-    not a group, so it has no members.
+    Divides the ``divide`` columns by the number of members.
     """
-    df = df.assign(__source=groups)[np.isin(groups, members)]
-    sizes = df["__source"].map(pd.Series(members).value_counts())
-    return df.assign(**{col: df[col] / sizes for col in divide})
+    sizes = _count_members(groups, members)
+    kept = sizes > 0
+    df = df[kept].set_axis(groups[kept])
+    for col in divide:
+        df[col] = df[col] / sizes[kept]
+    return df
 
 
 def _add_to_target(
@@ -359,6 +381,4 @@ def _add_to_target(
 ) -> pd.DataFrame:
     """Put each target's aggregate beside its ID and weight, 0 if it has none."""
     matched = aggregated.reindex(targets).fillna(0)
-    return pd.concat(
-        [target.reset_index(drop=True), matched.reset_index(drop=True)], axis=1
-    )
+    return pd.concat([target, matched.set_axis(target.index)], axis=1)
