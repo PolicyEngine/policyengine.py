@@ -86,8 +86,11 @@ def test_axes_on_different_inputs_pass_unchanged():
     assert _normalize([[axis] for axis in axes]) == [[axis] for axis in axes]
 
 
-def test_a_missing_period_is_the_calculators_year():
-    assert _normalize([_axis()], year=2025) == [[_axis(period=2025)]]
+@pytest.mark.parametrize("missing", [{}, {"period": None}, {"period": ""}])
+def test_a_missing_period_is_the_calculators_year(missing):
+    assert _normalize([_axis(**missing)], year=2025) == [[_axis(period=2025)]]
+    different = [[_axis(**missing)], [_axis(period=2025)]]
+    assert _normalize(different) == [[_axis(period=2026)], [_axis(period=2025)]]
 
 
 def test_existing_errors_take_precedence():

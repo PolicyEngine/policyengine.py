@@ -73,7 +73,8 @@ def normalize_axes(
                         f"axis '{name}' '{bound_key}' must be a number, got {bound!r}."
                     )
 
-            axis_dict.setdefault("period", year)
+            # Core would give an empty period its own default year, not this one.
+            axis_dict["period"] = axis_dict.get("period") or year
             normalized_group.append(axis_dict)
 
         counts = {axis["count"] for axis in normalized_group}
@@ -88,19 +89,17 @@ def normalize_axes(
         normalized.append(normalized_group)
 
     # Last, so an invalid axis gets its own error first.
-    _refuse_repeated_inputs(normalized, year=year, flat=axis_groups is not axes)
+    _refuse_repeated_inputs(normalized, flat=axis_groups is not axes)
     return normalized
 
 
-def _refuse_repeated_inputs(
-    groups: list[list[dict[str, Any]]], *, year: int, flat: bool
-) -> None:
+def _refuse_repeated_inputs(groups: list[list[dict[str, Any]]], *, flat: bool) -> None:
     """Refuse two axes on one input, because the model would use only one."""
     seen: dict[tuple[str, int, str], str] = {}
     for g, group in enumerate(groups):
         for i, axis in enumerate(group):
             index = operator.index(axis.get("index") or 0)
-            period = _period_text(axis["period"] or year)
+            period = _period_text(axis["period"])
             location = f"axes[{i}]" if flat else f"axes[{g}][{i}]"
             first = seen.setdefault((axis["name"], index, period), location)
             if first != location:
