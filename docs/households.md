@@ -245,7 +245,9 @@ result = pe.us.calculate_household(
 
 Use `axes` to evaluate one household across a grid of input values. Pass either
 the lower-level nested shape or a flat list of axis dictionaries; missing
-`period` values default to `year`.
+`period` values default to `year`. Each axis must set a different input. Two axes
+that set the same variable for the same period and the same person (or other
+entity) raise an error; use `index` to choose the second person.
 
 ```python
 result = pe.us.calculate_household(

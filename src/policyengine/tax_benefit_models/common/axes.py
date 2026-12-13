@@ -72,7 +72,8 @@ def normalize_axes(
                         f"axis '{name}' '{bound_key}' must be a number, got {bound!r}."
                     )
 
-            axis_dict.setdefault("period", year)
+            if axis_dict.get("period") is None:
+                axis_dict["period"] = year
             normalized_group.append(axis_dict)
 
         counts = {axis["count"] for axis in normalized_group}
@@ -86,7 +87,40 @@ def normalize_axes(
 
         normalized.append(normalized_group)
 
+    # Last, so an invalid axis gets its own error first.
+    _check_targets(normalized, flat=not isinstance(axes[0], list))
     return normalized
+
+
+def _check_targets(groups: list[list[dict[str, Any]]], *, flat: bool) -> None:
+    """Give each axis Core's own period key and refuse two axes on one input.
+
+    Core keeps the values of only one of them, without an error.
+    """
+    from policyengine_core.periods import period  # needs no country model
+
+    seen: dict[tuple[str, str, int], str] = {}
+    for g, group in enumerate(groups):
+        for i, axis in enumerate(group):
+            location = f"axes[{i}]" if flat else f"axes[{g}][{i}]"
+            name = axis["name"]
+            raw_period = str(axis["period"])
+            period_key = str(period(raw_period))
+            # Core files an axis under the period text it is given, so "2026" and
+            # "year:2026" would be two entries, and one would replace the other.
+            if raw_period != period_key:
+                axis["period"] = period_key
+            index = axis.get("index")
+            if index is None:
+                index = 0  # Core starts at the first person or family.
+            target = (name, period_key, index)
+            if target in seen:
+                raise ValueError(
+                    f"{location} and {seen[target]} both set '{name}' "
+                    f"for period {period_key} at entity index {index}. "
+                    "Use only one axis per input."
+                )
+            seen[target] = location
 
 
 def values_for_entity(
