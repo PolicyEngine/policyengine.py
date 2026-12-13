@@ -181,6 +181,10 @@ def map_to_entity(
     value_cols = [
         col for col in source_df.columns if not str(col).endswith(("_id", "_weight"))
     ]
+    if len(set(value_cols)) < len(value_cols) and (
+        target_entity != person_entity or how == "divide"
+    ):
+        raise ValueError(f"Can't combine columns that share a label: {value_cols}")
 
     # Person to group entity: aggregate person-level data to group level
     if source_entity == person_entity and target_entity != person_entity:
@@ -241,10 +245,9 @@ def map_to_entity(
                 # Nullable integers leave the IDs of everyone else unrounded.
                 source_df = source_df.astype(
                     {
-                        col: source_df[col].convert_dtypes().dtype
-                        for col in source_df.columns
-                        if str(col).endswith("_id")
-                        and source_df[col].dtype.kind in "iu"
+                        col: pd.Series(dtype=dtype).convert_dtypes().dtype
+                        for col, dtype in source_df.dtypes.items()
+                        if str(col).endswith("_id") and dtype.kind in "iu"
                     }
                 )
             result = (
@@ -327,8 +330,29 @@ def _source_ids(source: pd.DataFrame, key: str, link_key: str) -> pd.Series:
     for column in (key, link_key):
         if column in source.columns:
             return source[column]
-    level = source.index.get_level_values(link_key)
+    index = source.index
+    level = index.get_level_values(link_key)
+    if isinstance(index, pd.MultiIndex):
+        # With an ID missing, the line above has made floats of whole numbers.
+        number = index.names.index(link_key)
+        ids = pd.Series(index.levels[number], dtype=object)
+        return ids.reindex(index.codes[number])
     return pd.Series(level, dtype=level.dtype)
+
+
+def _plain(value: object) -> object:
+    """A numpy value as the Python or pandas value that equals it."""
+    if isinstance(value, np.datetime64):
+        return pd.Timestamp(value)
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def _kind(ids: pd.Series) -> str | None:
+    """What the IDs are, or None if there are none or they're a mixture."""
+    kind = pd.api.types.infer_dtype(ids)
+    if kind in ("integer", "floating", "mixed-integer-float", "decimal", "boolean"):
+        return "number"
+    return None if kind in ("empty", "mixed", "mixed-integer") else kind
 
 
 def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
@@ -345,24 +369,25 @@ def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
         # Python compares whole numbers and floats at their exact values.
         boxed = [
             pd.Series(
-                [
-                    value.item() if isinstance(value, np.generic) else value
-                    for value in column.astype(object)
-                ],
+                [_plain(value) for value in column.astype(object)],
                 dtype=object,
+                name=column.name,
             )
             for column in columns
         ]
-        text = any(pd.api.types.infer_dtype(ids) == "string" for ids in boxed)
-        numeric = any(
-            pd.api.types.is_numeric_dtype(column.dtype) and column.notna().any()
-            for column in columns
-        )
-        if text and numeric:
-            names = " and ".join(f"'{column.name}'" for column in columns)
-            raise ValueError(f"{names} can't match: one holds text and one numbers.")
+        kinds = [_kind(ids) for ids in boxed]
+        if len(set(kinds) - {None}) > 1:
+            names = [f"'{ids.name}' ({kind})" for ids, kind in zip(boxed, kinds)]
+            raise ValueError(
+                f"IDs of different kinds can't match: {' and '.join(names)}."
+            )
         ids = pd.concat(boxed, ignore_index=True)
-    numbers, _ = pd.factorize(ids)
+    try:
+        # Number groups in the order of their IDs, as grouping by the IDs
+        # did, so sums add up in the same order.
+        numbers, _ = pd.factorize(ids, sort=True)
+    except TypeError:
+        numbers, _ = pd.factorize(ids)
     return np.split(numbers, np.cumsum([len(column) for column in columns])[:-1])
 
 

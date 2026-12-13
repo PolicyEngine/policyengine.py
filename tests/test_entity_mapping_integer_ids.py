@@ -255,6 +255,22 @@ def test_source_ids_in_an_index_stay_exact():
     assert pd.Series(households).tolist() == [0, 7]
 
 
+def test_source_ids_in_one_level_of_an_index_stay_exact():
+    """One of them is missing, which makes pandas round the others."""
+    data = _tables([0, 1], [A, B], [10, 20], [10, 20])
+    unit = pd.DataFrame(
+        {"tax_unit_weight": [3, 4, 5], "value": [7, 99, 1000]},
+        index=pd.MultiIndex.from_tuples(
+            [(A, "CA"), (B, "NY"), (None, "NY")],
+            names=["person_tax_unit_id", "state"],
+        ),
+    )
+    data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
+    for target in ("person", "household"):
+        mapped = map_to_entity(data, "tax_unit", target, values=[7, 99, 1000])
+        assert pd.Series(mapped).tolist() == [7, 99]
+
+
 @pytest.mark.parametrize("target", ["person", "household"])
 def test_a_column_label_can_be_a_number(target):
     data = _tables([101, 102], [102, 101], [20, 10], [10, 20])
@@ -291,19 +307,47 @@ def test_one_column_can_mix_text_and_numbers():
     assert pd.Series(people).tolist() == [99]
 
 
-def test_text_and_numeric_ids_are_refused():
-    data = _tables([101, 102], ["101"], [10], [10, 20])
-    with pytest.raises(ValueError, match="one holds text and one numbers"):
-        map_to_entity(data, "tax_unit", "household")
-
-
-def test_text_in_an_object_column_matches_no_number():
-    """Such as people marked "unknown" in a column that can hold anything."""
-    units = pd.Series([101, 102], dtype=object)
-    links = pd.Series(["unknown", "unassigned"], dtype=object)
+@pytest.mark.parametrize(
+    "units, links",
+    [
+        ([101, 102], ["101", None]),
+        (["101", "102"], [101, None]),
+        (["2020-01-01", "2020-01-02"], [pd.Timestamp("2020-01-01"), None]),
+    ],
+)
+@pytest.mark.parametrize("dtype", [None, object])
+def test_ids_of_different_kinds_are_refused(units, links, dtype):
+    units, links = (pd.Series(ids, dtype=dtype) for ids in (units, links))
     data = _tables(units, links, [10, 20], [10, 20])
+    for target in ("person", "household"):
+        with pytest.raises(ValueError, match="IDs of different kinds can't match"):
+            map_to_entity(data, "tax_unit", target, values=[7, 99])
+
+
+def test_dates_match_however_they_are_stored():
+    days = pd.Series(pd.to_datetime(["2020-01-01", "2020-01-02"]))
+    links = pd.Series([np.datetime64(day, "ns") for day in days[::-1]], dtype=object)
+    data = _tables(days, links, [20, 10], [10, 20])
     households = map_to_entity(data, "tax_unit", "household", values=[7, 99])
-    assert pd.Series(households).tolist() == [0, 0]
+    assert pd.Series(households).tolist() == [7, 99]
+
+
+def test_columns_that_share_a_label():
+    """A projection can repeat labels. Adding up or dividing them can't."""
+    data = _tables([101, 102], [101, 999], [10, 20], [10, 20])
+    unit = pd.DataFrame(data["tax_unit"]).assign(a_id=[1, 2], b_id=[3, 4], other=5)
+    unit.columns = unit.columns.str.replace("^[ab]_id$", "region_id", regex=True)
+    data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
+    people = pd.DataFrame(map_to_entity(data, "tax_unit", "person"))
+    assert people["region_id"].iloc[0].tolist() == [1, 3]
+    assert people["region_id"].iloc[1].isna().all()
+    unit = unit.rename(columns={"other": "value"})
+    data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
+    people = pd.DataFrame(map_to_entity(data, "tax_unit", "person"))
+    assert people["value"].iloc[0].tolist() == [7, 5]
+    for target, how in (("household", "sum"), ("person", "divide")):
+        with pytest.raises(ValueError, match="share a label"):
+            map_to_entity(data, "tax_unit", target, how=how)
 
 
 def test_projection_keeps_unmatched_person_missing():
