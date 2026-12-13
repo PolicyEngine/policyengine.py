@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Mapping
 from difflib import get_close_matches
 from typing import Any, Optional
@@ -72,7 +73,7 @@ def normalize_axes(
                         f"axis '{name}' '{bound_key}' must be a number, got {bound!r}."
                     )
 
-            if axis_dict.get("period") is None:
+            if not axis_dict.get("period"):
                 axis_dict["period"] = year
             normalized_group.append(axis_dict)
 
@@ -88,39 +89,82 @@ def normalize_axes(
         normalized.append(normalized_group)
 
     # Last, so an invalid axis gets its own error first.
-    _check_targets(normalized, flat=not isinstance(axes[0], list))
+    _check_inputs(
+        normalized,
+        year=year,
+        variables=variables_by_name,
+        flat=not isinstance(axes[0], list),
+    )
     return normalized
 
 
-def _check_targets(groups: list[list[dict[str, Any]]], *, flat: bool) -> None:
-    """Give each axis Core's own period key and refuse two axes on one input.
+def _check_inputs(
+    groups: list[list[dict[str, Any]]],
+    *,
+    year: int,
+    variables: Mapping[str, Any],
+    flat: bool,
+) -> None:
+    """Refuse two axes when Core would keep the values of only one.
 
-    Core keeps the values of only one of them, without an error.
+    Core files each axis under the text of its period and then stores one
+    array per variable and stored period. So axes that reach the same stored
+    period need the same text, and a different person or other entity each.
     """
     from policyengine_core.periods import period  # needs no country model
 
-    seen: dict[tuple[str, str, int], str] = {}
+    seen: dict[tuple[str, Any], list[tuple[str, str, int]]] = {}
     for g, group in enumerate(groups):
         for i, axis in enumerate(group):
             location = f"axes[{i}]" if flat else f"axes[{g}][{i}]"
             name = axis["name"]
-            raw_period = str(axis["period"])
-            period_key = str(period(raw_period))
-            # Core files an axis under the period text it is given, so "2026" and
-            # "year:2026" would be two entries, and one would replace the other.
-            if raw_period != period_key:
-                axis["period"] = period_key
-            index = axis.get("index")
-            if index is None:
-                index = 0  # Core starts at the first person or family.
-            target = (name, period_key, index)
-            if target in seen:
-                raise ValueError(
-                    f"{location} and {seen[target]} both set '{name}' "
-                    f"for period {period_key} at entity index {index}. "
-                    "Use only one axis per input."
-                )
-            seen[target] = location
+            index = _entity_index(axis)
+            axis_period = period(str(axis["period"]))
+            if axis_period == period(str(year)):
+                # The household's other inputs are filed under this text.
+                axis["period"] = year
+            text = str(axis["period"])
+
+            definition = getattr(variables[name], "definition_period", None)
+            stored: Any = [axis_period]
+            if definition == "eternity":
+                stored = ["always"]
+            elif definition == "year" and axis_period.unit != "eternity":
+                stored = range(axis_period.start.year, axis_period.stop.year + 1)
+
+            for key in stored:
+                others = seen.setdefault((name, key), [])
+                for other, other_text, other_index in others:
+                    if text != other_text:
+                        raise ValueError(
+                            f"{other} and {location} set '{name}' for periods "
+                            f"{other_text} and {text}, but the model holds one "
+                            "value for both. Give both axes the same period."
+                        )
+                    if index == other_index:
+                        raise ValueError(
+                            f"{other} and {location} both set '{name}' for period "
+                            f"{text} at entity index {index}. Use only one axis "
+                            "per input."
+                        )
+                others.append((location, text, index))
+
+
+def _entity_index(axis: Mapping[str, Any]) -> int:
+    """Which person, family or household an axis varies: the first by default."""
+    index = axis.get("index")
+    if index is None:
+        return 0
+    try:
+        number = operator.index(index)
+    except TypeError:
+        number = -1
+    if number < 0:
+        raise ValueError(
+            f"axis '{axis['name']}' 'index' must be a whole number from 0, "
+            f"got {index!r}."
+        )
+    return number
 
 
 def values_for_entity(
