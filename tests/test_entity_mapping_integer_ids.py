@@ -53,6 +53,17 @@ def _tables(units, links, destinations, households):
         ([B, A], [float(A)], [10], [10, 20], [99, 0]),
         ([B, A], np.array([A], dtype=np.uint64), [10], [10, 20], [99, 0]),
         ([float(A), 1.5], [B], [10], [10, 20], [0, 0]),
+        # Unsigned links against floating-point IDs, matching and adjacent.
+        ([float(A), 1.5], np.array([A], dtype=np.uint64), [10], [10, 20], [7, 0]),
+        ([float(A), 1.5], np.array([B], dtype=np.uint64), [10], [10, 20], [0, 0]),
+        # The second person has no tax unit, so nothing reaches household 20.
+        (
+            [float(A), 1.5],
+            pd.array([A, None], dtype="Int64"),
+            [10, 20],
+            [10, 20],
+            [7, 0],
+        ),
         ([101, 102], [101], [float(A)], [B, A], [0, 7]),
         ([101, 102], [101], [B], [float(A), 1.5], [0, 0]),
         ([101, 102], [101, 101], [20, 20], [20, 10], [7, 0]),
