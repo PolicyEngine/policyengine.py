@@ -195,8 +195,15 @@ def map_to_entity(
         )
 
         if join_key in source_df.columns:
-            members, targets = _number_ids(source_df[join_key], target_df[target_key])
-            grouped = source_df[value_cols].groupby(_group_keys(members))
+            links, ids = source_df[join_key], target_df[target_key]
+            if links.dtype == ids.dtype == np.dtype("int64"):
+                # Grouping already numbers these exact keys in sorted order.
+                # Negative IDs here are real IDs, including -1.
+                keys, targets = links.to_numpy(), ids.to_numpy()
+            else:
+                members, targets = _number_ids(links, ids)
+                keys = _group_keys(members)
+            grouped = source_df[value_cols].groupby(keys, sort=True)
             if how == "sum":
                 aggregated = grouped.sum()
             elif how == "first":
@@ -356,6 +363,25 @@ def _kind(ids: pd.Series) -> str | None:
     return None if kind in ("empty", "mixed", "mixed-integer") else kind
 
 
+def _integer_ids(columns: tuple[pd.Series, ...]) -> list[pd.Series] | None:
+    """Use a common nullable integer dtype only when every ID fits exactly."""
+    for column in columns:
+        dtype = column.dtype
+        if not isinstance(dtype, np.dtype) or dtype.kind not in "iuf":
+            return None
+        values = column.to_numpy()
+        if dtype.kind == "f":
+            # Ignore NaNs but reject infinities and floats outside the range
+            # where consecutive integers have distinct binary64 values.
+            if np.fmax.reduce(np.abs(values), initial=0) > np.float64(2**53):
+                return None
+            if not ((values == np.trunc(values)) | np.isnan(values)).all():
+                return None
+        elif dtype.kind == "u" and int(values.max(initial=0)) >= 2**63:
+            return None
+    return [column.astype("Int64") for column in columns]
+
+
 def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
     """Give equal IDs the same number in every column, and missing IDs -1.
 
@@ -366,6 +392,8 @@ def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
     dtypes = {str(column.dtype) for column in columns}
     if dtypes in ({"int64"}, {"int32"}, {"float64"}):
         ids = pd.concat(columns, ignore_index=True)
+    elif (integers := _integer_ids(columns)) is not None:
+        ids = pd.concat(integers, ignore_index=True)
     else:
         # Python compares whole numbers and floats at their exact values.
         boxed = [
