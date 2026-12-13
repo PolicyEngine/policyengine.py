@@ -225,9 +225,11 @@ def map_to_entity(
         )
 
         if join_key in target_df.columns:
-            members, sources = _number_ids(target_df[join_key], source_df[source_key])
+            members, sources = _number_ids(
+                target_df[join_key], _source_ids(source_df, source_key, join_key)
+            )
             source_df = _keep_groups_with_members(
-                source_df.drop(columns=source_key),
+                source_df.drop(columns=[source_key, join_key], errors="ignore"),
                 sources,
                 members,
                 divide=value_cols if how == "divide" else [],
@@ -242,14 +244,10 @@ def map_to_entity(
                         if col.endswith("_id") and source_df[col].dtype.kind in "iu"
                     }
                 )
-            result = target_df.set_axis(members).merge(
-                source_df, how="left", left_index=True, right_index=True
-            )
-            # Keep the people's index unless repeated group IDs repeat people.
-            result.index = (
-                target_df.index
-                if len(result) == len(target_df)
-                else pd.RangeIndex(len(result))
+            result = (
+                target_df.set_axis(members)
+                .merge(source_df, how="left", left_index=True, right_index=True)
+                .reset_index(drop=True)
             )
 
             result_df = MicroDataFrame(result, weights=target_weight)
@@ -281,7 +279,8 @@ def map_to_entity(
             and target_link_key in person_df.columns
         ):
             source_links, sources = _number_ids(
-                person_df[source_link_key], source_df[source_key]
+                person_df[source_link_key],
+                _source_ids(source_df, source_key, source_link_key),
             )
             target_links, targets = _number_ids(
                 person_df[target_link_key], target_df[target_key]
@@ -317,6 +316,12 @@ def map_to_entity(
             return result_df
 
     raise ValueError(f"Unsupported mapping from {source_entity} to {target_entity}")
+
+
+def _source_ids(source: pd.DataFrame, key: str, link_key: str) -> pd.Series:
+    """The source's own IDs, from its ID column or else from a column or index
+    level named like the people's link to it."""
+    return source[key] if key in source.columns else source.reset_index()[link_key]
 
 
 def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
@@ -379,6 +384,8 @@ def _keep_groups_with_members(
 def _add_to_target(
     target: pd.DataFrame, aggregated: pd.DataFrame, targets: np.ndarray
 ) -> pd.DataFrame:
-    """Put each target's aggregate beside its ID and weight, 0 if it has none."""
+    """Put each target's aggregate beside its ID and weight, 0 if it has none.
+    Sorts by the target's index, then numbers the rows."""
     matched = aggregated.reindex(targets).fillna(0)
-    return pd.concat([target, matched.set_axis(target.index)], axis=1)
+    result = pd.concat([target, matched.set_axis(target.index)], axis=1)
+    return result.sort_index(kind="stable").reset_index(drop=True)

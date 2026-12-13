@@ -205,15 +205,41 @@ def test_people_who_share_a_household(how, expected):
     assert pd.Series(mapped).tolist() == expected
 
 
-@pytest.mark.parametrize("index", [[1, 0], [5, 9], ["a", "b"], [3, 3]])
-@pytest.mark.parametrize("target", ["household", "person"])
-def test_results_keep_the_targets_index(target, index):
-    """So that a filter on the target's own columns picks the right rows."""
+@pytest.mark.parametrize("index", [[0, 1], [1, 0], [9, 5], ["b", "a"]])
+def test_group_results_are_sorted_by_the_targets_index(index):
     data = _tables([101, 102], [101, 102], [10, 20], [10, 20])
-    data[target] = data[target].set_axis(index)
-    mapped = map_to_entity(data, "tax_unit", target, values=[7, 99])
-    assert mapped.index.tolist() == index
-    assert pd.Series(mapped).tolist() == [7, 99]
+    data["household"] = data["household"].set_axis(index)
+    ordered = index == sorted(index)
+    for source in ("tax_unit", "person"):
+        mapped = map_to_entity(data, source, "household", values=[7, 99])
+        assert mapped.index.tolist() == [0, 1]
+        assert pd.Series(mapped).tolist() == ([7, 99] if ordered else [99, 7])
+
+
+def test_person_results_keep_the_order_of_the_people():
+    data = _tables([101, 102], [102, 101], [10, 20], [10, 20])
+    data["person"] = data["person"].set_axis([9, 5])
+    mapped = map_to_entity(data, "tax_unit", "person", values=[7, 99])
+    assert mapped.index.tolist() == [0, 1]
+    assert pd.Series(mapped).tolist() == [99, 7]
+
+
+@pytest.mark.parametrize("place", ["index", "column"])
+def test_source_ids_named_like_the_link(place):
+    """The source can hold its IDs in an index level, or under the link's name."""
+    data = _tables([101, 102], [102, 101], [20, 10], [10, 20])
+    unit, person = pd.DataFrame(data["tax_unit"]), pd.DataFrame(data["person"])
+    if place == "index":
+        unit = unit.set_index("tax_unit_id")
+        person = person.rename(columns={"person_tax_unit_id": "tax_unit_id"})
+    else:
+        unit = unit.rename(columns={"tax_unit_id": "person_tax_unit_id"})
+    data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
+    data["person"] = MicroDataFrame(person, weights="person_weight")
+    people = map_to_entity(data, "tax_unit", "person", columns=["value"])
+    assert people["value"].tolist() == [99, 7]
+    households = map_to_entity(data, "tax_unit", "household", values=[7, 99])
+    assert pd.Series(households).tolist() == [7, 99]
 
 
 @pytest.mark.parametrize("name", ["index", "__group_count", "source", "row", "self"])
