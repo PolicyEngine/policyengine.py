@@ -9,7 +9,9 @@ members, and every table's rows are shuffled, sometimes under shuffled index
 labels.
 
 The ``Aggregate`` and ``ChangeAggregate`` cases use UK-shaped tables in which
-one household holds two benefit units and four people.
+one household holds two benefit units and four people. Their results must not
+depend on the tables' index labels. Small fixed tables cover missing, repeated
+and string IDs.
 """
 
 from collections import Counter, namedtuple
@@ -22,7 +24,12 @@ from hypothesis import strategies as st
 from microdf import MicroDataFrame
 
 from policyengine.core import Simulation, map_to_entity
-from policyengine.outputs.aggregate import Aggregate, AggregateType, split_to_entity
+from policyengine.outputs.aggregate import (
+    Aggregate,
+    AggregateType,
+    number_rows,
+    split_to_entity,
+)
 from policyengine.outputs.change_aggregate import (
     ChangeAggregate,
     ChangeAggregateType,
@@ -241,7 +248,8 @@ PEOPLE_BENUNIT = [1, 1, 1, 2, 3]
 BENUNIT_HOUSEHOLD = {1: 1, 2: 1, 3: 2}
 
 
-def _uk_simulation(household_net_income, universal_credit) -> Simulation:
+def _uk_simulation(household_net_income, universal_credit, labels=None) -> Simulation:
+    """UK-shaped tables; ``labels`` gives some of them other index labels."""
     person = pd.DataFrame(
         {
             "person_id": [1, 2, 3, 4, 5],
@@ -266,6 +274,10 @@ def _uk_simulation(household_net_income, universal_credit) -> Simulation:
             "household_weight": [WEIGHT[1], WEIGHT[2]],
         }
     )
+    tables = {"person": person, "benunit": benunit, "household": household}
+    for name, table_labels in (labels or {}).items():
+        tables[name] = tables[name].set_axis(table_labels)
+    person, benunit, household = tables.values()
     dataset = PolicyEngineUKDataset(
         name="Test",
         description="Test dataset",
@@ -292,9 +304,9 @@ REFORM = dict(
 )
 
 
-def _aggregate(variable, aggregate_type, entity, **filters):
+def _aggregate(variable, aggregate_type, entity, labels=None, **filters):
     aggregate = Aggregate(
-        simulation=_uk_simulation(**BASELINE),
+        simulation=_uk_simulation(**BASELINE, labels=labels),
         variable=variable,
         aggregate_type=aggregate_type,
         entity=entity,
@@ -304,10 +316,10 @@ def _aggregate(variable, aggregate_type, entity, **filters):
     return aggregate.result
 
 
-def _change(aggregate_type, entity, **filters):
+def _change(aggregate_type, entity, labels=None, reform_labels=None, **filters):
     aggregate = ChangeAggregate(
-        baseline_simulation=_uk_simulation(**BASELINE),
-        reform_simulation=_uk_simulation(**REFORM),
+        baseline_simulation=_uk_simulation(**BASELINE, labels=labels),
+        reform_simulation=_uk_simulation(**REFORM, labels=reform_labels),
         variable="household_net_income",
         aggregate_type=aggregate_type,
         entity=entity,
@@ -396,3 +408,183 @@ def test_change_filtered_sum_adds_the_shares_that_pass():
 def test_change_mean_keeps_full_changes():
     mean = _change(ChangeAggregateType.MEAN, "person")
     assert mean == pytest.approx((8 * 600 + 5 * 50) / 13)
+
+
+# Index labels
+
+
+@pytest.mark.parametrize("people", [[0, 1, 4, 3, 2], [10, 11, 14, 13, 12]])
+def test_person_labels_leave_filtered_sums_unchanged(people):
+    """The child's share meets the child's own age.
+
+    Lined up by label, the shares met other people's ages: the first labels
+    gave 500 and 250, and the second raised an IndexingError and gave 0.
+    """
+    children = dict(filter_variable="age", filter_variable_leq=17)
+    labels = {"person": people}
+    total = _aggregate(
+        "household_net_income", AggregateType.SUM, "person", labels, **children
+    )
+    change = _change(ChangeAggregateType.SUM, "person", labels, labels, **children)
+    assert total == pytest.approx(200 * 2)
+    assert change == pytest.approx(150 * 2)
+
+
+FILTERS = [
+    {},
+    dict(filter_variable="age", filter_variable_leq=17),
+    dict(filter_variable="age", filter_variable_geq=65),
+    dict(filter_variable="household_net_income", filter_variable_geq=500),
+    dict(filter_variable="universal_credit", filter_variable_geq=50),
+    dict(filter_variable="household_net_income", quantile=4, quantile_leq=2),
+]
+CHANGE_FILTERS = FILTERS + [
+    dict(change_geq=500),
+    dict(change_leq=100),
+    dict(relative_change_geq=0.6),
+]
+ENTITIES = st.sampled_from([None, "person", "benunit", "household"])
+
+
+def _table_labels(size):
+    return st.one_of(
+        st.none(),
+        st.permutations(range(size)),
+        st.lists(st.integers(-20, 40), min_size=size, max_size=size, unique=True),
+    )
+
+
+@st.composite
+def relabelings(draw) -> dict:
+    """Other index labels for some of the tables, as lists."""
+    drawn = {
+        name: draw(_table_labels(size))
+        for name, size in (("person", 5), ("benunit", 3), ("household", 2))
+    }
+    return {name: list(labels) for name, labels in drawn.items() if labels}
+
+
+@settings(max_examples=80, deadline=None)
+@given(
+    labels=relabelings(),
+    variable=st.sampled_from(
+        ["household_net_income", "universal_credit", "employment_income", "age"]
+    ),
+    entity=ENTITIES,
+    aggregate_type=st.sampled_from(list(AggregateType)),
+    filters=st.sampled_from(FILTERS),
+)
+def test_index_labels_leave_aggregates_unchanged(
+    labels, variable, entity, aggregate_type, filters
+):
+    expected = _aggregate(variable, aggregate_type, entity, **filters)
+    result = _aggregate(variable, aggregate_type, entity, labels, **filters)
+    assert result == pytest.approx(expected, nan_ok=True)
+
+
+@settings(max_examples=80, deadline=None)
+@given(
+    labels=relabelings(),
+    reform_labels=relabelings(),
+    entity=ENTITIES,
+    aggregate_type=st.sampled_from(list(ChangeAggregateType)),
+    filters=st.sampled_from(CHANGE_FILTERS),
+)
+def test_index_labels_leave_change_aggregates_unchanged(
+    labels, reform_labels, entity, aggregate_type, filters
+):
+    """The baseline and reform tables may carry different labels."""
+    expected = _change(aggregate_type, entity, **filters)
+    result = _change(aggregate_type, entity, labels, reform_labels, **filters)
+    assert result == pytest.approx(expected, nan_ok=True)
+
+
+def test_number_rows_keeps_a_named_index_as_a_column():
+    table = MicroDataFrame(
+        pd.DataFrame(
+            {"household_weight": [1.0, 2.0]},
+            index=pd.Index([9, 4], name="household_id"),
+        ),
+        weights="household_weight",
+    )
+    numbered = number_rows(table)
+    assert list(numbered.index) == [0, 1]
+    assert numbered["household_id"].tolist() == [9, 4]
+    assert numbered["household_weight"].sum() == pytest.approx(5.0)
+    default = MicroDataFrame(
+        pd.DataFrame({"household_weight": [1.0]}), weights="household_weight"
+    )
+    assert number_rows(default) is default
+
+
+# Missing, repeated and string IDs
+
+
+def _table(entity, **columns) -> MicroDataFrame:
+    table = pd.DataFrame(columns)
+    table[f"{entity}_weight"] = 1.0
+    return MicroDataFrame(table, weights=f"{entity}_weight")
+
+
+def _two_tax_units(tax_unit_id, person_tax_unit_id, person_household_id):
+    return {
+        "person": _table(
+            "person",
+            person_id=range(1, len(person_tax_unit_id) + 1),
+            person_tax_unit_id=person_tax_unit_id,
+            person_household_id=person_household_id,
+        ),
+        "tax_unit": _table("tax_unit", tax_unit_id=tax_unit_id),
+        "household": _table(
+            "household",
+            household_id=sorted({h for h in person_household_id if h is not None}),
+        ),
+    }
+
+
+def test_split_passes_nothing_through_a_missing_id():
+    """Tax unit 7 splits 100 between persons 1 and 2, and person 2 has no
+    household. The tax unit with no ID has no members, and person 3, with no
+    tax unit, gets no share; matching their missing IDs gave 130."""
+    data = _two_tax_units([7, None], [7, 7, None], [1, None, 1])
+    values = [100.0, 80.0]
+    households = split_to_entity(data, "tax_unit", "household", values)
+    people = np.asarray(split_to_entity(data, "tax_unit", "person", values))
+    assert np.asarray(households).tolist() == [50.0]
+    assert people[:2].tolist() == [50.0, 50.0]
+    assert np.isnan(people[2])
+
+
+def test_split_reads_missing_numbers_as_nan():
+    data = _two_tax_units([7, 8], [7, 7, 8], [1, 2, 2])
+    values = pd.Series([100.0, pd.NA], dtype=object)
+    households = split_to_entity(data, "tax_unit", "household", values)
+    assert households.dtype == np.float64
+    assert np.asarray(households).tolist() == [50.0, 50.0]
+
+
+def test_split_adds_up_rows_that_share_an_id():
+    """Both rows with ID 7 split between the tax unit's two people."""
+    data = _two_tax_units([7, 7], [7, 7], [1, 2])
+    households = split_to_entity(data, "tax_unit", "household", [100.0, 80.0])
+    assert np.asarray(households).tolist() == [90.0, 90.0]
+
+
+def test_split_divides_only_the_mapped_values():
+    """String IDs, a text column and a household link held by both people
+    and benefit units stay out of the division."""
+    data = {
+        "person": _table(
+            "person",
+            person_id=["a", "b", "c"],
+            benunit_id=["x", "x", "y"],
+            household_id=["h", "h", "h"],
+            name=["Ann", "Bo", "Cy"],
+        ),
+        "benunit": _table("benunit", benunit_id=["x", "y"], household_id=["h", "h"]),
+        "household": _table("household", household_id=["h"]),
+    }
+    people = split_to_entity(data, "benunit", "person", [100.0, 30.0])
+    households = split_to_entity(data, "benunit", "household", [100.0, 30.0])
+    assert np.asarray(people).tolist() == [50.0, 50.0, 30.0]
+    assert np.asarray(households).tolist() == [130.0]

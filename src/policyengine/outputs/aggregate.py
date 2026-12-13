@@ -39,6 +39,52 @@ def get_aggregate_variable(
         ) from exc
 
 
+def number_rows(table: Any) -> Any:
+    """Return the table with its rows labelled 0 to n - 1.
+
+    ``map_to_entity`` labels the rows it returns 0 to n - 1, in the target
+    table's index order. Once every table is numbered, that is each table's
+    row order, so a column of the target table lines up by label with
+    values mapped to it. A named index level, which may hold IDs, becomes a
+    column.
+    """
+    if table.index.equals(pd.RangeIndex(len(table))):
+        return table
+    frame = pd.DataFrame(table)
+    named = [
+        name
+        for name in frame.index.names
+        if name is not None and name not in frame.columns
+    ]
+    if named:
+        frame = frame.reset_index(level=named)
+    frame = frame.reset_index(drop=True)
+    if not isinstance(table, MicroDataFrame):
+        return frame
+    weights = getattr(table, "weights_col", None)
+    if weights not in frame.columns:
+        weights = None if table.weights is None else np.asarray(table.weights)
+    return MicroDataFrame(frame, weights=weights)
+
+
+def numbered_entity_data(entity_data: dict[str, Any]) -> dict[str, Any]:
+    """Return each entity's table with its rows numbered by ``number_rows``."""
+    return {name: number_rows(table) for name, table in entity_data.items()}
+
+
+def _as_floats(values: Any) -> np.ndarray:
+    """Return the values as floats, with pandas' missing values as NaN."""
+    array = np.asarray(values)
+    floats: np.ndarray = (
+        pd.Series(array, dtype=object)
+        .astype("Float64")
+        .to_numpy(dtype=float, na_value=np.nan)
+        if array.dtype == object
+        else array.astype(float)
+    )
+    return floats
+
+
 def split_to_entity(
     entity_data: dict[str, MicroDataFrame],
     source_entity: str,
@@ -49,10 +95,13 @@ def split_to_entity(
     """Map source values to an entity so that a weighted sum counts each once.
 
     Each value of a group entity splits equally among the people linked to
-    the group, and each target unit receives the shares of its own members.
-    A person target receives its own share. People with no target link
-    count in their group's split but pass their share to no target, and a
-    group with no members passes its value to no one.
+    the group, and each target unit receives the shares of its own members;
+    this is ``map_to_entity``'s ``divide`` mapping. A person target receives
+    its own share. People with no target link count in their group's split
+    but pass their share to no target, and a group with no members or no ID
+    passes its value to no one. Source rows that share an ID act as one
+    group: at a group target their shares add up, and at a person target
+    each gives its members another row, as ``map_to_entity`` does.
 
     A person source has one member per value, and a same-entity target needs
     no mapping, so both use ``map_to_entity``'s default mapping.
@@ -61,52 +110,46 @@ def split_to_entity(
         entity_data: Entity names mapped to their tables.
         source_entity: The entity the values belong to.
         target_entity: The entity to map the values to.
-        values: One value per source row, in the source table's row order.
+        values: One number per source row, in the source table's row order.
+            Missing values become NaN.
         person_entity: The name of the person entity.
 
     Returns:
-        A MicroSeries with target weights, in the row order that
+        A MicroSeries of floats with target weights, in the row order that
         ``map_to_entity`` gives the same mapping.
     """
+    values = _as_floats(values)
     if source_entity in (person_entity, target_entity):
         return map_to_entity(
             entity_data,
             source_entity,
             target_entity,
             person_entity=person_entity,
-            values=np.asarray(values),
+            values=values,
         )
-    values = np.asarray(values, dtype=float)
-    copies = map_to_entity(
-        entity_data,
-        source_entity,
-        person_entity,
-        person_entity=person_entity,
-        values=values,
-    )
-    # Count each group's members by the position of its row, so the count
-    # does not depend on the group table's index or on exact ID matching.
-    rows = pd.Series(
-        np.asarray(
-            map_to_entity(
-                entity_data,
-                source_entity,
-                person_entity,
-                person_entity=person_entity,
-                values=np.arange(len(values), dtype=float),
-            )
-        )
-    )
-    members = rows.map(rows.value_counts()).to_numpy()
-    shares = copies / members
-    if target_entity == person_entity:
-        return shares
+    # Divide splits every value column of the tables it joins, so give it
+    # only the people's IDs and weights and the source's own ID.
+    person = pd.DataFrame(entity_data[person_entity])
+    source = pd.DataFrame(entity_data[source_entity])
+    own_ids = [
+        key
+        for key in (f"{source_entity}_id", f"{person_entity}_{source_entity}_id")
+        if key in source.columns
+    ]
+    tables = {
+        **entity_data,
+        person_entity: person[
+            [col for col in person.columns if str(col).endswith(("_id", "_weight"))]
+        ],
+        source_entity: source[own_ids[:1]],
+    }
     return map_to_entity(
-        entity_data,
-        person_entity,
+        tables,
+        source_entity,
         target_entity,
         person_entity=person_entity,
-        values=np.asarray(shares),
+        values=values,
+        how="divide",
     )
 
 
@@ -171,9 +214,13 @@ class Aggregate(Output):
     income.
 
     An unfiltered SUM at another entity equals the SUM at the variable's own
-    entity when every person carries the weight of each group they belong
-    to, as in the US and UK datasets, where every entity takes its
-    household's weight.
+    entity when every group has members, every member links to a unit of
+    the target entity, and every person carries the weight of each unit
+    they belong to, as in the US and UK datasets, where every entity takes
+    its household's weight.
+
+    ``run`` numbers each table's rows from 0 before it maps values between
+    entities (see ``number_rows``), so index labels don't change results.
     """
 
     simulation: Simulation
@@ -218,9 +265,12 @@ class Aggregate(Output):
 
         # Get the target entity data
         target_entity = self.entity or var_obj.entity
-        data = get_output_entity_data(
-            self.simulation, target_entity, "Aggregate.entity"
+        data = number_rows(
+            get_output_entity_data(self.simulation, target_entity, "Aggregate.entity")
         )
+        output_data = self.simulation.output_dataset.data
+        entity_data = numbered_entity_data(output_data.entity_data)
+        person_entity = output_data.person_entity
 
         # Map variable to target entity if needed
         if var_obj.entity != target_entity:
@@ -234,18 +284,21 @@ class Aggregate(Output):
                 self.simulation,
                 "Aggregate.variable",
             )
-            output_data = self.simulation.output_dataset.data
             if self.aggregate_type == AggregateType.SUM:
                 series = split_to_entity(
-                    output_data.entity_data,
+                    entity_data,
                     var_obj.entity,
                     target_entity,
                     source_data[self.variable],
-                    person_entity=output_data.person_entity,
+                    person_entity=person_entity,
                 )
             else:
-                mapped = output_data.map_to_entity(
-                    var_obj.entity, target_entity, columns=[self.variable]
+                mapped = map_to_entity(
+                    entity_data,
+                    var_obj.entity,
+                    target_entity,
+                    person_entity=person_entity,
+                    columns=[self.variable],
                 )
                 series = mapped[self.variable]
         else:
@@ -277,9 +330,11 @@ class Aggregate(Output):
                     self.simulation,
                     "Aggregate.filter_variable",
                 )
-                filter_mapped = self.simulation.output_dataset.data.map_to_entity(
+                filter_mapped = map_to_entity(
+                    entity_data,
                     filter_var_obj.entity,
                     target_entity,
+                    person_entity=person_entity,
                     columns=[self.filter_variable],
                 )
                 filter_series = filter_mapped[self.filter_variable]
