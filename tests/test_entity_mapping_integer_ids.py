@@ -77,6 +77,19 @@ def _tables(units, links, destinations, households):
             np.array([2**64 - 1, 2**64 - 2], dtype=np.uint64),
             [7, 0],
         ),
+        # Cast to signed integers, 2**64 - 1 would become -1.
+        ([-1, 101], np.array([2**64 - 1], dtype=np.uint64), [10], [10, 20], [0, 0]),
+        # Categories and Python objects keep each ID's own value.
+        (pd.Categorical([B, A]), [float(A)], [10], [10, 20], [99, 0]),
+        ([B, A], pd.Categorical([A, None]), [10, 20], [10, 20], [99, 0]),
+        (
+            [A, B],
+            pd.Series([float(A), B], dtype=object),
+            pd.Series([B, float(A)], dtype=object),
+            [A, B],
+            [99, 7],
+        ),
+        (["a", "b"], pd.Categorical(["b"]), ["x"], ["w", "x"], [0, 99]),
     ],
 )
 def test_group_joins(how, units, links, destinations, households, expected):
@@ -125,6 +138,67 @@ def test_person_link_matches_only_the_exact_household(how):
     result = map_to_entity(data, "person", "household", values=[7], how=how)
     assert pd.Series(result).tolist() == [0, 7]
     assert result.sum() == 77
+
+
+@pytest.mark.parametrize(
+    "target, expected", [("person", [7, 99]), ("household", [7, 99])]
+)
+def test_divide_counts_members_by_exact_id(target, expected):
+    links = pd.Series([float(A), B], dtype=object)
+    data = _tables([A, B], links, [10, 20], [10, 20])
+    result = map_to_entity(data, "tax_unit", target, values=[7, 99], how="divide")
+    assert pd.Series(result).tolist() == expected
+
+
+def test_divide_leaves_the_persons_own_columns_alone():
+    data = _tables([101, 102], [101, 101], [10, 20], [10, 20])
+    data["person"]["age"] = [40, 38]
+    data["person"]["name"] = ["first", "second"]
+    result = map_to_entity(data, "tax_unit", "person", how="divide")
+    plain = pd.DataFrame(result)
+    assert plain["value"].tolist() == [3.5, 3.5]
+    assert plain["age"].tolist() == [40, 38]
+    assert plain["name"].tolist() == ["first", "second"]
+
+
+def test_projection_keeps_the_groups_other_ids_exact():
+    data = _tables([5, 6], [5, 7], [10, 20], [10, 20])
+    data["tax_unit"]["household_id"] = [B, A]
+    result = pd.DataFrame(map_to_entity(data, "tax_unit", "person"))
+    exact, missing = result["household_id"].tolist()  # not NumPy's rounded ==
+    assert exact == B
+    assert pd.isna(missing)
+
+
+def test_projection_from_categorical_ids_gives_each_person_one_row():
+    data = _tables(pd.Categorical([B, A]), [float(A)], [10], [10, 20])
+    result = map_to_entity(data, "tax_unit", "person", values=[7, 99])
+    assert pd.Series(result).tolist() == [99]
+
+
+def test_results_follow_the_order_of_the_target_rows():
+    data = _tables([101, 102], [101, 102], [10, 20], [10, 20])
+    data["household"].index = [1, 0]
+    result = map_to_entity(data, "tax_unit", "household")
+    assert pd.DataFrame(result)["household_id"].tolist() == [10, 20]
+    assert pd.DataFrame(result)["value"].tolist() == [7, 99]
+
+
+@pytest.mark.parametrize("how", [*METHODS, "divide"])
+def test_a_missing_id_matches_nothing(how):
+    data = _tables([101, np.nan], [101, np.nan], [10, 20], [10, 20])
+    households = map_to_entity(data, "tax_unit", "household", values=[7, 99], how=how)
+    assert pd.Series(households).tolist() == [7, 0]
+    if how != "first":
+        people = map_to_entity(data, "tax_unit", "person", values=[7, 99], how=how)
+        assert pd.Series(people).iat[0] == 7
+        assert pd.isna(pd.Series(people).iat[1])
+
+
+def test_text_and_numeric_ids_are_refused():
+    data = _tables([101, 102], ["101"], [10], [10, 20])
+    with pytest.raises(ValueError, match="one holds text and one numbers"):
+        map_to_entity(data, "tax_unit", "household")
 
 
 def test_projection_keeps_unmatched_person_missing():

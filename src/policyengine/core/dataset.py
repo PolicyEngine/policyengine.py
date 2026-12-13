@@ -176,8 +176,9 @@ def map_to_entity(
         return result
 
     # Get target data and key
-    target_df = entity_data[target_entity]
+    target_df = pd.DataFrame(entity_data[target_entity])
     target_key = f"{target_entity}_id"
+    value_cols = [c for c in source_df.columns if not c.endswith(("_id", "_weight"))]
 
     # Person to group entity: aggregate person-level data to group level
     if source_entity == person_entity and target_entity != person_entity:
@@ -188,42 +189,18 @@ def map_to_entity(
         )
 
         if join_key in source_df.columns:
-            # Get columns to aggregate (exclude ID and weight columns)
-            id_cols = {col for col in source_df.columns if col.endswith("_id")}
-            weight_cols = {col for col in source_df.columns if col.endswith("_weight")}
-            agg_cols = [
-                c
-                for c in source_df.columns
-                if c not in id_cols and c not in weight_cols
-            ]
-
-            # Group by join key and aggregate
+            members, targets = _number_ids(source_df[join_key], target_df[target_key])
+            grouped = source_df[value_cols].groupby(members)
             if how == "sum":
-                aggregated = source_df.groupby(join_key, as_index=False)[agg_cols].sum()
+                aggregated = grouped.sum()
             elif how == "first":
-                aggregated = source_df.groupby(join_key, as_index=False)[
-                    agg_cols
-                ].first()
+                aggregated = grouped.first()
             else:
                 raise ValueError(f"Unsupported aggregation method: {how}")
 
-            # Rename join key to target key if needed
-            if join_key != target_key:
-                aggregated = aggregated.rename(columns={join_key: target_key})
-
-            # Merge with target, preserving original order
-            target_pd = pd.DataFrame(target_df)[[target_key, target_weight]]
-            target_pd = target_pd.reset_index(drop=False)
-            result = _merge_on_id(target_pd, aggregated, target_key)
-
-            # Sort back to original order
-            result = (
-                result.sort_values("index").drop("index", axis=1).reset_index(drop=True)
+            result = _add_to_target(
+                target_df[[target_key, target_weight]], aggregated, targets
             )
-
-            # Fill NaN with 0 for groups with no members in source entity
-            result[agg_cols] = result[agg_cols].fillna(0)
-
             result_df = MicroDataFrame(result, weights=target_weight)
             if return_series:
                 return result_df["__mapped_value"]
@@ -234,51 +211,41 @@ def map_to_entity(
         # Default to 'project' (broadcast) for group -> person if 'sum' was provided
         if how == "sum":
             how = "project"
+        if how not in ["project", "divide"]:
+            raise ValueError(
+                f"Unsupported aggregation method for group->person: {how}. Use 'project' or 'divide'."
+            )
 
         source_key = f"{source_entity}_id"
         # Check for both naming patterns
         person_source_key = f"{person_entity}_{source_entity}_id"
-
-        target_pd = pd.DataFrame(target_df)
         join_key = (
-            person_source_key if person_source_key in target_pd.columns else source_key
+            person_source_key if person_source_key in target_df.columns else source_key
         )
 
-        if join_key in target_pd.columns:
-            # Rename source key to match join key if needed
-            if join_key != source_key and source_key in source_df.columns:
-                source_df = source_df.rename(columns={source_key: join_key})
-
-            result = _merge_on_id(target_pd, source_df, join_key)
-
-            # Handle divide operation
-            if how == "divide":
-                # Get columns to divide (exclude ID and weight columns)
-                id_cols = {col for col in result.columns if col.endswith("_id")}
-                weight_cols = {col for col in result.columns if col.endswith("_weight")}
-                value_cols = [
-                    c
-                    for c in result.columns
-                    if c not in id_cols and c not in weight_cols
-                ]
-
-                # Count members in each group
-                group_counts = (
-                    target_pd.groupby(join_key, as_index=False)
-                    .size()
-                    .rename(columns={"size": "__group_count"})
+        if join_key in target_df.columns:
+            members, sources = _number_ids(target_df[join_key], source_df[source_key])
+            source_df = _link_groups(
+                source_df.drop(columns=source_key),
+                sources,
+                members,
+                divide=value_cols if how == "divide" else [],
+            )
+            if not np.isin(members, sources).all():
+                # A person with no group has no value for the group's other IDs.
+                # Nullable integers leave the IDs of everyone else unrounded.
+                source_df = source_df.astype(
+                    {
+                        col: source_df[col].convert_dtypes().dtype
+                        for col in source_df.columns
+                        if col.endswith("_id") and source_df[col].dtype.kind in "iu"
+                    }
                 )
-                result = result.merge(group_counts, on=join_key, how="left")
-
-                # Divide values by group count
-                for col in value_cols:
-                    result[col] = result[col] / result["__group_count"]
-
-                result = result.drop(columns=["__group_count"])
-            elif how not in ["project"]:
-                raise ValueError(
-                    f"Unsupported aggregation method for group->person: {how}. Use 'project' or 'divide'."
-                )
+            result = (
+                target_df.assign(__source=members)
+                .merge(source_df, on="__source", how="left")
+                .drop(columns="__source")
+            )
 
             result_df = MicroDataFrame(result, weights=target_weight)
             if return_series:
@@ -308,91 +275,37 @@ def map_to_entity(
             source_link_key in person_df.columns
             and target_link_key in person_df.columns
         ):
-            person_link = person_df[[source_link_key, target_link_key]]
-            if how == "divide":
-                # Keep one link per member so each share reaches its target.
-                person_link = person_link[person_link[source_link_key].notna()]
-            else:
-                person_link = person_link.drop_duplicates()
-
-            # Rename source key to match link key if needed
-            source_df_copy = source_df.copy()
-            if source_link_key != source_key and source_key in source_df_copy.columns:
-                source_df_copy = source_df_copy.rename(
-                    columns={source_key: source_link_key}
-                )
-
-            # A source with no members contributes to no target. A left join
-            # would promote integer target IDs to floats to accommodate it.
-            source_with_target = _merge_on_id(
-                source_df_copy, person_link, source_link_key, how="inner"
+            source_links, sources = _number_ids(
+                person_df[source_link_key], source_df[source_key]
             )
-
-            # Aggregate to target level
-            id_cols = {col for col in source_with_target.columns if col.endswith("_id")}
-            weight_cols = {
-                col for col in source_with_target.columns if col.endswith("_weight")
-            }
-            agg_cols = [
-                c
-                for c in source_with_target.columns
-                if c not in id_cols and c not in weight_cols
-            ]
-
-            if how == "sum":
-                aggregated = source_with_target.groupby(
-                    target_link_key, as_index=False
-                )[agg_cols].sum()
-            elif how == "first":
-                aggregated = source_with_target.groupby(
-                    target_link_key, as_index=False
-                )[agg_cols].first()
-            elif how == "project":
-                # Just take first value (broadcast to target groups)
-                aggregated = source_with_target.groupby(
-                    target_link_key, as_index=False
-                )[agg_cols].first()
-            elif how == "divide":
-                # Count persons in each source group
-                source_group_counts = (
-                    person_df.groupby(source_link_key, as_index=False)
-                    .size()
-                    .rename(columns={"size": "__source_count"})
+            target_links, targets = _number_ids(
+                person_df[target_link_key], target_df[target_key]
+            )
+            links = pd.DataFrame({"__source": source_links, "__target": target_links})
+            if how != "divide":
+                # Divide needs one link per member so each share reaches its target.
+                links = links.drop_duplicates()
+            grouped = (
+                _link_groups(
+                    source_df[value_cols],
+                    sources,
+                    source_links,
+                    divide=value_cols if how == "divide" else [],
                 )
-                source_with_target = _merge_on_id(
-                    source_with_target, source_group_counts, source_link_key
-                )
-
-                # Divide values by source group count (per-person share)
-                for col in agg_cols:
-                    source_with_target[col] = (
-                        source_with_target[col] / source_with_target["__source_count"]
-                    )
-
-                # Now aggregate (sum of per-person shares) to target level
-                aggregated = source_with_target.groupby(
-                    target_link_key, as_index=False
-                )[agg_cols].sum()
+                .merge(links, on="__source", how="inner")
+                .groupby("__target")[value_cols]
+            )
+            if how in ["sum", "divide"]:
+                aggregated = grouped.sum()
+            elif how in ["first", "project"]:
+                # Project takes the first value too (broadcast to target groups)
+                aggregated = grouped.first()
             else:
                 raise ValueError(f"Unsupported aggregation method: {how}")
 
-            # Rename target link key to target key if needed
-            if target_link_key != target_key:
-                aggregated = aggregated.rename(columns={target_link_key: target_key})
-
-            # Merge with target, preserving original order
-            target_pd = pd.DataFrame(target_df)[[target_key, target_weight]]
-            target_pd = target_pd.reset_index(drop=False)
-            result = _merge_on_id(target_pd, aggregated, target_key)
-
-            # Sort back to original order
-            result = (
-                result.sort_values("index").drop("index", axis=1).reset_index(drop=True)
+            result = _add_to_target(
+                target_df[[target_key, target_weight]], aggregated, targets
             )
-
-            # Fill NaN with 0
-            result[agg_cols] = result[agg_cols].fillna(0)
-
             result_df = MicroDataFrame(result, weights=target_weight)
             if return_series:
                 return result_df["__mapped_value"]
@@ -401,27 +314,51 @@ def map_to_entity(
     raise ValueError(f"Unsupported mapping from {source_entity} to {target_entity}")
 
 
-def _merge_on_id(
-    left: pd.DataFrame, right: pd.DataFrame, key: str, how: str = "left"
-) -> pd.DataFrame:
-    """Match mixed numeric IDs without rounding integers to a common float."""
-    left_ids, right_ids = left[key], right[key]
-    kinds = {left_ids.dtype.kind, right_ids.dtype.kind}
-    if kinds not in ({"i", "f"}, {"u", "f"}, {"i", "u"}):
-        return left.merge(right, on=key, how=how)
+def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
+    """Give equal IDs the same number in every column, and missing IDs NaN.
 
-    # Python compares integers and floats at their actual values. Box each
-    # side before concatenating so pandas never rounds an ID to its neighbour.
-    ids = np.concatenate(
-        [left_ids.to_numpy(dtype=object), right_ids.to_numpy(dtype=object)]
-    )
+    pandas can convert IDs to floats when it joins, groups or counts them,
+    which rounds some integers above 2**53 to their neighbours. Joins on these
+    small numbers can't.
+    """
+    dtypes = {column.dtype for column in columns}
+    if len(dtypes) == 1 and dtypes.pop().kind in "iuf":
+        ids = pd.concat(columns, ignore_index=True)
+    else:
+        # Python compares integers and floats at their exact values.
+        boxed = [column.astype(object) for column in columns]
+        is_text = {
+            pd.api.types.infer_dtype(ids, skipna=True) == "string"
+            for ids in boxed
+            if ids.notna().any()
+        }
+        if len(is_text) > 1:
+            names = " and ".join(f"'{column.name}'" for column in columns)
+            raise ValueError(f"{names} can't match: one holds text and one numbers.")
+        ids = np.concatenate([column.to_numpy() for column in boxed])
     codes, _ = pd.factorize(ids)
+    numbers = np.where(codes < 0, np.nan, codes)
+    return np.split(numbers, np.cumsum([len(column) for column in columns])[:-1])
 
-    # Keep the left ID column and its dtype. A private label avoids colliding
-    # with any columns the caller wants to map.
-    match = object()
-    left = left.copy(deep=False)
-    right = right.drop(columns=key)
-    left[match] = codes[: len(left)]
-    right[match] = codes[len(left) :]
-    return left.merge(right, on=[match], how=how).drop(columns=[match])
+
+def _link_groups(
+    df: pd.DataFrame, groups: np.ndarray, members: np.ndarray, divide: list[str]
+) -> pd.DataFrame:
+    """Number each group's row and keep those with members.
+
+    Divides the ``divide`` columns by the number of members. A missing ID is
+    not a group, so it has no members.
+    """
+    df = df.assign(__source=groups)[np.isin(groups, members)]
+    sizes = df["__source"].map(pd.Series(members).value_counts())
+    return df.assign(**{col: df[col] / sizes for col in divide})
+
+
+def _add_to_target(
+    target: pd.DataFrame, aggregated: pd.DataFrame, targets: np.ndarray
+) -> pd.DataFrame:
+    """Put each target's aggregate beside its ID and weight, 0 if it has none."""
+    matched = aggregated.reindex(targets).fillna(0)
+    return pd.concat(
+        [target.reset_index(drop=True), matched.reset_index(drop=True)], axis=1
+    )
