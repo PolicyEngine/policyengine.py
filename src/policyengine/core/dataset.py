@@ -196,8 +196,7 @@ def map_to_entity(
 
         if join_key in source_df.columns:
             members, targets = _number_ids(source_df[join_key], target_df[target_key])
-            known = members >= 0
-            grouped = source_df.loc[known, value_cols].groupby(members[known])
+            grouped = source_df[value_cols].groupby(_group_keys(members))
             if how == "sum":
                 aggregated = grouped.sum()
             elif how == "first":
@@ -292,7 +291,7 @@ def map_to_entity(
                 person_df[target_link_key], target_df[target_key]
             )
             links = pd.DataFrame({"source": source_links, "target": target_links})
-            links = links[(source_links >= 0) & (target_links >= 0)]
+            links = links[source_links >= 0]
             if how != "divide":
                 # Divide needs one link per member so each share reaches its target.
                 links = links.drop_duplicates()
@@ -304,7 +303,9 @@ def map_to_entity(
             )
             rows = pd.DataFrame({"source": values.index, "row": np.arange(len(values))})
             links = rows.merge(links, on="source")
-            grouped = values.iloc[links["row"]].groupby(links["target"].to_numpy())
+            grouped = values.iloc[links["row"]].groupby(
+                _group_keys(links["target"].to_numpy())
+            )
             if how in ["sum", "divide"]:
                 aggregated = grouped.sum()
             elif how in ["first", "project"]:
@@ -389,6 +390,16 @@ def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
     except TypeError:
         numbers, _ = pd.factorize(ids)
     return np.split(numbers, np.cumsum([len(column) for column in columns])[:-1])
+
+
+def _group_keys(codes: np.ndarray) -> np.ndarray | pd.arrays.IntegerArray:
+    """Let pandas skip missing links in place. Dropping those rows first can
+    make the keys sorted and change how pandas sums floating-point values.
+    """
+    missing = codes < 0
+    if missing.any():
+        return pd.arrays.IntegerArray(codes, missing)
+    return codes
 
 
 def _count_members(groups: np.ndarray, members: np.ndarray) -> np.ndarray:

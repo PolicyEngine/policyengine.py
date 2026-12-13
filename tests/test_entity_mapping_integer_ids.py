@@ -205,6 +205,15 @@ def test_people_who_share_a_household(how, expected):
     assert pd.Series(mapped).tolist() == expected
 
 
+def test_person_sum_matches_pandas_with_a_missing_household_link():
+    links = pd.Series([1, 1, 1, np.nan])
+    values = [0.2, 0.7, 0.1, 0.2]
+    data = _tables([101, 102], [101, 101, 101, 102], links, [1, 2])
+    expected = pd.Series(values).groupby(links).sum()
+    mapped = map_to_entity(data, "person", "household", values=values)
+    assert pd.Series(mapped).tolist() == [expected.loc[1], 0]
+
+
 @pytest.mark.parametrize("index", [[0, 1], [1, 0], [9, 5], ["b", "a"]])
 def test_group_results_are_sorted_by_the_targets_index(index):
     data = _tables([101, 102], [101, 102], [10, 20], [10, 20])
