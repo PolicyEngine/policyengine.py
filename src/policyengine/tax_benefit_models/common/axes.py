@@ -5,7 +5,6 @@ from __future__ import annotations
 import operator
 from collections.abc import Mapping
 from difflib import get_close_matches
-from itertools import combinations
 from typing import Any, Optional
 
 from policyengine.core.tax_benefit_model_version import TaxBenefitModelVersion
@@ -74,8 +73,7 @@ def normalize_axes(
                         f"axis '{name}' '{bound_key}' must be a number, got {bound!r}."
                     )
 
-            if axis_dict.get("period") in (None, ""):
-                axis_dict["period"] = year
+            axis_dict.setdefault("period", year)
             normalized_group.append(axis_dict)
 
         counts = {axis["count"] for axis in normalized_group}
@@ -90,84 +88,37 @@ def normalize_axes(
         normalized.append(normalized_group)
 
     # Last, so an invalid axis gets its own error first.
-    _check_inputs(
-        normalized,
-        year=year,
-        variables=variables_by_name,
-        flat=not isinstance(axes[0], list),
-    )
+    _refuse_repeated_inputs(normalized, year=year, flat=axis_groups is not axes)
     return normalized
 
 
-def _check_inputs(
-    groups: list[list[dict[str, Any]]],
-    *,
-    year: int,
-    variables: Mapping[str, Any],
-    flat: bool,
+def _refuse_repeated_inputs(
+    groups: list[list[dict[str, Any]]], *, year: int, flat: bool
 ) -> None:
-    """Refuse two axes on one input where the model could keep only one.
-
-    The model files an axis under the text of its period, then may spread its
-    values over shorter periods or combine them into longer ones. So two axes
-    on a variable need the same period, and a different person or other entity
-    each, or periods that don't overlap.
-    """
-    from policyengine_core.periods import period  # needs no country model
-
-    by_name: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    """Refuse two axes on one input, because the model would use only one."""
+    seen: dict[tuple[str, int, str], str] = {}
     for g, group in enumerate(groups):
         for i, axis in enumerate(group):
-            if period(str(axis["period"])) == period(str(year)):
-                # The household's other inputs are filed under this text.
-                axis["period"] = year
-            if axis.get("index") is not None:
-                axis["index"] = _entity_index(axis)
+            index = operator.index(axis.get("index") or 0)
+            period = _period_text(axis["period"] or year)
             location = f"axes[{i}]" if flat else f"axes[{g}][{i}]"
-            by_name.setdefault(axis["name"], []).append((location, axis))
-
-    for name, located in by_name.items():
-        definition = getattr(variables[name], "definition_period", None)
-        for (first, a), (second, b) in combinations(located, 2):
-            a_period, b_period = str(a["period"]), str(b["period"])
-            index = a.get("index") or 0
-            if a_period == b_period and index == (b.get("index") or 0):
+            first = seen.setdefault((axis["name"], index, period), location)
+            if first != location:
                 raise ValueError(
-                    f"{first} and {second} both set '{name}' for period "
-                    f"{a_period} at entity index {index}. Use only one axis per "
-                    "input."
-                )
-            if a_period != b_period and _overlap(
-                period(a_period), period(b_period), definition
-            ):
-                raise ValueError(
-                    f"{first} and {second} set '{name}' for periods {a_period} "
-                    f"and {b_period}, which overlap, so the model could use only "
-                    "one of them. Give both axes the same period."
+                    f"{first} and {location} both set '{axis['name']}' for "
+                    f"period {period} at entity index {index}. Use only one axis "
+                    "per input."
                 )
 
 
-def _overlap(a: Any, b: Any, definition: Optional[str]) -> bool:
-    """Whether two periods share a year, month or day, whichever the variable
-    is defined for. A permanent variable has one value for all time."""
-    if "eternity" in (definition, a.unit, b.unit):
-        return True
-    parts = {"year": 1, "month": 2}.get(definition, 3)  # of (year, month, day)
-    return a.start[:parts] <= b.stop[:parts] and b.start[:parts] <= a.stop[:parts]
+def _period_text(period: Any) -> str:
+    """One way of writing a period, so that 2026 and "year:2026" match."""
+    from policyengine_core.periods import period as parse
 
-
-def _entity_index(axis: Mapping[str, Any]) -> int:
-    """The position of the person or other entity an axis varies."""
     try:
-        index = operator.index(axis["index"])
-    except TypeError:
-        index = -1
-    if index < 0:
-        raise ValueError(
-            f"axis '{axis['name']}' 'index' must be a whole number from 0, "
-            f"got {axis['index']!r}."
-        )
-    return index
+        return str(parse(str(period)))
+    except ValueError:
+        return str(period)  # The model refuses it.
 
 
 def values_for_entity(

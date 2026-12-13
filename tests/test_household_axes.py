@@ -1,4 +1,4 @@
-"""Household axes that would reach the same input, and grid order."""
+"""Two household axes that set the same input, and grid order."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -7,13 +7,6 @@ import numpy as np
 import pytest
 
 from policyengine.tax_benefit_models.common import normalize_axes
-
-VARIABLES = {
-    "employment_income": "year",
-    "age": "year",
-    "snap": "month",
-    "is_household_head": "eternity",
-}
 
 
 def _axis(**overrides):
@@ -30,10 +23,7 @@ def _normalize(axes, year=2026):
     """The normalised axes, after checking the caller's own are left alone."""
     before = deepcopy(axes)
     model = SimpleNamespace(
-        variables_by_name={
-            name: SimpleNamespace(definition_period=unit)
-            for name, unit in VARIABLES.items()
-        }
+        variables_by_name={"employment_income": None, "age": None, "snap": None}
     )
     try:
         return normalize_axes(axes=axes, year=year, model_version=model)
@@ -41,91 +31,63 @@ def _normalize(axes, year=2026):
         assert axes == before
 
 
-@pytest.mark.parametrize("period", [2026, "2026", "year:2026", "", None])
 @pytest.mark.parametrize("layout", ["flat", "parallel", "grid"])
-def test_two_axes_on_one_input_are_refused(layout, period):
-    a = _axis()
-    b = _axis(min=20000, max=30000, index=0, period=period)
+def test_two_axes_on_one_input_are_refused(layout):
+    a, b = _axis(), _axis(min=20000, max=30000)
     axes, locations = {
-        "flat": ([a, b], ("axes[0]", "axes[1]")),
-        "parallel": ([[a, b]], ("axes[0][0]", "axes[0][1]")),
-        "grid": ([[a], [b]], ("axes[0][0]", "axes[1][0]")),
+        "flat": ([a, b], "axes[0] and axes[1]"),
+        "parallel": ([[a, b]], "axes[0][0] and axes[0][1]"),
+        "grid": ([[a], [b]], "axes[0][0] and axes[1][0]"),
     }[layout]
     with pytest.raises(ValueError) as exc:
         _normalize(axes)
-    for detail in (*locations, "employment_income", "2026", "entity index 0"):
-        assert detail in str(exc.value)
+    assert str(exc.value) == (
+        f"{locations} both set 'employment_income' for period 2026 at entity "
+        "index 0. Use only one axis per input."
+    )
 
 
-@pytest.mark.parametrize("index", [0, 1])
 @pytest.mark.parametrize(
-    "name, first, second",
+    "first, second",
     [
-        ("is_household_head", 2026, 2027),
-        ("employment_income", "2026-01", 2026),
-        ("employment_income", "2026-01", "2026-02"),
-        ("employment_income", "year:2026:2", 2027),
-        ("employment_income", 2027, "year:2027"),
-        ("snap", "2026-01", "month:2026-01"),
-        ("snap", "2026-01-01", "2026-01"),
-        ("snap", "2026-01-01", "2026-01-31"),
-        ("snap", "2026-12", 2026),
-        ("snap", "month:2026-01:12", 2026),
+        ({}, {"index": 0}),
+        ({}, {"index": None}),
+        ({"index": 1}, {"index": np.int64(1)}),
+        ({}, {"period": 2026}),
+        ({}, {"period": "2026"}),
+        ({}, {"period": "year:2026"}),
+        ({}, {"period": None}),
+        ({"period": "2027-01"}, {"period": "month:2027-01"}),
+        ({"period": "2027"}, {"period": "month:2027-01:12"}),
     ],
 )
-def test_two_periods_that_overlap_are_refused(name, first, second, index):
+def test_one_input_written_two_ways_is_refused(first, second):
     for a, b in ((first, second), (second, first)):
-        axes = [_axis(name=name, period=a), _axis(name=name, period=b, index=index)]
-        with pytest.raises(ValueError, match="Give both axes the same period"):
-            _normalize(axes)
+        with pytest.raises(ValueError, match="Use only one axis per input"):
+            _normalize([[_axis(**a)], [_axis(**b)]])
 
 
-@pytest.mark.parametrize("year", [2025, 2026])
-@pytest.mark.parametrize("period", ["{}", "year:{}", "", None])
-def test_the_calculators_year_is_written_one_way(year, period):
-    written = period and period.format(year)
-    axes = [_axis(), _axis(index=1, period=written)]
-    assert [axis["period"] for axis in _normalize(axes, year)[0]] == [year, year]
+def test_three_axes_name_the_two_that_clash():
+    with pytest.raises(ValueError, match=r"axes\[1\] and axes\[2\]"):
+        _normalize([_axis(), _axis(index=1), _axis(index=1)])
 
 
 def test_axes_on_different_inputs_pass_unchanged():
     axes = [
         _axis(period=2026),
-        _axis(index=1, period=2026),
+        _axis(period="year:2026", index=1),
         _axis(period=2027),
         _axis(name="age", period=2026),
         _axis(name="snap", period="2026-01"),
-        _axis(name="snap", period="2026-01", index=1),
         _axis(name="snap", period="2026-02"),
-        _axis(name="snap", period=2027),
-        _axis(name="is_household_head", period=2027),
-        _axis(name="is_household_head", period=2027, index=1),
+        _axis(name="snap", period="not a period"),
     ]
     assert _normalize(axes) == [axes]
+    assert _normalize([[axis] for axis in axes]) == [[axis] for axis in axes]
 
 
-@pytest.mark.parametrize(
-    "period",
-    ["year:2026-01-15", "month:2026-01:2", "year:2026-03", "day:9999-12-01:32"],
-)
-def test_other_periods_reach_the_model_as_written(period):
-    assert _normalize([_axis(period=period)])[0][0]["period"] == period
-
-
-@pytest.mark.parametrize("period", [False, 0, [], {}, "next year"])
-def test_a_period_the_model_cannot_read_is_refused(period):
-    with pytest.raises(ValueError):
-        _normalize([_axis(period=period)])
-
-
-def test_index_counts_from_zero():
-    with pytest.raises(ValueError, match="entity index 0"):
-        _normalize([_axis(), _axis(index=np.array(0))])
-    index = _normalize([_axis(index=np.int64(1))])[0][0]["index"]
-    assert type(index) is int and index == 1
-    for index in (-1, 1.5, "0"):
-        with pytest.raises(ValueError, match="'index' must be a whole number from 0"):
-            _normalize([_axis(index=index)])
+def test_a_missing_period_is_the_calculators_year():
+    assert _normalize([_axis()], year=2025) == [[_axis(period=2025)]]
 
 
 def test_existing_errors_take_precedence():
@@ -151,7 +113,7 @@ def test_two_person_grid_matches_independent_calculations():
             spm={"geography_kind": "national"},
         )
 
-    second = _axis(index=1, min=20000, max=30000, period="year:2026")
+    second = _axis(index=1, min=20000, max=30000)
     grid = calculate(0, 0, [[_axis()], [second]])
     points = [calculate(x, y) for y in (20000, 30000) for x in (0, 10000)]
     for i in (0, 1):
@@ -161,8 +123,3 @@ def test_two_person_grid_matches_independent_calculations():
     assert grid.tax_unit.income_tax == pytest.approx(
         [point.tax_unit.income_tax for point in points], abs=0.01
     )
-
-    # One axis leaves the other person's own input alone.
-    single = calculate(0, 5000, [_axis(period="year:2026")])
-    assert single.person[0].employment_income == [0, 10000]
-    assert single.person[1].employment_income == [5000, 5000]
