@@ -6,11 +6,12 @@ only this evidence. It cannot establish that a computation ran or certify
 a release. The record omits raw row IDs and paths. Protect the digest like
 the source data because someone could use it to check a guessed ID list.
 
-For example, given a saved record and a new verify_trace_tro_path report::
+For example, given a saved record, a new verify_trace_tro_path report,
+and person weights stored separately from the ID table::
 
     expected = ReplayRecord.model_validate_json(saved_json)
     actual = ReplayRecord.capture(
-        report, entity="person", period="2026", row_count=len(table),
+        report, entity="person", period="2026", row_count=len(person_weights),
         ids=table["person_id"].tolist(),
     )
     comparison = compare_replay(expected, actual, required_artifacts={"runtime"})
@@ -58,6 +59,7 @@ class _Artifact(BaseModel, frozen=True, strict=True, extra="forbid"):
 class ReplayRecord(BaseModel, frozen=True, strict=True, extra="forbid"):
     """Evidence for a single entity table in one period of a run."""
 
+    version: int = Field(ge=1, le=1)
     entity: str
     period: str
     row_count: int
@@ -81,6 +83,7 @@ class ReplayRecord(BaseModel, frozen=True, strict=True, extra="forbid"):
         For a pandas Series or NumPy array, use its tolist() method.
         """
         return cls(
+            version=1,
             entity=entity,
             period=period,
             row_count=row_count,
@@ -108,7 +111,8 @@ class ReplayComparison(BaseModel, frozen=True, strict=True, extra="forbid"):
     """A comparison can have both known differences and gaps in evidence.
 
     A prefix of expected: or actual: identifies a problem within that run.
-    Unprefixed mismatches describe differences between the two runs.
+    Unprefixed mismatches describe differences between the two runs, including
+    an optional artifact declared by only one run.
     """
 
     mismatches: tuple[str, ...]
@@ -127,19 +131,18 @@ def compare_replay(
 ) -> ReplayComparison:
     """Compare by artifact ID, irrespective of the order of checks.
 
-    Both reports must cover input, results, bundle_tro and every artifact
-    declared by either report. Specify additional requirements independently
-    (e.g. {"runtime"}) to detect omissions common to both runs.
+    Each report must cover input, results, bundle_tro and any names in
+    required_artifacts. A missing requirement is incomplete evidence for
+    that run, even when both omit it. An optional artifact declared by
+    only one report is a mismatch between runs.
     """
     if isinstance(required_artifacts, str | bytes):
         raise TypeError("Pass required_artifacts as a set of names")
     mismatches = set()
     incomplete = set()
     required = {"input", "results", "bundle_tro"} | set(required_artifacts)
-    for record in (expected, actual):
-        required.update(check.artifact_id for check in record.artifacts)
 
-    def verified(side: str, record: ReplayRecord) -> dict[str, str]:
+    def verified(side: str, record: ReplayRecord) -> tuple[set[str], dict[str, str]]:
         if record.fingerprint_status == "mismatch":
             mismatches.add(f"{side}:fingerprint")
         elif record.fingerprint_status != "ok":
@@ -168,10 +171,12 @@ def compare_replay(
                 hashes[name] = check.expected_sha256
         for name in required - seen:
             incomplete.add(f"{side}:artifact:{name}")
-        return hashes
+        return seen, hashes
 
-    left = verified("expected", expected)
-    right = verified("actual", actual)
+    left_names, left = verified("expected", expected)
+    right_names, right = verified("actual", actual)
+    for name in (left_names ^ right_names) - required:
+        mismatches.add(f"artifact:{name}")
     for name in left.keys() & right.keys():
         if left[name] != right[name]:
             mismatches.add(f"artifact:{name}")

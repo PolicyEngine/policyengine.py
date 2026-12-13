@@ -17,7 +17,7 @@ from policyengine.provenance.trace import (
     canonical_json_bytes,
     compute_trace_composition_fingerprint,
 )
-from policyengine.provenance.verify import verify_trace_tro_path
+from policyengine.provenance.verify import ArtifactCheck, verify_trace_tro_path
 
 PEOPLE = [{"id": "p1", "earnings": 10}, {"id": "p2", "earnings": 30}]
 INPUT = {"people": PEOPLE, "weights": [1, 3]}
@@ -119,6 +119,26 @@ def report(tmp_path):
     return _run(tmp_path / "run", INPUT)
 
 
+def test_saved_record_version_round_trip(report):
+    record = _capture(report)
+    saved = record.model_dump_json()
+    assert json.loads(saved)["version"] == 1
+    assert ReplayRecord.model_validate_json(saved) == record
+
+
+def test_reject_missing_record_version(report):
+    saved = _capture(report).model_dump_json(exclude={"version"})
+    with pytest.raises(ValidationError, match="version"):
+        ReplayRecord.model_validate_json(saved)
+
+
+@pytest.mark.parametrize("version", [2, True, 1.0, "1"])
+def test_reject_unsupported_record_version(report, version):
+    saved = _capture(report).model_dump(mode="json") | {"version": version}
+    with pytest.raises(ValidationError, match="version"):
+        ReplayRecord.model_validate_json(json.dumps(saved))
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -132,8 +152,18 @@ def test_order_binds_ids_entity_and_period_at_constant_row_count(report, change)
     actual = _capture(report, **change)
     assert actual.ordered_ids_sha256 != expected.ordered_ids_sha256
     result = compare_replay(expected, actual)
-    assert "ordered_ids" in result.mismatches
+    assert result.mismatches == ("ordered_ids",)
     assert not result.matched and not result.incomplete
+
+
+def test_truncated_ids_disagree_with_weight_count(report):
+    ids = [person["id"] for person in INPUT["people"]]
+    truncated = _capture(report, ids[:-1], row_count=len(INPUT["weights"]))
+    assert truncated.ordered_ids_sha256 is None
+    result = compare_replay(_capture(report), truncated)
+    assert result.incomplete == ("actual:ordered_ids",)
+    assert result.mismatches == ()
+    assert not result.matched
 
 
 @pytest.mark.parametrize(
@@ -153,7 +183,8 @@ def test_order_binds_ids_entity_and_period_at_constant_row_count(report, change)
 def test_missing_or_ambiguous_ids_never_match(report, ids):
     record = _capture(report, ids)
     result = compare_replay(record, record)
-    assert not result.matched and result.incomplete
+    assert result.incomplete == ("actual:ordered_ids", "expected:ordered_ids")
+    assert not result.matched
 
 
 def test_integer_ids_remain_distinct_from_text(report):
@@ -166,8 +197,8 @@ def test_skips_do_not_hide_verified_differences(tmp_path, report):
     assert skipped.ok  # Existing verification deliberately permits skips.
     result = compare_replay(_capture(report), _capture(skipped))
     assert not result.matched
-    assert "artifact:input" in result.mismatches
-    assert "actual:artifact:runtime" in result.incomplete
+    assert result.mismatches == ("artifact:input", "artifact:results")
+    assert result.incomplete == ("actual:artifact:runtime",)
 
 
 def test_a_skipped_dependency_alone_prevents_a_match(tmp_path, report):
@@ -182,16 +213,62 @@ def test_a_skipped_dependency_alone_prevents_a_match(tmp_path, report):
 def test_missing_requirement_even_when_both_runs_omit_it(report):
     record = _capture(report)
     result = compare_replay(record, record, required_artifacts={"reform"})
-    assert not result.matched and result.incomplete
+    assert result.incomplete == ("actual:artifact:reform", "expected:artifact:reform")
+    assert not result.matched
     empty = _capture(replace(report, artifacts=[]))
-    assert not compare_replay(empty, empty).matched
+    result = compare_replay(empty, empty)
+    assert result.incomplete == (
+        "actual:artifact:bundle_tro",
+        "actual:artifact:input",
+        "actual:artifact:results",
+        "expected:artifact:bundle_tro",
+        "expected:artifact:input",
+        "expected:artifact:results",
+    )
+    assert not result.matched
 
 
-def test_artifacts_cannot_disappear_or_collide(report):
-    expected = _capture(report)
-    for checks in (report.artifacts[:-1], [*report.artifacts, report.artifacts[0]]):
-        result = compare_replay(expected, _capture(replace(report, artifacts=checks)))
-        assert not result.matched and result.incomplete
+@pytest.mark.parametrize("extra_side", ["actual", "expected"])
+def test_one_sided_optional_artifact_is_a_mismatch(report, extra_side):
+    baseline = _capture(report)
+    extra = ArtifactCheck("extra", "a" * 64, None, "ok")
+    extended = _capture(replace(report, artifacts=[*report.artifacts, extra]))
+    if extra_side == "actual":
+        result = compare_replay(baseline, extended)
+    else:
+        result = compare_replay(extended, baseline)
+    assert result.mismatches == ("artifact:extra",)
+    assert result.incomplete == ()
+    assert not result.matched
+
+
+@pytest.mark.parametrize(
+    "name, required", [("results", set()), ("runtime", {"runtime"})]
+)
+def test_one_sided_required_artifact_is_incomplete(report, name, required):
+    full = _capture(report)
+    checks = [check for check in report.artifacts if check.artifact_id != name]
+    missing = _capture(replace(report, artifacts=checks))
+    result = compare_replay(full, missing, required_artifacts=required)
+    assert result.incomplete == (f"actual:artifact:{name}",)
+    assert result.mismatches == ()
+    assert not result.matched
+    reverse = compare_replay(missing, full, required_artifacts=required)
+    assert reverse.incomplete == (f"expected:artifact:{name}",)
+    assert reverse.mismatches == ()
+    assert not reverse.matched
+
+
+def test_duplicate_artifact_is_incomplete(report):
+    full = _capture(report)
+    checks = [*report.artifacts, report.artifacts[0]]
+    duplicate = _capture(replace(report, artifacts=checks))
+    result = compare_replay(full, duplicate)
+    assert result.incomplete == ("actual:artifact:bundle_tro",)
+    assert not result.matched
+    reverse = compare_replay(duplicate, full)
+    assert reverse.incomplete == ("expected:artifact:bundle_tro",)
+    assert not reverse.matched
 
 
 def test_missing_and_tampered_files_are_distinct(tmp_path, report):
@@ -230,18 +307,61 @@ def test_incomplete_table_context(report, changes):
     assert result.incomplete == ("expected:ordered_ids",)
 
 
-@pytest.mark.parametrize("change", [{"ordered_ids_sha256": "bad"}, {"unexpected": 1}])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ordered_ids_sha256": "bad"},
+        {"ordered_ids_sha256": "A" * 64},
+        {"unexpected": 1},
+        {"row_count": "2"},
+        {"row_count": True},
+        {"row_count": 2.0},
+    ],
+)
 def test_reject_malformed_saved_record(report, change):
     saved = _capture(report).model_dump(mode="json") | change
     with pytest.raises(ValidationError):
         ReplayRecord.model_validate_json(json.dumps(saved))
 
 
+def test_reject_saved_artifact_location(report):
+    saved = _capture(report).model_dump(mode="json")
+    saved["artifacts"][0]["location"] = "bundle.json"
+    with pytest.raises(ValidationError, match="location"):
+        ReplayRecord.model_validate_json(json.dumps(saved))
+
+
+def test_reject_missing_ordered_ids_digest_key(report):
+    saved = _capture(report).model_dump_json(exclude={"ordered_ids_sha256"})
+    with pytest.raises(ValidationError, match="ordered_ids_sha256"):
+        ReplayRecord.model_validate_json(saved)
+
+
+def test_reject_non_json_bytes():
+    with pytest.raises(ValidationError):
+        ReplayRecord.model_validate_json(b"not JSON")
+
+
+@pytest.mark.parametrize("change", [{"status": "OK"}, {"expected_sha256": "A" * 64}])
+def test_invalid_saved_artifact_is_incomplete(report, change):
+    expected = _capture(report)
+    saved = expected.model_dump(mode="json")
+    saved["artifacts"][0].update(change)
+    actual = ReplayRecord.model_validate_json(json.dumps(saved))
+    result = compare_replay(expected, actual)
+    assert result.incomplete == ("actual:artifact:bundle_tro",)
+    assert result.mismatches == ()
+    assert not result.matched
+
+
 @pytest.mark.parametrize("digest", [None, "", "bad"])
 def test_missing_digest_cannot_pass_even_with_ok_status(report, digest):
     check = replace(report.artifacts[0], expected_sha256=digest)
     record = _capture(replace(report, artifacts=[check, *report.artifacts[1:]]))
-    assert compare_replay(record, record).incomplete
+    assert compare_replay(record, record).incomplete == (
+        "actual:artifact:bundle_tro",
+        "expected:artifact:bundle_tro",
+    )
 
 
 def test_artifact_order_is_irrelevant_but_names_are_bound(report):
