@@ -1,3 +1,10 @@
+## [6.27.2] - 2026-12-13
+
+### Fixed
+
+- Two household `axes` that set the same variable, period and person (or other entity) now raise an error that names both. Before, one was silently ignored. An axis with an empty `period` now varies the year being calculated, not the model's default year.
+
+
 ## [6.27.1] - 2026-12-12
 
 ### Changed
