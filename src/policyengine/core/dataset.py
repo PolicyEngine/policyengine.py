@@ -159,7 +159,7 @@ def map_to_entity(
     if values is not None or columns:
         # Cross-entity joins supply the target weights. Same-entity maps
         # need to keep them alongside the IDs when selecting columns.
-        required = {col for col in source_df.columns if col.endswith("_id")}
+        required = {col for col in source_df.columns if str(col).endswith("_id")}
         if source_entity == target_entity:
             required.add(target_weight)
 
@@ -178,7 +178,9 @@ def map_to_entity(
     # Get target data and key
     target_df = pd.DataFrame(entity_data[target_entity])
     target_key = f"{target_entity}_id"
-    value_cols = [c for c in source_df.columns if not c.endswith(("_id", "_weight"))]
+    value_cols = [
+        col for col in source_df.columns if not str(col).endswith(("_id", "_weight"))
+    ]
 
     # Person to group entity: aggregate person-level data to group level
     if source_entity == person_entity and target_entity != person_entity:
@@ -241,7 +243,8 @@ def map_to_entity(
                     {
                         col: source_df[col].convert_dtypes().dtype
                         for col in source_df.columns
-                        if col.endswith("_id") and source_df[col].dtype.kind in "iu"
+                        if str(col).endswith("_id")
+                        and source_df[col].dtype.kind in "iu"
                     }
                 )
             result = (
@@ -321,7 +324,11 @@ def map_to_entity(
 def _source_ids(source: pd.DataFrame, key: str, link_key: str) -> pd.Series:
     """The source's own IDs, from its ID column or else from a column or index
     level named like the people's link to it."""
-    return source[key] if key in source.columns else source.reset_index()[link_key]
+    for column in (key, link_key):
+        if column in source.columns:
+            return source[column]
+    level = source.index.get_level_values(link_key)
+    return pd.Series(level, dtype=level.dtype)
 
 
 def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
@@ -331,8 +338,8 @@ def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
     which rounds some integers above 2**53 to their neighbours. Joins on these
     small numbers can't.
     """
-    dtypes = {column.dtype for column in columns}
-    if len(dtypes) == 1 and str(dtypes.pop()) in ("int64", "int32", "float64"):
+    dtypes = {str(column.dtype) for column in columns}
+    if dtypes in ({"int64"}, {"int32"}, {"float64"}):
         ids = pd.concat(columns, ignore_index=True)
     else:
         # Python compares whole numbers and floats at their exact values.
@@ -346,12 +353,12 @@ def _number_ids(*columns: pd.Series) -> list[np.ndarray]:
             )
             for column in columns
         ]
-        kinds = {
-            pd.api.types.infer_dtype(ids, skipna=True)
-            for ids in boxed
-            if ids.notna().any()
-        }
-        if "string" in kinds and kinds & {"integer", "floating", "mixed-integer-float"}:
+        text = any(pd.api.types.infer_dtype(ids) == "string" for ids in boxed)
+        numeric = any(
+            pd.api.types.is_numeric_dtype(column.dtype) and column.notna().any()
+            for column in columns
+        )
+        if text and numeric:
             names = " and ".join(f"'{column.name}'" for column in columns)
             raise ValueError(f"{names} can't match: one holds text and one numbers.")
         ids = pd.concat(boxed, ignore_index=True)

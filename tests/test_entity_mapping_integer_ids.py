@@ -224,7 +224,7 @@ def test_person_results_keep_the_order_of_the_people():
     assert pd.Series(mapped).tolist() == [99, 7]
 
 
-@pytest.mark.parametrize("place", ["index", "column"])
+@pytest.mark.parametrize("place", ["index", "column", "column beside an index"])
 def test_source_ids_named_like_the_link(place):
     """The source can hold its IDs in an index level, or under the link's name."""
     data = _tables([101, 102], [102, 101], [20, 10], [10, 20])
@@ -234,12 +234,34 @@ def test_source_ids_named_like_the_link(place):
         person = person.rename(columns={"person_tax_unit_id": "tax_unit_id"})
     else:
         unit = unit.rename(columns={"tax_unit_id": "person_tax_unit_id"})
+    if place == "column beside an index":
+        unit = unit.assign(household_id=[10, 20]).set_index("household_id", drop=False)
     data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
     data["person"] = MicroDataFrame(person, weights="person_weight")
     people = map_to_entity(data, "tax_unit", "person", columns=["value"])
     assert people["value"].tolist() == [99, 7]
     households = map_to_entity(data, "tax_unit", "household", values=[7, 99])
     assert pd.Series(households).tolist() == [7, 99]
+
+
+def test_source_ids_in_an_index_stay_exact():
+    data = _tables([B, None], [A, B], [10, 20], [10, 20])
+    level = pd.Index([B, None], dtype=object, name="person_tax_unit_id")
+    unit = pd.DataFrame(data["tax_unit"]).drop(columns="tax_unit_id").set_axis(level)
+    data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
+    people = map_to_entity(data, "tax_unit", "person", values=[7, 99])
+    assert pd.Series(people).fillna(-1).tolist() == [-1, 7]
+    households = map_to_entity(data, "tax_unit", "household", values=[7, 99])
+    assert pd.Series(households).tolist() == [0, 7]
+
+
+@pytest.mark.parametrize("target", ["person", "household"])
+def test_a_column_label_can_be_a_number(target):
+    data = _tables([101, 102], [102, 101], [20, 10], [10, 20])
+    unit = pd.DataFrame(data["tax_unit"]).rename(columns={"value": 2025})
+    data["tax_unit"] = MicroDataFrame(unit, weights="tax_unit_weight")
+    mapped = map_to_entity(data, "tax_unit", target)
+    assert mapped[2025].tolist() == ([99, 7] if target == "person" else [7, 99])
 
 
 @pytest.mark.parametrize("name", ["index", "__group_count", "source", "row", "self"])
@@ -273,6 +295,15 @@ def test_text_and_numeric_ids_are_refused():
     data = _tables([101, 102], ["101"], [10], [10, 20])
     with pytest.raises(ValueError, match="one holds text and one numbers"):
         map_to_entity(data, "tax_unit", "household")
+
+
+def test_text_in_an_object_column_matches_no_number():
+    """Such as people marked "unknown" in a column that can hold anything."""
+    units = pd.Series([101, 102], dtype=object)
+    links = pd.Series(["unknown", "unassigned"], dtype=object)
+    data = _tables(units, links, [10, 20], [10, 20])
+    households = map_to_entity(data, "tax_unit", "household", values=[7, 99])
+    assert pd.Series(households).tolist() == [0, 0]
 
 
 def test_projection_keeps_unmatched_person_missing():
