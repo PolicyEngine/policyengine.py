@@ -2,7 +2,11 @@ from difflib import get_close_matches
 from enum import Enum
 from typing import Any, Optional
 
-from policyengine.core import Output, Simulation, Variable
+import numpy as np
+import pandas as pd
+from microdf import MicroDataFrame, MicroSeries
+
+from policyengine.core import Output, Simulation, Variable, map_to_entity
 
 
 class AggregateType(str, Enum):
@@ -33,6 +37,77 @@ def get_aggregate_variable(
             f"{model_version.model.id} version {model_version.version}."
             f"{suggestion_text}"
         ) from exc
+
+
+def split_to_entity(
+    entity_data: dict[str, MicroDataFrame],
+    source_entity: str,
+    target_entity: str,
+    values: Any,
+    person_entity: str = "person",
+) -> MicroSeries:
+    """Map source values to an entity so that a weighted sum counts each once.
+
+    Each value of a group entity splits equally among the people linked to
+    the group, and each target unit receives the shares of its own members.
+    A person target receives its own share. People with no target link
+    count in their group's split but pass their share to no target, and a
+    group with no members passes its value to no one.
+
+    A person source has one member per value, and a same-entity target needs
+    no mapping, so both use ``map_to_entity``'s default mapping.
+
+    Args:
+        entity_data: Entity names mapped to their tables.
+        source_entity: The entity the values belong to.
+        target_entity: The entity to map the values to.
+        values: One value per source row, in the source table's row order.
+        person_entity: The name of the person entity.
+
+    Returns:
+        A MicroSeries with target weights, in the row order that
+        ``map_to_entity`` gives the same mapping.
+    """
+    if source_entity in (person_entity, target_entity):
+        return map_to_entity(
+            entity_data,
+            source_entity,
+            target_entity,
+            person_entity=person_entity,
+            values=np.asarray(values),
+        )
+    values = np.asarray(values, dtype=float)
+    copies = map_to_entity(
+        entity_data,
+        source_entity,
+        person_entity,
+        person_entity=person_entity,
+        values=values,
+    )
+    # Count each group's members by the position of its row, so the count
+    # does not depend on the group table's index or on exact ID matching.
+    rows = pd.Series(
+        np.asarray(
+            map_to_entity(
+                entity_data,
+                source_entity,
+                person_entity,
+                person_entity=person_entity,
+                values=np.arange(len(values), dtype=float),
+            )
+        )
+    )
+    members = rows.map(rows.value_counts()).to_numpy()
+    shares = copies / members
+    if target_entity == person_entity:
+        return shares
+    return map_to_entity(
+        entity_data,
+        person_entity,
+        target_entity,
+        person_entity=person_entity,
+        values=np.asarray(shares),
+    )
 
 
 def get_output_entity_data(
@@ -78,6 +153,29 @@ def require_output_column(
 
 
 class Aggregate(Output):
+    """A weighted sum, mean or count of one variable in one simulation.
+
+    ``entity`` picks the units to aggregate over; it defaults to the
+    variable's own entity. A person variable aggregated at a group entity
+    adds up each group's members.
+
+    For a group variable at any other entity, SUM gives each unit its
+    members' equal shares of the group's value (see ``split_to_entity``), so
+    a household's value counts once however many people or smaller groups it
+    holds. MEAN, COUNT and the filters give each unit the full value of its
+    group instead. At a person entity, for example, MEAN of
+    ``household_net_income`` is the mean income of each person's household,
+    so SUM divided by COUNT no longer equals MEAN. A filtered SUM adds the
+    shares of the units that pass: summing ``household_net_income`` over
+    people under 18 returns children's equal shares of their households'
+    income.
+
+    An unfiltered SUM at another entity equals the SUM at the variable's own
+    entity when every person carries the weight of each group they belong
+    to, as in the US and UK datasets, where every entity takes its
+    household's weight.
+    """
+
     simulation: Simulation
     variable: str
     aggregate_type: AggregateType
@@ -136,10 +234,20 @@ class Aggregate(Output):
                 self.simulation,
                 "Aggregate.variable",
             )
-            mapped = self.simulation.output_dataset.data.map_to_entity(
-                var_obj.entity, target_entity, columns=[self.variable]
-            )
-            series = mapped[self.variable]
+            output_data = self.simulation.output_dataset.data
+            if self.aggregate_type == AggregateType.SUM:
+                series = split_to_entity(
+                    output_data.entity_data,
+                    var_obj.entity,
+                    target_entity,
+                    source_data[self.variable],
+                    person_entity=output_data.person_entity,
+                )
+            else:
+                mapped = output_data.map_to_entity(
+                    var_obj.entity, target_entity, columns=[self.variable]
+                )
+                series = mapped[self.variable]
         else:
             require_output_column(
                 data,

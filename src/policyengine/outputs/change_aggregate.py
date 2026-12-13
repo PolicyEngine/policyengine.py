@@ -6,6 +6,7 @@ from policyengine.outputs.aggregate import (
     get_aggregate_variable,
     get_output_entity_data,
     require_output_column,
+    split_to_entity,
 )
 
 
@@ -16,6 +17,16 @@ class ChangeAggregateType(str, Enum):
 
 
 class ChangeAggregate(Output):
+    """A weighted sum, mean or count of a variable's reform-minus-baseline change.
+
+    The change maps to ``entity`` as in ``Aggregate``. Every filter, the
+    absolute and relative change thresholds included, tests the full change
+    of each unit's group: at a person entity, ``change_geq=500`` selects the
+    people whose household gains at least 500. SUM then adds the selected
+    units' equal shares of their groups' changes, so a household's change
+    counts once; MEAN and COUNT use the full changes.
+    """
+
     baseline_simulation: Simulation
     reform_simulation: Simulation
     variable: str
@@ -139,6 +150,30 @@ class ChangeAggregate(Output):
         # Calculate change (reform - baseline)
         change_series = reform_series - baseline_series
 
+        # SUM adds each unit's share of its group's change; the filters below
+        # still test the full change.
+        summed_change = change_series
+        if (
+            self.aggregate_type == ChangeAggregateType.SUM
+            and var_obj.entity != target_entity
+        ):
+            shares = []
+            for simulation, source_data in (
+                (self.baseline_simulation, baseline_source_data),
+                (self.reform_simulation, reform_source_data),
+            ):
+                output_data = simulation.output_dataset.data
+                shares.append(
+                    split_to_entity(
+                        output_data.entity_data,
+                        var_obj.entity,
+                        target_entity,
+                        source_data[self.variable],
+                        person_entity=output_data.person_entity,
+                    )
+                )
+            summed_change = shares[1] - shares[0]
+
         # Calculate relative change (handling division by zero)
         # Where baseline is 0, relative change is undefined; we'll mask these out if relative filters are used
         import numpy as np
@@ -232,7 +267,7 @@ class ChangeAggregate(Output):
         if self.aggregate_type == ChangeAggregateType.COUNT:
             self.result = filtered_change.count()
         elif self.aggregate_type == ChangeAggregateType.SUM:
-            self.result = filtered_change.sum()
+            self.result = summed_change[mask].sum()
         elif self.aggregate_type == ChangeAggregateType.MEAN:
             self.result = filtered_change.mean()
 
