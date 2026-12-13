@@ -1,3 +1,10 @@
+## [6.28.0] - 2026-12-13
+
+### Added
+
+- Compare verified run artifacts and ordered entity IDs across two runs, reporting missing evidence separately from changes.
+
+
 ## [6.27.2] - 2026-12-13
 
 ### Fixed
