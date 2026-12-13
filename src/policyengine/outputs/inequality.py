@@ -22,7 +22,7 @@ _FLOAT64 = np.finfo(np.float64)
 
 
 def _dyadic_integers(values: np.ndarray) -> tuple[list[int], int]:
-    """Express finite binary floats as integers over a common denominator."""
+    """Express integers and finite binary floats as integers over a common denominator."""
     ratios = [value.as_integer_ratio() for value in values.tolist()]
     denominator = max((divisor for _, divisor in ratios), default=1)
     integers = [numerator * (denominator // divisor) for numerator, divisor in ratios]
@@ -95,6 +95,14 @@ def _exact_gini(sorted_values: np.ndarray, sorted_weights: np.ndarray) -> float:
     return _ratio_as_float(weighted_gaps, total_weight * total_income)
 
 
+def _large_integers(array: np.ndarray, limit: int) -> bool:
+    # Compare as Python ints so neither uint64 promotion nor abs(int64.min)
+    # can obscure a value outside the range.
+    return array.dtype.kind in "iu" and (
+        int(array.min()) < -limit or int(array.max()) > limit
+    )
+
+
 def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     """Calculate weighted Gini coefficient.
 
@@ -117,9 +125,22 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     # CPUs, which changes the floating-point sums below.
     sorted_indices = np.argsort(values, kind="stable")
     sorted_values = values[sorted_indices]
-    sorted_weights = weights[sorted_indices]
+    # Float64 represents consecutive integers through 2**53. Check before
+    # converting, and bound integer weight sums without summing in a fixed
+    # width dtype. The exact path uses Python ints for gaps and products.
+    if (
+        (
+            _large_integers(values, 2**53)
+            or _large_integers(weights, 2**53 // len(values))
+        )
+        and np.isfinite(values).all()
+        and np.isfinite(weights).all()
+    ):
+        return _exact_gini(sorted_values, weights[sorted_indices])
 
-    # Promote incomes before computing products and differences.
+    # Promote before differences, cumulative sums and weight fractions.
+    weights = weights.astype(np.result_type(weights.dtype, np.float64), copy=False)
+    sorted_weights = weights[sorted_indices]
     sorted_values = sorted_values.astype(
         np.result_type(values.dtype, np.float64), copy=False
     )
@@ -149,6 +170,21 @@ def _gini(values: np.ndarray, weights: np.ndarray) -> float:
     upper_weights = np.cumsum(sorted_weights[:0:-1])[::-1]
     weighted_gaps = np.diff(sorted_values) * lower_weight_fractions * upper_weights
     return float(np.sum(weighted_gaps) / total_weighted_value)
+
+
+def _numeric_input(series: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+    """Preserve integer columns and mark missing rows separately."""
+    numeric = pd.to_numeric(series, errors="coerce")
+    if pd.api.types.is_integer_dtype(numeric.dtype):
+        dtype = (
+            np.uint64
+            if pd.api.types.is_unsigned_integer_dtype(numeric.dtype)
+            else np.int64
+        )
+        return numeric.to_numpy(dtype=dtype, na_value=0), numeric.notna().to_numpy()
+
+    values = numeric.to_numpy(dtype=float)
+    return values, ~np.isnan(values)
 
 
 def _series_for_entity(
@@ -256,12 +292,9 @@ class Inequality(Output):
                 equivalization_series, errors="coerce"
             ).to_numpy(dtype=float)
 
-        # Convert to numpy arrays
-        values = pd.to_numeric(income_series, errors="coerce").to_numpy(dtype=float)
-        weights_arr = pd.to_numeric(weights, errors="coerce").to_numpy(dtype=float)
-
-        # Remove invalid values
-        valid_mask = ~np.isnan(values) & ~np.isnan(weights_arr)
+        values, valid_income = _numeric_input(income_series)
+        weights_arr, valid_weight = _numeric_input(weights)
+        valid_mask = valid_income & valid_weight
         if equivalization_arr is not None:
             valid_mask &= ~np.isnan(equivalization_arr) & (equivalization_arr > 0)
 
@@ -275,7 +308,9 @@ class Inequality(Output):
         # Calculate Gini coefficient
         self.gini = _gini(values, weights_arr)
 
-        # Calculate income shares
+        # Keep the original float64 products and tie ordering for shares.
+        values = values.astype(float, copy=False)
+        weights_arr = weights_arr.astype(float, copy=False)
         if len(values) > 0 and weights_arr.sum() > 0:
             total_income = np.sum(values * weights_arr)
 

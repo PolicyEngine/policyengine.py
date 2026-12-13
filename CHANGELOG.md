@@ -1,3 +1,30 @@
+## [6.27.2] - 2026-12-13
+
+### Fixed
+
+- Two household `axes` that set the same variable, period and person (or other entity) now raise an error that names both. Before, one was silently ignored. An axis with an empty `period` now varies the year being calculated, not the model's default year.
+
+
+## [6.27.1] - 2026-12-12
+
+### Changed
+
+- Test how the UK model calculates the labour supply response when a dynamic sets elasticities after a policy modifier reads household net income.
+
+### Fixed
+
+- `LRUCache.add` now replaces the value for an existing key and marks that key as most recently used.
+- The survey-weighted Gini now preserves gaps between adjacent integer incomes above `2**53`, avoids integer weight overflow and computes float32 weight fractions at float64 precision.
+- `map_to_entity` now keeps each row’s weight when you map an entity to itself with `values` or select columns.
+
+
+## [6.27.0] - 2026-12-12
+
+### Added
+
+- The twice-weekly compatibility workflow checks each new policyengine-core release against both countries' pinned Microcosm builds and model versions, and opens one draft pull request moving the core pin when both pass.
+
+
 ## [6.26.0] - 2026-12-11
 
 ### Removed
