@@ -5,6 +5,7 @@ from __future__ import annotations
 import operator
 from collections.abc import Mapping
 from difflib import get_close_matches
+from itertools import combinations
 from typing import Any, Optional
 
 from policyengine.core.tax_benefit_model_version import TaxBenefitModelVersion
@@ -73,7 +74,7 @@ def normalize_axes(
                         f"axis '{name}' '{bound_key}' must be a number, got {bound!r}."
                     )
 
-            if not axis_dict.get("period"):
+            if axis_dict.get("period") in (None, ""):
                 axis_dict["period"] = year
             normalized_group.append(axis_dict)
 
@@ -105,66 +106,68 @@ def _check_inputs(
     variables: Mapping[str, Any],
     flat: bool,
 ) -> None:
-    """Refuse two axes when Core would keep the values of only one.
+    """Refuse two axes on one input where the model could keep only one.
 
-    Core files each axis under the text of its period and then stores one
-    array per variable and stored period. So axes that reach the same stored
-    period need the same text, and a different person or other entity each.
+    The model files an axis under the text of its period, then may spread its
+    values over shorter periods or combine them into longer ones. So two axes
+    on a variable need the same period, and a different person or other entity
+    each, or periods that don't overlap.
     """
     from policyengine_core.periods import period  # needs no country model
 
-    seen: dict[tuple[str, Any], list[tuple[str, str, int]]] = {}
+    by_name: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for g, group in enumerate(groups):
         for i, axis in enumerate(group):
-            location = f"axes[{i}]" if flat else f"axes[{g}][{i}]"
-            name = axis["name"]
-            index = _entity_index(axis)
-            axis_period = period(str(axis["period"]))
-            if axis_period == period(str(year)):
+            if period(str(axis["period"])) == period(str(year)):
                 # The household's other inputs are filed under this text.
                 axis["period"] = year
-            text = str(axis["period"])
+            if axis.get("index") is not None:
+                axis["index"] = _entity_index(axis)
+            location = f"axes[{i}]" if flat else f"axes[{g}][{i}]"
+            by_name.setdefault(axis["name"], []).append((location, axis))
 
-            definition = getattr(variables[name], "definition_period", None)
-            stored: Any = [axis_period]
-            if definition == "eternity":
-                stored = ["always"]
-            elif definition == "year" and axis_period.unit != "eternity":
-                stored = range(axis_period.start.year, axis_period.stop.year + 1)
+    for name, located in by_name.items():
+        definition = getattr(variables[name], "definition_period", None)
+        for (first, a), (second, b) in combinations(located, 2):
+            a_period, b_period = str(a["period"]), str(b["period"])
+            index = a.get("index") or 0
+            if a_period == b_period and index == (b.get("index") or 0):
+                raise ValueError(
+                    f"{first} and {second} both set '{name}' for period "
+                    f"{a_period} at entity index {index}. Use only one axis per "
+                    "input."
+                )
+            if a_period != b_period and _overlap(
+                period(a_period), period(b_period), definition
+            ):
+                raise ValueError(
+                    f"{first} and {second} set '{name}' for periods {a_period} "
+                    f"and {b_period}, which overlap, so the model could use only "
+                    "one of them. Give both axes the same period."
+                )
 
-            for key in stored:
-                others = seen.setdefault((name, key), [])
-                for other, other_text, other_index in others:
-                    if text != other_text:
-                        raise ValueError(
-                            f"{other} and {location} set '{name}' for periods "
-                            f"{other_text} and {text}, but the model holds one "
-                            "value for both. Give both axes the same period."
-                        )
-                    if index == other_index:
-                        raise ValueError(
-                            f"{other} and {location} both set '{name}' for period "
-                            f"{text} at entity index {index}. Use only one axis "
-                            "per input."
-                        )
-                others.append((location, text, index))
+
+def _overlap(a: Any, b: Any, definition: Optional[str]) -> bool:
+    """Whether two periods share a year, month or day, whichever the variable
+    is defined for. A permanent variable has one value for all time."""
+    if "eternity" in (definition, a.unit, b.unit):
+        return True
+    parts = {"year": 1, "month": 2}.get(definition, 3)  # of (year, month, day)
+    return a.start[:parts] <= b.stop[:parts] and b.start[:parts] <= a.stop[:parts]
 
 
 def _entity_index(axis: Mapping[str, Any]) -> int:
-    """Which person, family or household an axis varies: the first by default."""
-    index = axis.get("index")
-    if index is None:
-        return 0
+    """The position of the person or other entity an axis varies."""
     try:
-        number = operator.index(index)
+        index = operator.index(axis["index"])
     except TypeError:
-        number = -1
-    if number < 0:
+        index = -1
+    if index < 0:
         raise ValueError(
             f"axis '{axis['name']}' 'index' must be a whole number from 0, "
-            f"got {index!r}."
+            f"got {axis['index']!r}."
         )
-    return number
+    return index
 
 
 def values_for_entity(
