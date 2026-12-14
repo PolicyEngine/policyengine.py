@@ -1,3 +1,10 @@
+## [6.28.2] - 2026-12-14
+
+### Changed
+
+- The Tuesday and Friday model compatibility workflow no longer uploads result files, which nothing read.
+
+
 ## [6.28.1] - 2026-12-14
 
 ### Fixed
