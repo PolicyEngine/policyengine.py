@@ -816,35 +816,50 @@ def test_a_cancelled_run_leaves_the_issue_alone():
     assert issues.calls == []
 
 
-def test_the_report_command_reads_a_model_checks_step_outcomes(monkeypatch):
-    script = load_script()
+def report_command_calls(script, monkeypatch, *outcome_options):
+    """The issue calls the report command makes for a UK model check."""
 
-    def issue_calls(certify_outcome, job_status):
-        issues = FakeIssues()
-        monkeypatch.setattr(script, "GitHubIssues", lambda: issues)
-        exit_code = script.main(
-            [
-                "report",
-                "--entry",
-                json.dumps(make_entry(script, "uk", "2.180.0")),
-                "--certify-outcome",
-                certify_outcome,
-                "--pull-request-outcome",
-                "skipped",
-                "--job-status",
-                job_status,
-                "--pull-request",
-                "",
-                "--run-url",
-                RUN_URL,
-                "--repository",
-                REPOSITORY,
-            ]
-        )
-        assert exit_code == 0
-        return issues.calls
+    issues = FakeIssues()
+    monkeypatch.setattr(script, "GitHubIssues", lambda: issues)
+    exit_code = script.main(
+        [
+            "report",
+            "--entry",
+            json.dumps(make_entry(script, "uk", "2.180.0")),
+            *outcome_options,
+            "--run-url",
+            RUN_URL,
+            "--repository",
+            REPOSITORY,
+        ]
+    )
+    assert exit_code == 0
+    return issues.calls
 
-    listed, created = issue_calls("failure", "failure")
+
+@pytest.mark.parametrize(
+    "outcome_options",
+    [
+        # The issue step passes the steps' outcomes.
+        [
+            "--certify-outcome",
+            "failure",
+            "--pull-request-outcome",
+            "skipped",
+            "--job-status",
+            "failure",
+            "--pull-request",
+            "",
+        ],
+        # A run by hand can name the result itself.
+        ["--outcome", "failed", "--failed-step", "certification"],
+    ],
+    ids=["step outcomes", "named outcome"],
+)
+def test_the_report_command_reads_a_model_checks_failure(monkeypatch, outcome_options):
+    calls = report_command_calls(load_script(), monkeypatch, *outcome_options)
+
+    listed, created = calls
     assert listed == ("list", REPOSITORY)
     action, repository, title, body = created
     assert (action, repository) == ("create", REPOSITORY)
@@ -853,8 +868,21 @@ def test_the_report_command_reads_a_model_checks_step_outcomes(monkeypatch):
     assert "Failed step: certification" in body
     assert RUN_URL in body
 
-    # Cancelled during setup: both steps were skipped.
-    assert issue_calls("skipped", "cancelled") == []
+
+def test_the_report_command_makes_no_issue_call_for_a_cancelled_run(monkeypatch):
+    # Cancelled during setup, so both steps were skipped.
+    calls = report_command_calls(
+        load_script(),
+        monkeypatch,
+        "--certify-outcome",
+        "skipped",
+        "--pull-request-outcome",
+        "skipped",
+        "--job-status",
+        "cancelled",
+    )
+
+    assert calls == []
 
 
 # ── The workflow file ─────────────────────────────────────────────────────
@@ -1147,7 +1175,7 @@ def test_the_app_token_is_made_after_certification_for_the_push_only():
     pull_request = step_running(check, "gh pr create")
     script = pull_request["run"]
 
-    # Checked out first, so the result and issue steps always have the script.
+    # Checked out first, so the issue step always has the script.
     assert steps.index(checkout) == 0
     assert checkout["with"].get("persist-credentials") is False
     assert "token" not in checkout["with"]
