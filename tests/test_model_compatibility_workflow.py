@@ -669,128 +669,6 @@ def test_outcome_of_a_run_from_its_steps_and_the_job(
     assert script.outcome_of(certify, pull_request, job_status) == expected
 
 
-# ── The result file each run uploads per country ──────────────────────────
-
-
-def test_record_writes_the_result_a_later_drift_run_reads(tmp_path):
-    script = load_script()
-    entry = script.plan_countries(
-        make_bundle(),
-        countries=["us"],
-        model_version="2.150.0",
-        newest_version=newest_versions(),
-        pull_request_exists=no_pull_requests,
-    )[0]
-    out = tmp_path / "compatibility-us.json"
-
-    exit_code = script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--outcome",
-            "passed",
-            "--pull-request",
-            "https://github.com/PolicyEngine/policyengine.py/pull/900",
-            "--run-url",
-            "https://github.com/PolicyEngine/policyengine.py/actions/runs/1",
-            "--out",
-            str(out),
-        ]
-    )
-
-    assert exit_code == 0
-    record = json.loads(out.read_text())
-    assert record["schema_version"] == 1
-    assert record["country"] == "us"
-    assert record["model_package"] == "policyengine-us"
-    assert record["model_version"] == "2.150.0"
-    assert record["pinned_version"] == "2.2.2"
-    assert record["national_build"] == "populace-us-2024-spm-20260915"
-    assert record["local_area_build"] == (
-        "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
-    )
-    assert record["result"] == "passed"
-    assert record["failed_step"] is None
-    assert (
-        record["branch"]
-        == "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
-    )
-    assert record["pull_request"] == (
-        "https://github.com/PolicyEngine/policyengine.py/pull/900"
-    )
-    assert record["run_url"].endswith("/actions/runs/1")
-    assert record["checked_at"].endswith("Z")
-
-
-def test_record_names_the_step_that_failed(tmp_path):
-    script = load_script()
-    entry = script.plan_countries(
-        make_bundle(),
-        countries=["uk"],
-        model_version="2.180.0",
-        newest_version=newest_versions(),
-        pull_request_exists=no_pull_requests,
-    )[0]
-    out = tmp_path / "compatibility-uk.json"
-
-    script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--outcome",
-            "failed",
-            "--failed-step",
-            "certification",
-            "--run-url",
-            "https://github.com/PolicyEngine/policyengine.py/actions/runs/2",
-            "--out",
-            str(out),
-        ]
-    )
-
-    record = json.loads(out.read_text())
-    assert record["result"] == "failed"
-    assert record["failed_step"] == "certification"
-    assert record["pull_request"] is None
-
-
-def test_record_marks_a_cancelled_run_as_cancelled(tmp_path):
-    script = load_script()
-    entry = script.plan_countries(
-        make_bundle(),
-        countries=["us"],
-        model_version="2.150.0",
-        newest_version=newest_versions(),
-        pull_request_exists=no_pull_requests,
-    )[0]
-    out = tmp_path / "compatibility-us.json"
-
-    exit_code = script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--certify-outcome",
-            "skipped",
-            "--pull-request-outcome",
-            "skipped",
-            "--job-status",
-            "cancelled",
-            "--run-url",
-            "https://github.com/PolicyEngine/policyengine.py/actions/runs/4",
-            "--out",
-            str(out),
-        ]
-    )
-
-    assert exit_code == 0
-    record = json.loads(out.read_text())
-    assert record["result"] == "cancelled"
-    assert record["failed_step"] is None
-
-
 # ── The failure issue ─────────────────────────────────────────────────────
 
 
@@ -1074,9 +952,9 @@ def test_the_check_job_runs_once_per_planned_country():
 
 
 def test_a_check_that_runs_too_long_fails_its_step_before_the_job_limit():
-    """GitHub cancels a job that reaches its own time limit, which would be
-    recorded as cancelled and leave the issue alone. A step that reaches its
-    limit fails instead, and the result and issue steps still have time."""
+    """GitHub cancels a job that reaches its own time limit, and the issue
+    step leaves the issue alone after a cancelled job. A step that reaches its
+    limit fails instead, and the issue step still has time."""
 
     check = workflow()["jobs"]["check"]
     certify = step_running(check, "scripts/bundle.py certify-build")
@@ -1875,57 +1753,6 @@ def test_core_outcome_of_a_run_names_the_country_and_step_that_failed(
     assert script.core_outcome_of(**steps) == expected
 
 
-def test_core_record_writes_one_result_for_both_countries(tmp_path):
-    script = load_script()
-    entry = make_core_entry(script)
-    out = tmp_path / "compatibility" / "compatibility-core.json"
-
-    exit_code = script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--us-certify-outcome",
-            "success",
-            "--us-commit-outcome",
-            "success",
-            "--uk-certify-outcome",
-            "failure",
-            "--uk-commit-outcome",
-            "skipped",
-            "--pull-request-outcome",
-            "skipped",
-            "--job-status",
-            "failure",
-            "--pull-request",
-            "",
-            "--run-url",
-            RUN_URL,
-            "--out",
-            str(out),
-        ]
-    )
-
-    assert exit_code == 0
-    record = json.loads(out.read_text())
-    checked_at = record.pop("checked_at")
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", checked_at)
-    assert record == {
-        "schema_version": 1,
-        "kind": "core",
-        "core_package": "policyengine-core",
-        "core_version": "3.47.0",
-        "pinned_core_version": "3.34.10",
-        "countries": PINNED_COUNTRIES,
-        "result": "failed",
-        "failed_step": "certification",
-        "failed_country": "uk",
-        "branch": entry["branch"],
-        "pull_request": None,
-        "run_url": RUN_URL,
-    }
-
-
 CORE_ISSUE = "policyengine-core compatibility check failed"
 
 
@@ -2144,7 +1971,7 @@ def test_a_core_check_that_runs_too_long_fails_its_step_before_the_job_limit():
     ]
 
     assert all(isinstance(limit, int) for limit in limits), limits
-    # Both checks, the setup and the result steps fit in the job's limit.
+    # Both checks, the setup and the issue step fit in the job's limit.
     assert sum(limits) <= job["timeout-minutes"] - 30
 
 

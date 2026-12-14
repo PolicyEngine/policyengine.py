@@ -197,8 +197,7 @@ the bundle pins with that
 version. A pass opens a draft pull request from branch
 `certify/<country>/<national build>/<local-area build>/<model package>-<version>`; a failure
 opens or comments on the country's "Model compatibility check failed" issue.
-Each run uploads a `compatibility-<country>` result file per country it
-checks. A person reviews and merges the pull request; earlier ones stay open.
+A person reviews and merges the pull request; earlier ones stay open.
 
 The same runs check the newest `policyengine-core` release (or a version
 given by hand with `check: core`) when the bundle doesn't pin it yet. One
@@ -209,9 +208,7 @@ run's strict check covers both countries. Only
 when both pass does it open one draft pull request moving the core pin,
 from branch `certify/core/policyengine-core-<version>/<digest of both
 countries' pinned builds and model versions>`. A failure opens or comments
-on the "policyengine-core compatibility check failed" issue. Each core run
-uploads a `compatibility-core` result file.
-The
+on the "policyengine-core compatibility check failed" issue. The
 [runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
 the details.
 

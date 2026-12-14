@@ -18,12 +18,9 @@
 # certification pull requests stay open, so any checked version can still be
 # chosen.
 #
-# For each country it checks, a run uploads a compatibility-<country> result
-# file (the model version, the builds, passed, failed or cancelled, and the
-# pull request), which the drift report reads to find the version that day's
-# check passed. A failure opens or comments on the country's "Model
-# compatibility check failed" issue; the next pass closes it, and a cancelled
-# run leaves it as it is.
+# A failure opens or comments on the country's "Model compatibility check
+# failed" issue; the next pass closes it, and a cancelled run leaves it as it
+# is.
 #
 # The same runs check the newest policyengine-core release (or the version
 # named by hand) against both countries' pinned builds and model versions.
@@ -35,10 +32,9 @@
 # certify-build --core-version for the US with its pinned model version and
 # builds, a commit, then the same for the UK on top of that commit. Only when
 # both pass does it make the App token, push the branch and open one draft
-# pull request moving the core pin, which a person merges. Every core run
-# uploads a compatibility-core result file and opens, comments on or closes
-# the "policyengine-core compatibility check failed" issue, which names the
-# country and step that failed.
+# pull request moving the core pin, which a person merges. A core run opens,
+# comments on or closes the "policyengine-core compatibility check failed"
+# issue, which names the country and step that failed.
 
 name: Check model compatibility
 
@@ -142,7 +138,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      # First, so the result and issue steps below always have the script.
+      # First, so the issue step below always has the script.
       # The checkout keeps no token: certify-build runs without one.
       - uses: actions/checkout@v6
         with:
@@ -168,9 +164,9 @@ jobs:
         env:
           COUNTRY: ${{ matrix.country }}
         run: uv sync --frozen --extra "$COUNTRY" --extra dev --python "$PYTHON_VERSION"
-      # A step that reaches its limit fails, and is recorded as a failed
-      # check. A job that reaches its limit is cancelled, which would be
-      # recorded as cancelled and leave the failure issue alone.
+      # A step that reaches its limit fails, and the issue step reports a
+      # failed check. A job that reaches its limit is cancelled, and the issue
+      # step would then leave the failure issue alone.
       - name: Check and certify the pinned builds for the model version
         id: certify
         timeout-minutes: 270
@@ -244,31 +240,6 @@ jobs:
             --body-file "$body")
           echo "url=$url" >> "$GITHUB_OUTPUT"
       # python3, not python: the runner has it even when setup-python failed.
-      - name: Write the result file
-        if: always()
-        env:
-          ENTRY: ${{ toJSON(matrix) }}
-          COUNTRY: ${{ matrix.country }}
-          CERTIFY_OUTCOME: ${{ steps.certify.outcome }}
-          PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
-          JOB_STATUS: ${{ job.status }}
-          PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
-        run: |
-          python3 scripts/compatibility_workflow.py record \
-            --entry "$ENTRY" \
-            --certify-outcome "$CERTIFY_OUTCOME" \
-            --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
-            --job-status "$JOB_STATUS" \
-            --pull-request "$PULL_REQUEST" \
-            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
-            --out "$RUNNER_TEMP/compatibility/compatibility-$COUNTRY.json"
-      - name: Upload the result file
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: compatibility-${{ matrix.country }}
-          path: ${{ runner.temp }}/compatibility/compatibility-${{ matrix.country }}.json
-          if-no-files-found: error
       - name: Open, update or close the failure issue
         if: always()
         env:
@@ -300,13 +271,13 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.core_any == 'true' }}
     runs-on: ${{ vars.CERTIFY_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CERTIFY_RUNNER_X64 || 'ubuntu-latest' }}
     # Under the six hours GitHub-hosted runners allow, with time for both
-    # checks (150 minutes each), the setup and the result steps.
+    # checks (150 minutes each), the setup and the issue step.
     timeout-minutes: 340
     permissions:
       contents: read
       issues: write
     steps:
-      # First, so the result and issue steps below always have the script.
+      # First, so the issue step below always has the script.
       # The checkout keeps no token: certify-build runs without one, and the
       # pull request step pushes with the App's token.
       - uses: actions/checkout@v6
@@ -332,9 +303,9 @@ jobs:
       # certify-build syncs each country's extra itself before its check.
       - name: Install the pinned environment
         run: uv sync --frozen --extra us --extra dev --python "$PYTHON_VERSION"
-      # A step that reaches its limit fails, and is recorded as a failed
-      # check. A job that reaches its limit is cancelled, which would be
-      # recorded as cancelled and leave the failure issue alone.
+      # A step that reaches its limit fails, and the issue step reports a
+      # failed check. A job that reaches its limit is cancelled, and the issue
+      # step would then leave the failure issue alone.
       - name: Check and certify the US builds for the core version
         id: certify-us
         timeout-minutes: 150
@@ -472,36 +443,6 @@ jobs:
             --body-file "$body")
           echo "url=$url" >> "$GITHUB_OUTPUT"
       # python3, not python: the runner has it even when setup-python failed.
-      - name: Write the result file
-        if: always()
-        env:
-          ENTRY: ${{ needs.plan.outputs.core_entry }}
-          US_CERTIFY_OUTCOME: ${{ steps.certify-us.outcome }}
-          US_COMMIT_OUTCOME: ${{ steps.commit-us.outcome }}
-          UK_CERTIFY_OUTCOME: ${{ steps.certify-uk.outcome }}
-          UK_COMMIT_OUTCOME: ${{ steps.commit-uk.outcome }}
-          PULL_REQUEST_OUTCOME: ${{ steps.pull-request.outcome }}
-          JOB_STATUS: ${{ job.status }}
-          PULL_REQUEST: ${{ steps.pull-request.outputs.url }}
-        run: |
-          python3 scripts/compatibility_workflow.py record \
-            --entry "$ENTRY" \
-            --us-certify-outcome "$US_CERTIFY_OUTCOME" \
-            --us-commit-outcome "$US_COMMIT_OUTCOME" \
-            --uk-certify-outcome "$UK_CERTIFY_OUTCOME" \
-            --uk-commit-outcome "$UK_COMMIT_OUTCOME" \
-            --pull-request-outcome "$PULL_REQUEST_OUTCOME" \
-            --job-status "$JOB_STATUS" \
-            --pull-request "$PULL_REQUEST" \
-            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
-            --out "$RUNNER_TEMP/compatibility/compatibility-core.json"
-      - name: Upload the result file
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: compatibility-core
-          path: ${{ runner.temp }}/compatibility/compatibility-core.json
-          if-no-files-found: error
       - name: Open, update or close the failure issue
         if: always()
         env:

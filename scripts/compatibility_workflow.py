@@ -5,7 +5,7 @@
 Fridays, and by hand for a named model or core version. It checks each
 country's newest model release (the model check) and the newest
 ``policyengine-core`` release against both countries' pinned builds and model
-versions (the core check). It uses four commands:
+versions (the core check). It uses three commands:
 
 ``plan``
     For each country, choose the model version to check: the newest
@@ -24,14 +24,6 @@ versions (the core check). It uses four commands:
     ``certify/core/policyengine-core-<version>/<digest of those six pins>``.
     A failed core lookup is named ``core`` in ``unplanned``, and the model
     checks still run. ``--check models`` or ``--check core`` plans one kind.
-
-``record``
-    Write one run's result: for a country's model check, the file the
-    workflow uploads as the ``compatibility-<country>`` artifact, which says
-    whether the model version passed, failed or was cancelled against which
-    builds; for the core check, ``compatibility-core``, which says the same
-    for the core version against both countries' builds, and which country
-    and step failed.
 
 ``report``
     Keep one open issue per country while its model check fails, and one for
@@ -57,7 +49,6 @@ import re
 import subprocess
 import sys
 import urllib.request
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence
 
@@ -72,7 +63,6 @@ CORE_ISSUE_TITLE = "policyengine-core compatibility check failed"
 CHECKS = ("all", "models", "core")
 #: Each country's pins the core check names in its branch, in this order.
 CORE_BRANCH_PINS = ("national_build", "local_area_build", "model_version")
-RECORD_SCHEMA_VERSION = 1
 OUTCOMES = ("passed", "failed", "cancelled")
 PYPI_TIMEOUT_SECONDS = 60
 
@@ -447,39 +437,6 @@ def outcome_of(
     return "failed", "pull_request"
 
 
-def result_record(
-    entry: Mapping[str, Any],
-    *,
-    outcome: str,
-    failed_step: Optional[str],
-    pull_request: Optional[str],
-    run_url: str,
-    checked_at: Optional[datetime] = None,
-) -> dict[str, Any]:
-    if outcome not in OUTCOMES:
-        raise ValueError(
-            f"The outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}."
-        )
-    moment = checked_at or datetime.now(UTC)
-    return {
-        "schema_version": RECORD_SCHEMA_VERSION,
-        "country": entry["country"],
-        "model_package": entry["model_package"],
-        "model_version": entry["model_version"],
-        "pinned_version": entry["pinned_version"],
-        "national_release": entry["national_release"],
-        "national_build": entry["national_build"],
-        "local_area_release": entry["local_area_release"],
-        "local_area_build": entry["local_area_build"],
-        "result": outcome,
-        "failed_step": failed_step if outcome == "failed" else None,
-        "branch": entry["branch"],
-        "pull_request": pull_request or None,
-        "run_url": run_url,
-        "checked_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
-
-
 def core_outcome_of(
     *,
     us_certify: str,
@@ -516,44 +473,6 @@ def core_outcome_of(
             return "failed", "setup", None
         return "failed", step, country
     raise AssertionError("unreachable: a stage did not succeed")
-
-
-def core_result_record(
-    entry: Mapping[str, Any],
-    *,
-    outcome: str,
-    failed_step: Optional[str],
-    failed_country: Optional[str],
-    pull_request: Optional[str],
-    run_url: str,
-    checked_at: Optional[datetime] = None,
-) -> dict[str, Any]:
-    """The ``compatibility-core`` result: one core version against both
-    countries' pinned builds and model versions."""
-
-    if outcome not in OUTCOMES:
-        raise ValueError(
-            f"The outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}."
-        )
-    moment = checked_at or datetime.now(UTC)
-    failed = outcome == "failed"
-    return {
-        "schema_version": RECORD_SCHEMA_VERSION,
-        "kind": "core",
-        "core_package": entry["core_package"],
-        "core_version": entry["core_version"],
-        "pinned_core_version": entry["pinned_core_version"],
-        "countries": {
-            country: dict(entry["countries"][country]) for country in COUNTRIES
-        },
-        "result": outcome,
-        "failed_step": failed_step if failed else None,
-        "failed_country": failed_country if failed else None,
-        "branch": entry["branch"],
-        "pull_request": pull_request or None,
-        "run_url": run_url,
-        "checked_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
 
 
 # ── The failure issue ─────────────────────────────────────────────────────
@@ -930,33 +849,6 @@ def _is_core(entry: Mapping[str, Any]) -> bool:
     return entry.get("kind") == "core"
 
 
-def _cmd_record(args: argparse.Namespace) -> int:
-    entry = json.loads(args.entry)
-    if _is_core(entry):
-        outcome, failed_step, failed_country = _core_outcome(args)
-        record = core_result_record(
-            entry,
-            outcome=outcome,
-            failed_step=failed_step,
-            failed_country=failed_country,
-            pull_request=args.pull_request,
-            run_url=args.run_url,
-        )
-    else:
-        outcome, failed_step = _outcome(args)
-        record = result_record(
-            entry,
-            outcome=outcome,
-            failed_step=failed_step,
-            pull_request=args.pull_request,
-            run_url=args.run_url,
-        )
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    return 0
-
-
 def _cmd_report(args: argparse.Namespace) -> int:
     entry = json.loads(args.entry)
     if _is_core(entry):
@@ -1061,11 +953,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     plan.add_argument("--github-output", help="Append the outputs to this file")
     plan.set_defaults(handler=_cmd_plan)
 
-    record = commands.add_parser("record", help="Write one country's result file")
-    _add_outcome_options(record)
-    record.add_argument("--out", required=True)
-    record.set_defaults(handler=_cmd_record)
-
     report_command = commands.add_parser(
         "report", help="Open, update or close the country's failure issue"
     )
@@ -1088,7 +975,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     args = parser.parse_args(argv)
     if (
-        args.command in ("record", "report")
+        args.command == "report"
         and args.outcome is None
         and (args.certify_outcome is None and args.pull_request_outcome is None)
     ):
