@@ -243,12 +243,6 @@ release against both countries' pinned builds and model versions.
   <version> for both countries' pinned builds", whose body holds both
   countries' `certify-build` bodies. A person reviews and merges it as in
   Step 3, for each country.
-- For each country it checks, a run uploads a `compatibility-<country>`
-  result file: the model version, the builds, whether the run passed,
-  failed or was cancelled, and the pull request. A core check uploads a
-  `compatibility-core` result file: the core version, the pinned core
-  version, both countries' model versions and builds, the result, the step
-  and country that failed, and the pull request.
 - A failure opens or comments on the issue "Model compatibility check
   failed: US" (or UK); the next pass closes it, and a cancelled run leaves
   it as it is. A certification step that runs longer than 270 minutes fails

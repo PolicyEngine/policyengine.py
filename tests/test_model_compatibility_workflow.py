@@ -669,128 +669,6 @@ def test_outcome_of_a_run_from_its_steps_and_the_job(
     assert script.outcome_of(certify, pull_request, job_status) == expected
 
 
-# ── The result file each run uploads per country ──────────────────────────
-
-
-def test_record_writes_the_result_a_later_drift_run_reads(tmp_path):
-    script = load_script()
-    entry = script.plan_countries(
-        make_bundle(),
-        countries=["us"],
-        model_version="2.150.0",
-        newest_version=newest_versions(),
-        pull_request_exists=no_pull_requests,
-    )[0]
-    out = tmp_path / "compatibility-us.json"
-
-    exit_code = script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--outcome",
-            "passed",
-            "--pull-request",
-            "https://github.com/PolicyEngine/policyengine.py/pull/900",
-            "--run-url",
-            "https://github.com/PolicyEngine/policyengine.py/actions/runs/1",
-            "--out",
-            str(out),
-        ]
-    )
-
-    assert exit_code == 0
-    record = json.loads(out.read_text())
-    assert record["schema_version"] == 1
-    assert record["country"] == "us"
-    assert record["model_package"] == "policyengine-us"
-    assert record["model_version"] == "2.150.0"
-    assert record["pinned_version"] == "2.2.2"
-    assert record["national_build"] == "populace-us-2024-spm-20260915"
-    assert record["local_area_build"] == (
-        "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
-    )
-    assert record["result"] == "passed"
-    assert record["failed_step"] is None
-    assert (
-        record["branch"]
-        == "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
-    )
-    assert record["pull_request"] == (
-        "https://github.com/PolicyEngine/policyengine.py/pull/900"
-    )
-    assert record["run_url"].endswith("/actions/runs/1")
-    assert record["checked_at"].endswith("Z")
-
-
-def test_record_names_the_step_that_failed(tmp_path):
-    script = load_script()
-    entry = script.plan_countries(
-        make_bundle(),
-        countries=["uk"],
-        model_version="2.180.0",
-        newest_version=newest_versions(),
-        pull_request_exists=no_pull_requests,
-    )[0]
-    out = tmp_path / "compatibility-uk.json"
-
-    script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--outcome",
-            "failed",
-            "--failed-step",
-            "certification",
-            "--run-url",
-            "https://github.com/PolicyEngine/policyengine.py/actions/runs/2",
-            "--out",
-            str(out),
-        ]
-    )
-
-    record = json.loads(out.read_text())
-    assert record["result"] == "failed"
-    assert record["failed_step"] == "certification"
-    assert record["pull_request"] is None
-
-
-def test_record_marks_a_cancelled_run_as_cancelled(tmp_path):
-    script = load_script()
-    entry = script.plan_countries(
-        make_bundle(),
-        countries=["us"],
-        model_version="2.150.0",
-        newest_version=newest_versions(),
-        pull_request_exists=no_pull_requests,
-    )[0]
-    out = tmp_path / "compatibility-us.json"
-
-    exit_code = script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--certify-outcome",
-            "skipped",
-            "--pull-request-outcome",
-            "skipped",
-            "--job-status",
-            "cancelled",
-            "--run-url",
-            "https://github.com/PolicyEngine/policyengine.py/actions/runs/4",
-            "--out",
-            str(out),
-        ]
-    )
-
-    assert exit_code == 0
-    record = json.loads(out.read_text())
-    assert record["result"] == "cancelled"
-    assert record["failed_step"] is None
-
-
 # ── The failure issue ─────────────────────────────────────────────────────
 
 
@@ -938,6 +816,75 @@ def test_a_cancelled_run_leaves_the_issue_alone():
     assert issues.calls == []
 
 
+def report_command_calls(script, monkeypatch, *outcome_options):
+    """The issue calls the report command makes for a UK model check."""
+
+    issues = FakeIssues()
+    monkeypatch.setattr(script, "GitHubIssues", lambda: issues)
+    exit_code = script.main(
+        [
+            "report",
+            "--entry",
+            json.dumps(make_entry(script, "uk", "2.180.0")),
+            *outcome_options,
+            "--run-url",
+            RUN_URL,
+            "--repository",
+            REPOSITORY,
+        ]
+    )
+    assert exit_code == 0
+    return issues.calls
+
+
+@pytest.mark.parametrize(
+    "outcome_options",
+    [
+        # The issue step passes the steps' outcomes.
+        [
+            "--certify-outcome",
+            "failure",
+            "--pull-request-outcome",
+            "skipped",
+            "--job-status",
+            "failure",
+            "--pull-request",
+            "",
+        ],
+        # The command also takes the result itself, in place of the outcomes.
+        ["--outcome", "failed", "--failed-step", "certification"],
+    ],
+    ids=["step outcomes", "named outcome"],
+)
+def test_the_report_command_reads_a_model_checks_failure(monkeypatch, outcome_options):
+    calls = report_command_calls(load_script(), monkeypatch, *outcome_options)
+
+    listed, created = calls
+    assert listed == ("list", REPOSITORY)
+    action, repository, title, body = created
+    assert (action, repository) == ("create", REPOSITORY)
+    assert title == "Model compatibility check failed: UK"
+    assert "policyengine-uk 2.180.0" in body
+    assert "Failed step: certification" in body
+    assert RUN_URL in body
+
+
+def test_the_report_command_makes_no_issue_call_for_a_cancelled_run(monkeypatch):
+    # Cancelled during setup, so both steps were skipped.
+    calls = report_command_calls(
+        load_script(),
+        monkeypatch,
+        "--certify-outcome",
+        "skipped",
+        "--pull-request-outcome",
+        "skipped",
+        "--job-status",
+        "cancelled",
+    )
+
+    assert calls == []
+
+
 # ── The workflow file ─────────────────────────────────────────────────────
 
 
@@ -1033,9 +980,9 @@ def test_the_check_job_runs_once_per_planned_country():
 
 
 def test_a_check_that_runs_too_long_fails_its_step_before_the_job_limit():
-    """GitHub cancels a job that reaches its own time limit, which would be
-    recorded as cancelled and leave the issue alone. A step that reaches its
-    limit fails instead, and the result and issue steps still have time."""
+    """GitHub cancels a job that reaches its own time limit, and the issue
+    step leaves the issue alone after a cancelled job. A step that reaches its
+    limit fails instead, and the issue step still has time."""
 
     check = workflow()["jobs"]["check"]
     certify = step_running(check, "scripts/bundle.py certify-build")
@@ -1228,7 +1175,7 @@ def test_the_app_token_is_made_after_certification_for_the_push_only():
     pull_request = step_running(check, "gh pr create")
     script = pull_request["run"]
 
-    # Checked out first, so the result and issue steps always have the script.
+    # Checked out first, so the issue step always has the script.
     assert steps.index(checkout) == 0
     assert checkout["with"].get("persist-credentials") is False
     assert "token" not in checkout["with"]
@@ -1340,29 +1287,58 @@ def test_the_pull_request_step_needs_one_body_and_one_list_of_changed_files(
     assert outputs == ""
 
 
-def test_every_run_records_and_reports_its_result():
+def test_every_run_reports_its_result():
     check = workflow()["jobs"]["check"]
-    record = step_running(check, "scripts/compatibility_workflow.py record")
-    upload = next(
-        step
-        for step in steps_of(check)
-        if step.get("uses", "").startswith("actions/upload-artifact@")
-    )
     report = step_running(check, "scripts/compatibility_workflow.py report")
 
-    for step in (record, upload, report):
-        assert step["if"] == "always()", step.get("name")
-    assert upload["with"]["name"] == "compatibility-${{ matrix.country }}"
+    assert report["if"] == "always()"
     assert report["env"]["GH_TOKEN"] == "${{ github.token }}"
-    for step in (record, report):
-        assert step["env"]["ENTRY"] == "${{ toJSON(matrix) }}"
-        assert "steps.certify.outcome" in step["env"]["CERTIFY_OUTCOME"]
-        assert "steps.pull-request.outcome" in step["env"]["PULL_REQUEST_OUTCOME"]
-        # A cancelled job is recorded as cancelled, whichever step it stopped.
-        assert step["env"].get("JOB_STATUS") == "${{ job.status }}"
-        assert '--job-status "$JOB_STATUS"' in step["run"]
-        # The runner's own Python, in case the setup-python step failed.
-        assert "python3 scripts/compatibility_workflow.py" in step["run"]
+    assert report["env"]["ENTRY"] == "${{ toJSON(matrix) }}"
+    assert "steps.certify.outcome" in report["env"]["CERTIFY_OUTCOME"]
+    assert "steps.pull-request.outcome" in report["env"]["PULL_REQUEST_OUTCOME"]
+    # A cancelled job counts as cancelled, whichever step it stopped.
+    assert report["env"].get("JOB_STATUS") == "${{ job.status }}"
+    assert '--job-status "$JOB_STATUS"' in report["run"]
+    # The runner's own Python, in case the setup-python step failed.
+    assert "python3 scripts/compatibility_workflow.py" in report["run"]
+
+
+def test_no_run_writes_or_uploads_a_result_file():
+    """Nothing reads such a file: the issue step reads the steps' outcomes."""
+
+    result_file_steps = [
+        (job_name, step.get("name"))
+        for job_name, job in workflow()["jobs"].items()
+        for step in steps_of(job)
+        if step.get("uses", "").startswith("actions/upload-artifact")
+        or "scripts/compatibility_workflow.py record" in step.get("run", "")
+    ]
+
+    assert result_file_steps == []
+
+
+def test_the_script_has_no_record_command(tmp_path, capsys):
+    script = load_script()
+    out = tmp_path / "compatibility-us.json"
+
+    with pytest.raises(SystemExit) as stopped:
+        script.main(
+            [
+                "record",
+                "--entry",
+                json.dumps(make_entry(script)),
+                "--outcome",
+                "passed",
+                "--run-url",
+                RUN_URL,
+                "--out",
+                str(out),
+            ]
+        )
+
+    assert stopped.value.code == 2
+    assert "invalid choice: 'record'" in capsys.readouterr().err
+    assert not out.exists()
 
 
 # ── The core check: the newest policyengine-core against both countries ────
@@ -1805,57 +1781,6 @@ def test_core_outcome_of_a_run_names_the_country_and_step_that_failed(
     assert script.core_outcome_of(**steps) == expected
 
 
-def test_core_record_writes_one_result_for_both_countries(tmp_path):
-    script = load_script()
-    entry = make_core_entry(script)
-    out = tmp_path / "compatibility" / "compatibility-core.json"
-
-    exit_code = script.main(
-        [
-            "record",
-            "--entry",
-            json.dumps(entry),
-            "--us-certify-outcome",
-            "success",
-            "--us-commit-outcome",
-            "success",
-            "--uk-certify-outcome",
-            "failure",
-            "--uk-commit-outcome",
-            "skipped",
-            "--pull-request-outcome",
-            "skipped",
-            "--job-status",
-            "failure",
-            "--pull-request",
-            "",
-            "--run-url",
-            RUN_URL,
-            "--out",
-            str(out),
-        ]
-    )
-
-    assert exit_code == 0
-    record = json.loads(out.read_text())
-    checked_at = record.pop("checked_at")
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", checked_at)
-    assert record == {
-        "schema_version": 1,
-        "kind": "core",
-        "core_package": "policyengine-core",
-        "core_version": "3.47.0",
-        "pinned_core_version": "3.34.10",
-        "countries": PINNED_COUNTRIES,
-        "result": "failed",
-        "failed_step": "certification",
-        "failed_country": "uk",
-        "branch": entry["branch"],
-        "pull_request": None,
-        "run_url": RUN_URL,
-    }
-
-
 CORE_ISSUE = "policyengine-core compatibility check failed"
 
 
@@ -2074,7 +1999,7 @@ def test_a_core_check_that_runs_too_long_fails_its_step_before_the_job_limit():
     ]
 
     assert all(isinstance(limit, int) for limit in limits), limits
-    # Both checks, the setup and the result steps fit in the job's limit.
+    # Both checks, the setup and the issue step fit in the job's limit.
     assert sum(limits) <= job["timeout-minutes"] - 30
 
 
@@ -2277,24 +2202,14 @@ def test_the_core_job_frees_disk_space_before_installing():
     assert "--frozen" in install["run"]
 
 
-def test_every_core_run_records_and_reports_its_result(tmp_path):
+def test_every_core_run_reports_its_result(monkeypatch):
     script = load_script()
     job = core_job()
-    record = step_running(job, "scripts/compatibility_workflow.py record")
-    upload = next(
-        step
-        for step in steps_of(job)
-        if step.get("uses", "").startswith("actions/upload-artifact@")
-    )
     report = step_running(job, "scripts/compatibility_workflow.py report")
 
-    for step in (record, upload, report):
-        assert step["if"] == "always()", step.get("name")
-    assert upload["with"]["name"] == "compatibility-core"
-    assert upload["with"]["path"] == (
-        "${{ runner.temp }}/compatibility/compatibility-core.json"
-    )
+    assert report["if"] == "always()"
     assert report["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert report["env"]["ENTRY"] == "${{ needs.plan.outputs.core_entry }}"
     expected_outcomes = {
         "US_CERTIFY_OUTCOME": "${{ steps.certify-us.outcome }}",
         "US_COMMIT_OUTCOME": "${{ steps.commit-us.outcome }}",
@@ -2304,13 +2219,11 @@ def test_every_core_run_records_and_reports_its_result(tmp_path):
         "JOB_STATUS": "${{ job.status }}",
         "PULL_REQUEST": "${{ steps.pull-request.outputs.url }}",
     }
-    for step in (record, report):
-        assert step["env"]["ENTRY"] == "${{ needs.plan.outputs.core_entry }}"
-        for name, expression in expected_outcomes.items():
-            assert step["env"][name] == expression, (step.get("name"), name)
-        assert "python3 scripts/compatibility_workflow.py" in step["run"]
+    for name, expression in expected_outcomes.items():
+        assert report["env"][name] == expression, name
+    assert "python3 scripts/compatibility_workflow.py" in report["run"]
 
-    # The record step's options, with a failed UK check, are ones the script
+    # The issue step's options, with a failed UK check, are ones the script
     # reads.
     values = {
         "$ENTRY": json.dumps(make_core_entry(script)),
@@ -2321,21 +2234,21 @@ def test_every_core_run_records_and_reports_its_result(tmp_path):
         "$PULL_REQUEST_OUTCOME": "skipped",
         "$JOB_STATUS": "failure",
         "$PULL_REQUEST": "",
-        "$RUNNER_TEMP/compatibility/compatibility-core.json": str(
-            tmp_path / "compatibility-core.json"
-        ),
         "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}": RUN_URL,
+        "$GITHUB_REPOSITORY": REPOSITORY,
     }
-    words = shlex.split(record["run"].replace("\\\n", " "), posix=False)
+    words = shlex.split(report["run"].replace("\\\n", " "), posix=False)
     arguments = [
         values.get(word.strip('"'), word.strip('"'))
-        for word in words[words.index("record") :]
+        for word in words[words.index("report") :]
     ]
+    issues = FakeIssues()
+    monkeypatch.setattr(script, "GitHubIssues", lambda: issues)
 
     assert script.main(arguments) == 0
-    result = json.loads((tmp_path / "compatibility-core.json").read_text())
-    assert (result["result"], result["failed_step"], result["failed_country"]) == (
-        "failed",
-        "certification",
-        "uk",
-    )
+    listed, created = issues.calls
+    assert listed == ("list", REPOSITORY)
+    action, repository, title, body = created
+    assert (action, repository, title) == ("create", REPOSITORY, CORE_ISSUE)
+    assert "Failed step: certification (UK)" in body
+    assert RUN_URL in body
