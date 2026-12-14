@@ -851,7 +851,7 @@ def report_command_calls(script, monkeypatch, *outcome_options):
             "--pull-request",
             "",
         ],
-        # A run by hand can name the result itself.
+        # The command also takes the result itself, in place of the outcomes.
         ["--outcome", "failed", "--failed-step", "certification"],
     ],
     ids=["step outcomes", "named outcome"],
