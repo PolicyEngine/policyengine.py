@@ -1068,12 +1068,10 @@ def test_the_refusal_names_the_file_and_what_it_may_lack(tmp_path):
     mapped=st.booleans(),
 )
 def test_load_datasets_reads_each_year_file_once(stems, years, mapped):
-    """Read each year file once, including its renames record.
+    """Call ``load()`` once and open one entity-table store per year file.
 
-    ``PolicyEngineUSDataset`` loads a year file when it is built with only a
-    filepath, so a further ``load()`` would read every table and the renames
-    record a second time. The stamp and record checks read with h5py, so each
-    ``pd.HDFStore`` opened here is a read of a year file's tables.
+    Each loaded dataset must retain its empty or populated renames record.
+    Stamp validation and loading both read that record with h5py.
     """
     record = dict(LEGACY_INPUT_RENAMES) if mapped else {}
     real_load, real_store = PolicyEngineUSDataset.load, pd.HDFStore

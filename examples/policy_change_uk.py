@@ -8,7 +8,7 @@ This script demonstrates:
 5. Using quantile filters for decile-based analysis
 6. Visualising results with Plotly
 
-Run: python examples/policy_change.py
+Run: python examples/policy_change_uk.py
 """
 
 import datetime

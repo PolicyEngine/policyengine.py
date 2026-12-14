@@ -6,7 +6,7 @@ This script demonstrates:
 3. Using Aggregate to calculate statistics within income deciles using quantile filters
 4. Visualising results with Plotly
 
-Run: python examples/income_bands.py
+Run: python examples/income_bands_uk.py
 """
 
 from pathlib import Path

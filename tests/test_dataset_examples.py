@@ -47,24 +47,16 @@ def test_readme_dataset_loads_once(uk_test_dataset, tmp_path):
 def test_example_does_not_reload_dataset(example):
     """Check the examples without running their full simulations."""
     tree = ast.parse((ROOT / "examples" / example).read_text())
+    assert f"python examples/{example}" in ast.get_docstring(tree)
     constructors = {"PolicyEngineUKDataset", "PolicyEngineUSDataset"}
-    checked = set()
-    for function in tree.body:
-        if not isinstance(function, ast.FunctionDef):
+    has_file_dataset = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
             continue
-        reloads = set()
-        for node in ast.walk(function):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-                call = node.value
-                if ast.unparse(call.func) not in constructors:
-                    continue
-                keywords = {kw.arg for kw in call.keywords}
-                if "filepath" in keywords and "data" not in keywords:
-                    checked.add(node.lineno)
-                    reloads.add(f"{ast.unparse(node.targets[0])}.load")
-        for node in ast.walk(function):
-            if isinstance(node, ast.Call):
-                assert ast.unparse(node.func) not in reloads, (
-                    f"Redundant load on line {node.lineno}"
-                )
-    assert checked, "Expected a dataset constructed with a filepath"
+        if isinstance(node.func, ast.Attribute):
+            assert node.func.attr != "load", f"Redundant load on line {node.lineno}"
+        elif isinstance(node.func, ast.Name) and node.func.id in constructors:
+            keywords = {kw.arg for kw in node.keywords}
+            if "filepath" in keywords and "data" not in keywords:
+                has_file_dataset = True
+    assert has_file_dataset, "Expected a dataset constructed with a filepath"
