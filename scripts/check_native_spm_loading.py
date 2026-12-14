@@ -78,37 +78,45 @@ def main() -> None:
 
     # Import the producer read-only. This path contains Microcosm only, so
     # installed-wrapper source ownership remains independently verifiable.
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(args.producer_src.resolve(strict=True)))
-    helper = (
-        Path(__file__).resolve().parents[1]
-        / "tests"
-        / "fixtures"
-        / "spm_development.py"
-    )
-    spec = importlib.util.spec_from_file_location("spm_qualification_bootstrap", helper)
-    bootstrap = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bootstrap)
-    bootstrap.activate_spm_development_manifest(args.development_manifest)
-
-    from microcosm.data.source_enrichment import run_native_loader_compatibility
-
-    before = sha256_file(args.candidate_h5)
+    original_path = sys.path
+    original_bytecode_setting = sys.dont_write_bytecode
     try:
-        receipt = run_native_loader_compatibility(
-            args.candidate_h5,
-            require_wheels=True,
-            compatibility_wheels=tuple(args.wheel),
+        sys.dont_write_bytecode = True
+        sys.path = [str(args.producer_src.resolve(strict=True)), *original_path]
+        helper = (
+            Path(__file__).resolve().parents[1]
+            / "tests"
+            / "fixtures"
+            / "spm_development.py"
         )
-        weight_check = (
-            check_derived_weights(args.candidate_h5)
-            if args.check_derived_weights
-            else None
+        spec = importlib.util.spec_from_file_location(
+            "spm_qualification_bootstrap", helper
         )
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        bootstrap.activate_spm_development_manifest(args.development_manifest)
+
+        from microcosm.data.source_enrichment import run_native_loader_compatibility
+
+        before = sha256_file(args.candidate_h5)
+        try:
+            receipt = run_native_loader_compatibility(
+                args.candidate_h5,
+                require_wheels=True,
+                compatibility_wheels=tuple(args.wheel),
+            )
+            weight_check = (
+                check_derived_weights(args.candidate_h5)
+                if args.check_derived_weights
+                else None
+            )
+        finally:
+            after = sha256_file(args.candidate_h5)
+            if after != before:
+                raise RuntimeError("Native candidate H5 changed during qualification")
     finally:
-        after = sha256_file(args.candidate_h5)
-        if after != before:
-            raise RuntimeError("Native candidate H5 changed during qualification")
+        sys.path = original_path
+        sys.dont_write_bytecode = original_bytecode_setting
     report = {
         "scope": "read_only_native_input_qualification",
         "data_certification": "not_certified",

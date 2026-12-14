@@ -17,18 +17,18 @@
         "schema:name": "PolicyEngine",
         "schema:url": "https://policyengine.org"
       },
-      "schema:description": "TRACE TRO for certified runtime bundle us-6.3.2 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
+      "schema:description": "TRACE TRO for certified runtime bundle us-6.28.1 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
       "schema:name": "policyengine us certified bundle TRO",
       "trov:createdWith": {
         "@type": "schema:SoftwareApplication",
         "schema:name": "policyengine",
-        "schema:softwareVersion": "6.3.2"
+        "schema:softwareVersion": "6.28.1"
       },
       "trov:hasArrangement": [
         {
           "@id": "arrangement/1",
           "@type": "trov:ArtifactArrangement",
-          "rdfs:comment": "Certified arrangement for bundle us-6.3.2.",
+          "rdfs:comment": "Certified arrangement for bundle us-6.28.1.",
           "trov:hasArtifactLocation": [
             {
               "@id": "arrangement/1/location/bundle_manifest",
@@ -44,7 +44,7 @@
               "trov:hasArtifact": {
                 "@id": "composition/1/artifact/data_release_manifest"
               },
-              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-us/resolve/populace-us-2024-spm-20260915/releases/populace-us-2024-spm-20260915/release_manifest.json"
+              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-us/resolve/0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/release_manifest.json"
             },
             {
               "@id": "arrangement/1/location/dataset",
@@ -52,7 +52,7 @@
               "trov:hasArtifact": {
                 "@id": "composition/1/artifact/dataset"
               },
-              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-us/resolve/populace-us-2024-spm-20260915/populace_us_2024.h5"
+              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-us/resolve/0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/populace_us_2024.h5"
             },
             {
               "@id": "arrangement/1/location/model_wheel",
@@ -60,7 +60,7 @@
               "trov:hasArtifact": {
                 "@id": "composition/1/artifact/model_wheel"
               },
-              "trov:hasLocation": "https://files.pythonhosted.org/packages/5e/09/86ac3968d2a18e28fce3ba1186fc21728e9f299b96a806d6f204f1e0aaed/policyengine_us-2.2.1-py3-none-any.whl"
+              "trov:hasLocation": "https://files.pythonhosted.org/packages/b2/d6/1dc660c43ab27c602eed5a8340ecbb7d474ebc7376018445aac05e00da4b/policyengine_us-2.2.3-py3-none-any.whl"
             }
           ]
         }
@@ -74,14 +74,14 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for us",
             "trov:mimeType": "application/json",
-            "trov:sha256": "323b86d959539ed3fbde416387d136161e58483d8f7b6c7b9dc47936e3e18f9b"
+            "trov:sha256": "9b291efa0b5d8fcbcd7798483ccc5f0418ec6515c1e1e7737e8e094f2dc849dc"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
             "@type": "trov:ResearchArtifact",
             "schema:name": "microcosm-data release manifest 0.1.0",
             "trov:mimeType": "application/json",
-            "trov:sha256": "d5c9e2a33d097294af60a816fafb1bdcfbbd81cdda70ae4637daceb829dedc01"
+            "trov:sha256": "9215dc9e36b80e254704bf6d2833a1c9c8a33f88a889fab62290001f07083b5e"
           },
           {
             "@id": "composition/1/artifact/dataset",
@@ -93,15 +93,15 @@
           {
             "@id": "composition/1/artifact/model_wheel",
             "@type": "trov:ResearchArtifact",
-            "schema:name": "policyengine-us==2.2.1 wheel",
+            "schema:name": "policyengine-us==2.2.3 wheel",
             "trov:mimeType": "application/zip",
-            "trov:sha256": "0993a6c73fcdfbe171a796aca9d302741bd8e00ab83388ad81c15a08740318c6"
+            "trov:sha256": "5ad424c82535f7bdc03f615e673035bb839f1eb2ecdf55dd2eaee68f9198d35a"
           }
         ],
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "d7ecd868e200c681d97acb264562877d2f86cb9820e2cee5e48b5f3426cae693"
+          "trov:sha256": "d24ca80a41f89a59048486f5f7f1865be876c08347f6663d79cdb4934d53786e"
         }
       },
       "trov:hasPerformance": {
@@ -109,11 +109,13 @@
         "@type": "trov:TransparentResearchPerformance",
         "pe:builtWithModelVersion": "2.2.1",
         "pe:certifiedBy": "policyengine.py bundle certification",
-        "pe:certifiedForModelVersion": "2.2.1",
-        "pe:compatibilityBasis": "built_with_model_package",
+        "pe:certifiedForCoreVersion": "3.43.0",
+        "pe:certifiedForModelVersion": "2.2.3",
+        "pe:compatibilityBasis": "compatibility_checked_exact_pair",
+        "pe:coreBinding": "certified",
         "pe:dataBuildId": "populace-us-2024-spm-20260915",
         "pe:emittedIn": "repository-bundle",
-        "rdfs:comment": "Certification of build populace-us-2024-spm-20260915 for policyengine-us 2.2.1.",
+        "rdfs:comment": "Certification of build populace-us-2024-spm-20260915 for policyengine-us 2.2.3.",
         "trov:accessedArrangement": {
           "@id": "arrangement/1"
         },

@@ -1,0 +1,1104 @@
+#!/usr/bin/env python3
+"""Steps of the model compatibility workflow that are more than one command.
+
+``.github/workflows/check-model-compatibility.yaml`` runs on Tuesdays and
+Fridays, and by hand for a named model or core version. It checks each
+country's newest model release (the model check) and the newest
+``policyengine-core`` release against both countries' pinned builds and model
+versions (the core check). It uses four commands:
+
+``plan``
+    For each country, choose the model version to check: the newest
+    ``policyengine-us`` or ``policyengine-uk`` release on PyPI, or the
+    version named by hand. Leave out a country whose version the bundle
+    already pins, or whose version already has a certification pull request
+    or a pushed branch without one.
+    A country whose lookup fails is named in the ``unplanned`` output, and
+    the other country is still checked.
+    Write the remaining countries as the check job's matrix, each with the
+    national and local-area Microcosm builds the bundle pins and the branch
+    ``certify/<country>/<national build>/<local-area build>/<model package>-<version>``.
+    Choose the core version the same way, as the ``core_entry`` output: the
+    newest ``policyengine-core`` release, or the one named by hand, with
+    both countries' pinned model versions and builds and the branch
+    ``certify/core/policyengine-core-<version>/<digest of those six pins>``.
+    A failed core lookup is named ``core`` in ``unplanned``, and the model
+    checks still run. ``--check models`` or ``--check core`` plans one kind.
+
+``record``
+    Write one run's result: for a country's model check, the file the
+    workflow uploads as the ``compatibility-<country>`` artifact, which says
+    whether the model version passed, failed or was cancelled against which
+    builds; for the core check, ``compatibility-core``, which says the same
+    for the core version against both countries' builds, and which country
+    and step failed.
+
+``report``
+    Keep one open issue per country while its model check fails, and one for
+    the core check: open it on the first failure, comment on it at each
+    later failure, and close it when a run passes. A cancelled run changes
+    nothing.
+
+``core-body``
+    Write the core check's pull request body: the core versions and the six
+    pins, then each country's ``certify-build`` body.
+
+It reads only the bundle manifest, PyPI and GitHub (through ``gh`` and
+``git ls-remote``), so it runs without installing .py.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUNDLE_PATH = REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest.json"
+COUNTRIES = ("us", "uk")
+COUNTRY_LABELS = {"us": "US", "uk": "UK"}
+BRANCH_PREFIX = "certify"
+ISSUE_TITLE = "Model compatibility check failed: {label}"
+CORE_PACKAGE = "policyengine-core"
+CORE_ISSUE_TITLE = "policyengine-core compatibility check failed"
+CHECKS = ("all", "models", "core")
+#: Each country's pins the core check names in its branch, in this order.
+CORE_BRANCH_PINS = ("national_build", "local_area_build", "model_version")
+RECORD_SCHEMA_VERSION = 1
+OUTCOMES = ("passed", "failed", "cancelled")
+PYPI_TIMEOUT_SECONDS = 60
+
+_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_RELEASE_PATH = re.compile(r"/releases/([^/]+)/([^/]+)/release_manifest\.json$")
+
+
+def _check_version(version: Optional[str], kind: str = "model") -> str:
+    if not version or not _VERSION.fullmatch(version):
+        raise ValueError(
+            f"The {kind} version {version!r} is not a plain release number such as 2.150.0."
+        )
+    return version
+
+
+def _check_name(kind: str, value: str) -> str:
+    if not _NAME.fullmatch(value) or ".." in value:
+        raise ValueError(f"The {kind} {value!r} is not a plain name.")
+    return value
+
+
+def release_and_build(manifest_uri: str) -> tuple[str, str]:
+    """The release and build names in a build's ``release_manifest.json`` address."""
+
+    match = _RELEASE_PATH.search(manifest_uri)
+    if match is None:
+        raise ValueError(
+            f"{manifest_uri!r} is not a Microcosm build's release_manifest.json address."
+        )
+    release, build = match.groups()
+    return _check_name("release", release), _check_name("build", build)
+
+
+def certification_branch(
+    country: str,
+    national_build: str,
+    local_area_build: str,
+    model_package: str,
+    model_version: str,
+) -> str:
+    """The branch for one check of a model version against both pinned builds.
+
+    It names both builds, so a version already checked is checked again once a
+    new national or local-area build is pinned.
+    """
+
+    return (
+        f"{BRANCH_PREFIX}/{country}/{national_build}/{local_area_build}/"
+        f"{model_package}-{model_version}"
+    )
+
+
+def plan_countries(
+    bundle: Mapping[str, Any],
+    *,
+    countries: Sequence[str],
+    model_version: Optional[str],
+    newest_version: Callable[[str], str],
+    pull_request_exists: Callable[[str], bool],
+    branch_exists: Optional[Callable[[str], bool]] = None,
+) -> list[dict[str, Any]]:
+    """One entry per country: what to check, or why the country is left out.
+
+    ``model_version`` names the version to check by hand; it needs exactly one
+    country, because the US and UK models are versioned separately. Without
+    it, each country checks ``newest_version(<model package>)``.
+
+    A country whose lookup fails gets an entry with the action ``error`` and
+    the error as its reason; the other country is still planned.
+
+    A version is left out when its branch already has a pull request, or when
+    ``branch_exists`` says the branch was pushed without one (a run whose
+    pull request step failed after the push): the push would fail, so the
+    version waits until someone opens that pull request or deletes the branch.
+    """
+
+    unknown = [country for country in countries if country not in COUNTRIES]
+    if unknown or not countries:
+        raise ValueError(
+            f"Choose countries from {', '.join(COUNTRIES)}, not {unknown}."
+        )
+    if model_version is not None and len(countries) != 1:
+        raise ValueError("A named model version needs one country, not both.")
+    if model_version is not None:
+        _check_version(model_version)
+
+    entries = []
+    for country in countries:
+        try:
+            entries.append(
+                _plan_country(
+                    bundle,
+                    country,
+                    model_version=model_version,
+                    newest_version=newest_version,
+                    pull_request_exists=pull_request_exists,
+                    branch_exists=branch_exists,
+                )
+            )
+        except Exception as error:
+            # One country's lookup failing (PyPI, gh, git, its manifest entry)
+            # must not stop the other's check. The plan command names it, and
+            # the workflow fails the plan job after writing the matrix.
+            entries.append(
+                {
+                    "country": country,
+                    "action": "error",
+                    "reason": f"{type(error).__name__}: {error}",
+                }
+            )
+    return entries
+
+
+def _pinned_builds(bundle: Mapping[str, Any], country: str) -> dict[str, str]:
+    """The national and local-area release and build the bundle pins."""
+
+    release = bundle["data_releases"][country]
+    national_release, national_build = release_and_build(
+        release["release_manifest_uri"]
+    )
+    if release.get("build_id") not in (None, national_build):
+        raise ValueError(
+            f"The {country} bundle pins build {release['build_id']!r} but its "
+            f"manifest address names {national_build!r}."
+        )
+    local_area_release, local_area_build = release_and_build(
+        release["regional_release_manifest_uri"]
+    )
+    return {
+        "national_release": national_release,
+        "national_build": national_build,
+        "local_area_release": local_area_release,
+        "local_area_build": local_area_build,
+    }
+
+
+def _plan_country(
+    bundle: Mapping[str, Any],
+    country: str,
+    *,
+    model_version: Optional[str],
+    newest_version: Callable[[str], str],
+    pull_request_exists: Callable[[str], bool],
+    branch_exists: Optional[Callable[[str], bool]],
+) -> dict[str, Any]:
+    model_package = _check_name(
+        "model package", bundle["countries"][country]["model_package"]
+    )
+    pinned_version = bundle["packages"][model_package]["version"]
+    version = _check_version(
+        model_version if model_version is not None else newest_version(model_package)
+    )
+    builds = _pinned_builds(bundle, country)
+    national_release = builds["national_release"]
+    national_build = builds["national_build"]
+    local_area_release = builds["local_area_release"]
+    local_area_build = builds["local_area_build"]
+    branch = certification_branch(
+        country, national_build, local_area_build, model_package, version
+    )
+
+    if version == pinned_version:
+        action, reason = "skip", "already_pinned"
+    elif pull_request_exists(branch):
+        action, reason = "skip", "pull_request_exists"
+    elif branch_exists is not None and branch_exists(branch):
+        action, reason = "skip", "branch_exists"
+    else:
+        action, reason = "check", None
+
+    return {
+        "country": country,
+        "model_package": model_package,
+        "pinned_version": pinned_version,
+        "model_version": version,
+        "national_release": national_release,
+        "national_build": national_build,
+        "local_area_release": local_area_release,
+        "local_area_build": local_area_build,
+        "branch": branch,
+        "action": action,
+        "reason": reason,
+    }
+
+
+def core_certification_branch(
+    core_version: str, pinned: Mapping[str, Mapping[str, str]]
+) -> str:
+    """The branch for one check of a core version against both countries' pins.
+
+    It ends in the first 12 hexadecimal characters of the SHA-256 of both
+    countries' pinned national build, local-area build and model version, so
+    a core version already checked is checked again once any of them changes.
+    ``core`` is not a country, so it never names a model check's branch.
+    """
+
+    pins = {
+        country: {name: pinned[country][name] for name in CORE_BRANCH_PINS}
+        for country in COUNTRIES
+    }
+    digest = hashlib.sha256(
+        json.dumps(pins, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()[:12]
+    return f"{BRANCH_PREFIX}/core/{CORE_PACKAGE}-{core_version}/{digest}"
+
+
+def plan_core(
+    bundle: Mapping[str, Any],
+    *,
+    core_version: Optional[str],
+    newest_version: Callable[[str], str],
+    pull_request_exists: Callable[[str], bool],
+    branch_exists: Optional[Callable[[str], bool]] = None,
+) -> dict[str, Any]:
+    """The core check's entry: what to check, or why it is left out.
+
+    ``core_version`` names the version to check by hand; without it the
+    check takes ``newest_version("policyengine-core")``. Both countries keep
+    their pinned model versions and builds. The version is left out when the
+    bundle pins it, its branch already has a pull request, or
+    ``branch_exists`` says the branch was pushed without one. A failed lookup
+    gives the action ``error`` with the error as its reason; a named version
+    that is not a plain release number is refused.
+    """
+
+    if core_version is not None:
+        _check_version(core_version, "core")
+    try:
+        return _plan_core(
+            bundle,
+            core_version=core_version,
+            newest_version=newest_version,
+            pull_request_exists=pull_request_exists,
+            branch_exists=branch_exists,
+        )
+    except Exception as error:
+        # As for a country: the model checks still run, and the plan job
+        # fails after writing its outputs.
+        return {
+            "kind": "core",
+            "action": "error",
+            "reason": f"{type(error).__name__}: {error}",
+        }
+
+
+def _plan_core(
+    bundle: Mapping[str, Any],
+    *,
+    core_version: Optional[str],
+    newest_version: Callable[[str], str],
+    pull_request_exists: Callable[[str], bool],
+    branch_exists: Optional[Callable[[str], bool]],
+) -> dict[str, Any]:
+    pinned_core = _check_version(bundle["packages"][CORE_PACKAGE]["version"], "core")
+    version = _check_version(
+        core_version if core_version is not None else newest_version(CORE_PACKAGE),
+        "core",
+    )
+    countries = {}
+    for country in COUNTRIES:
+        model_package = _check_name(
+            "model package", bundle["countries"][country]["model_package"]
+        )
+        countries[country] = {
+            "model_package": model_package,
+            "model_version": _check_version(
+                bundle["packages"][model_package]["version"]
+            ),
+            **_pinned_builds(bundle, country),
+        }
+    branch = core_certification_branch(version, countries)
+
+    if version == pinned_core:
+        action, reason = "skip", "already_pinned"
+    elif pull_request_exists(branch):
+        action, reason = "skip", "pull_request_exists"
+    elif branch_exists is not None and branch_exists(branch):
+        action, reason = "skip", "branch_exists"
+    else:
+        action, reason = "check", None
+
+    return {
+        "kind": "core",
+        "core_package": CORE_PACKAGE,
+        "core_version": version,
+        "pinned_core_version": pinned_core,
+        "countries": countries,
+        "branch": branch,
+        "action": action,
+        "reason": reason,
+    }
+
+
+def newest_pypi_version(package: str) -> str:
+    """The newest release of ``package`` on PyPI."""
+
+    url = f"https://pypi.org/pypi/{package}/json"
+    with urllib.request.urlopen(url, timeout=PYPI_TIMEOUT_SECONDS) as response:
+        return json.load(response)["info"]["version"]
+
+
+def pull_request_exists(repository: str, branch: str) -> bool:
+    """Whether any pull request, open or closed, comes from ``branch``.
+
+    ``head=<owner>:<branch>`` lists only this repository's pull requests, so
+    a fork's branch with the same name never counts.
+    """
+
+    owner = repository.split("/", 1)[0]
+    result = subprocess.run(
+        [
+            "gh",
+            "api",
+            "-X",
+            "GET",
+            f"repos/{repository}/pulls",
+            "-f",
+            f"head={owner}:{branch}",
+            "-f",
+            "state=all",
+            "--jq",
+            "length",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return int(result.stdout.strip() or 0) > 0
+
+
+def remote_branch_exists(branch: str) -> bool:
+    """Whether this checkout's ``origin`` has the branch ``branch``.
+
+    ``git ls-remote`` matches the end of each ref's name, so the listing is
+    compared with the full ref name.
+    """
+
+    ref = f"refs/heads/{branch}"
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-remote", "--heads", "origin", ref],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return any(line.split("\t", 1)[-1] == ref for line in result.stdout.splitlines())
+
+
+# ── Results ───────────────────────────────────────────────────────────────
+
+
+def outcome_of(
+    certify_outcome: str, pull_request_outcome: str, job_status: str = ""
+) -> tuple[str, Optional[str]]:
+    """``passed``, ``failed`` or ``cancelled``, and the step that failed.
+
+    A step's outcome is ``success``, ``failure``, ``cancelled`` or ``skipped``;
+    the job's status is ``success``, ``failure`` or ``cancelled``. A skipped
+    certification step means an earlier step (setup) failed, or the job was
+    cancelled before certification began. A skipped pull request step after
+    a passing check means the App token step failed.
+    """
+
+    if certify_outcome == "success" and pull_request_outcome == "success":
+        return "passed", None
+    if "cancelled" in (certify_outcome, pull_request_outcome, job_status):
+        return "cancelled", None
+    if certify_outcome == "failure":
+        return "failed", "certification"
+    if certify_outcome != "success":
+        return "failed", "setup"
+    return "failed", "pull_request"
+
+
+def result_record(
+    entry: Mapping[str, Any],
+    *,
+    outcome: str,
+    failed_step: Optional[str],
+    pull_request: Optional[str],
+    run_url: str,
+    checked_at: Optional[datetime] = None,
+) -> dict[str, Any]:
+    if outcome not in OUTCOMES:
+        raise ValueError(
+            f"The outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}."
+        )
+    moment = checked_at or datetime.now(UTC)
+    return {
+        "schema_version": RECORD_SCHEMA_VERSION,
+        "country": entry["country"],
+        "model_package": entry["model_package"],
+        "model_version": entry["model_version"],
+        "pinned_version": entry["pinned_version"],
+        "national_release": entry["national_release"],
+        "national_build": entry["national_build"],
+        "local_area_release": entry["local_area_release"],
+        "local_area_build": entry["local_area_build"],
+        "result": outcome,
+        "failed_step": failed_step if outcome == "failed" else None,
+        "branch": entry["branch"],
+        "pull_request": pull_request or None,
+        "run_url": run_url,
+        "checked_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def core_outcome_of(
+    *,
+    us_certify: str,
+    us_commit: str,
+    uk_certify: str,
+    uk_commit: str,
+    pull_request: str,
+    job_status: str = "",
+) -> tuple[str, Optional[str], Optional[str]]:
+    """``passed``, ``failed`` or ``cancelled`` for a core check, and the step
+    and country that failed.
+
+    The core job checks and commits the US, then the UK on top of it, then
+    opens the pull request. The first step that did not succeed failed; a
+    skipped first check means setup failed, and a skipped pull request step
+    after both commits means the App token step failed.
+    """
+
+    stages: list[tuple[Optional[str], str, str]] = [
+        ("us", "certification", us_certify),
+        ("us", "commit", us_commit),
+        ("uk", "certification", uk_certify),
+        ("uk", "commit", uk_commit),
+        (None, "pull_request", pull_request),
+    ]
+    if all(outcome == "success" for _, _, outcome in stages):
+        return "passed", None, None
+    if "cancelled" in (*(outcome for _, _, outcome in stages), job_status):
+        return "cancelled", None, None
+    for index, (country, step, outcome) in enumerate(stages):
+        if outcome == "success":
+            continue
+        if outcome != "failure" and index == 0:
+            return "failed", "setup", None
+        return "failed", step, country
+    raise AssertionError("unreachable: a stage did not succeed")
+
+
+def core_result_record(
+    entry: Mapping[str, Any],
+    *,
+    outcome: str,
+    failed_step: Optional[str],
+    failed_country: Optional[str],
+    pull_request: Optional[str],
+    run_url: str,
+    checked_at: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """The ``compatibility-core`` result: one core version against both
+    countries' pinned builds and model versions."""
+
+    if outcome not in OUTCOMES:
+        raise ValueError(
+            f"The outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}."
+        )
+    moment = checked_at or datetime.now(UTC)
+    failed = outcome == "failed"
+    return {
+        "schema_version": RECORD_SCHEMA_VERSION,
+        "kind": "core",
+        "core_package": entry["core_package"],
+        "core_version": entry["core_version"],
+        "pinned_core_version": entry["pinned_core_version"],
+        "countries": {
+            country: dict(entry["countries"][country]) for country in COUNTRIES
+        },
+        "result": outcome,
+        "failed_step": failed_step if failed else None,
+        "failed_country": failed_country if failed else None,
+        "branch": entry["branch"],
+        "pull_request": pull_request or None,
+        "run_url": run_url,
+        "checked_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+# ── The failure issue ─────────────────────────────────────────────────────
+
+
+class Issues(Protocol):
+    def list_open(self, repository: str) -> list[dict[str, Any]]: ...
+
+    def create(self, repository: str, title: str, body: str) -> None: ...
+
+    def comment(self, repository: str, number: int, body: str) -> None: ...
+
+    def close(self, repository: str, number: int, comment: str) -> None: ...
+
+
+class GitHubIssues:
+    """Issue calls through the ``gh`` command, authenticated by ``GH_TOKEN``."""
+
+    def _gh(self, *arguments: str) -> str:
+        return subprocess.run(
+            ["gh", *arguments], check=True, capture_output=True, text=True
+        ).stdout
+
+    def list_open(self, repository: str) -> list[dict[str, Any]]:
+        return json.loads(
+            self._gh(
+                "issue",
+                "list",
+                "--repo",
+                repository,
+                "--state",
+                "open",
+                "--limit",
+                "500",
+                "--json",
+                "number,title",
+            )
+        )
+
+    def create(self, repository: str, title: str, body: str) -> None:
+        self._gh(
+            "issue", "create", "--repo", repository, "--title", title, "--body", body
+        )
+
+    def comment(self, repository: str, number: int, body: str) -> None:
+        self._gh("issue", "comment", str(number), "--repo", repository, "--body", body)
+
+    def close(self, repository: str, number: int, comment: str) -> None:
+        self._gh(
+            "issue", "close", str(number), "--repo", repository, "--comment", comment
+        )
+
+
+def issue_title(country: str) -> str:
+    return ISSUE_TITLE.format(label=COUNTRY_LABELS[country])
+
+
+def _describe(entry: Mapping[str, Any]) -> list[str]:
+    return [
+        f"- Model: {entry['model_package']} {entry['model_version']} "
+        f"(the bundle pins {entry['pinned_version']})",
+        f"- National build: {entry['national_release']} / {entry['national_build']}",
+        f"- Local-area build: {entry['local_area_release']} / {entry['local_area_build']}",
+    ]
+
+
+def report(
+    entry: Mapping[str, Any],
+    *,
+    outcome: str,
+    failed_step: Optional[str],
+    run_url: str,
+    repository: str,
+    issues: Issues,
+    pull_request: Optional[str] = None,
+) -> None:
+    """Open, update or close the country's failure issue for one run's result.
+
+    A cancelled run says nothing about the model version, so it changes nothing.
+    """
+
+    if outcome == "cancelled":
+        return
+    title = issue_title(entry["country"])
+    matching = [
+        issue for issue in issues.list_open(repository) if issue["title"] == title
+    ]
+    label = COUNTRY_LABELS[entry["country"]]
+
+    if outcome == "passed":
+        lines = [
+            f"The {label} model compatibility check passed, so this issue is closed.",
+            "",
+            *_describe(entry),
+        ]
+        if pull_request:
+            lines.append(f"- Certification pull request: {pull_request}")
+        lines.append(f"- Run: {run_url}")
+        for issue in matching:
+            issues.close(repository, issue["number"], "\n".join(lines))
+        return
+
+    lines = [
+        f"The {label} model compatibility check failed.",
+        "",
+        *_describe(entry),
+        f"- Failed step: {failed_step or 'unknown'}",
+        f"- Run: {run_url}",
+    ]
+    if matching:
+        issues.comment(repository, matching[0]["number"], "\n".join(lines))
+        return
+    lines += [
+        "",
+        "The check-model-compatibility workflow comments here at each later "
+        "failure and closes this issue when a run passes.",
+    ]
+    issues.create(repository, title, "\n".join(lines))
+
+
+def _describe_core(entry: Mapping[str, Any]) -> list[str]:
+    lines = [
+        f"- Core: {entry['core_package']} {entry['core_version']} "
+        f"(the bundle pins {entry['pinned_core_version']})",
+    ]
+    for country in COUNTRIES:
+        pinned = entry["countries"][country]
+        lines.append(
+            f"- {COUNTRY_LABELS[country]}: {pinned['model_package']} "
+            f"{pinned['model_version']}; national build "
+            f"{pinned['national_release']} / {pinned['national_build']}; "
+            f"local-area build {pinned['local_area_release']} / "
+            f"{pinned['local_area_build']}"
+        )
+    return lines
+
+
+def report_core(
+    entry: Mapping[str, Any],
+    *,
+    outcome: str,
+    failed_step: Optional[str],
+    failed_country: Optional[str],
+    run_url: str,
+    repository: str,
+    issues: Issues,
+    pull_request: Optional[str] = None,
+) -> None:
+    """Open, update or close the core check's failure issue for one run.
+
+    One issue serves both countries and names the one whose step failed. A
+    cancelled run says nothing about the core version, so it changes nothing.
+    The countries' model check issues are left as they are.
+    """
+
+    if outcome == "cancelled":
+        return
+    matching = [
+        issue
+        for issue in issues.list_open(repository)
+        if issue["title"] == CORE_ISSUE_TITLE
+    ]
+
+    if outcome == "passed":
+        lines = [
+            "The policyengine-core compatibility check passed for both "
+            "countries, so this issue is closed.",
+            "",
+            *_describe_core(entry),
+        ]
+        if pull_request:
+            lines.append(f"- Pin pull request: {pull_request}")
+        lines.append(f"- Run: {run_url}")
+        for issue in matching:
+            issues.close(repository, issue["number"], "\n".join(lines))
+        return
+
+    where = f" ({COUNTRY_LABELS[failed_country]})" if failed_country else ""
+    lines = [
+        "The policyengine-core compatibility check failed"
+        + (f" for the {COUNTRY_LABELS[failed_country]}." if failed_country else "."),
+        "",
+        *_describe_core(entry),
+        f"- Failed step: {failed_step or 'unknown'}{where}",
+        f"- Run: {run_url}",
+    ]
+    if matching:
+        issues.comment(repository, matching[0]["number"], "\n".join(lines))
+        return
+    lines += [
+        "",
+        "The check-model-compatibility workflow comments here at each later "
+        "failure and closes this issue when a run passes.",
+    ]
+    issues.create(repository, CORE_ISSUE_TITLE, "\n".join(lines))
+
+
+# ── The core pull request ─────────────────────────────────────────────────
+
+
+def core_pull_request_body(entry: Mapping[str, Any], bodies: Mapping[str, str]) -> str:
+    """The core check's pull request body: a header naming the core versions
+    and the six pins, then each country's ``certify-build`` body."""
+
+    lines = [
+        f"Moves {entry['core_package']} from {entry['pinned_core_version']} to "
+        f"{entry['core_version']} for both countries' pinned Microcosm builds "
+        "and model versions. The check-model-compatibility workflow ran "
+        f"`certify-build --core-version {entry['core_version']}` for the US, "
+        "committed it, then ran it for the UK on top of that commit in the "
+        "same checkout. Where the US section lists the UK as still to certify "
+        f"for {entry['core_package']} {entry['core_version']}, the UK section "
+        "below is that certification.",
+        "",
+        "| Country | Model | National build | Local-area build |",
+        "|---|---|---|---|",
+    ]
+    for country in COUNTRIES:
+        pinned = entry["countries"][country]
+        lines.append(
+            f"| {COUNTRY_LABELS[country]} | {pinned['model_package']} "
+            f"{pinned['model_version']} | `{pinned['national_release']}/"
+            f"{pinned['national_build']}` | `{pinned['local_area_release']}/"
+            f"{pinned['local_area_build']}` |"
+        )
+    for country in COUNTRIES:
+        lines += [
+            "",
+            f"# {COUNTRY_LABELS[country]} certification",
+            "",
+            bodies[country].strip(),
+        ]
+    return "\n".join(lines) + "\n"
+
+
+# ── Command line ──────────────────────────────────────────────────────────
+
+
+def _write_outputs(path: Optional[str], outputs: Mapping[str, str]) -> None:
+    lines = [f"{name}={value}" for name, value in outputs.items()]
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    else:
+        print("\n".join(lines))
+
+
+def _core_summary(entry: Mapping[str, Any]) -> str:
+    rows = ["| Core | Pinned | Branch | Action |", "|---|---|---|---|"]
+    if entry["action"] == "error":
+        reason = " ".join(entry["reason"].split()).replace("|", "\\|")
+        rows.append(f"| {CORE_PACKAGE} | | | could not plan: {reason} |")
+    else:
+        action = (
+            entry["action"]
+            if entry["reason"] is None
+            else f"{entry['action']} ({entry['reason']})"
+        )
+        rows.append(
+            f"| {entry['core_package']} {entry['core_version']} | "
+            f"{entry['pinned_core_version']} | {entry['branch']} | {action} |"
+        )
+    return "\n".join(rows) + "\n"
+
+
+def _summary(entries: Iterable[Mapping[str, Any]]) -> str:
+    rows = [
+        "| Country | Model | Pinned | National build | Local-area build | Action |",
+        "|---|---|---|---|---|---|",
+    ]
+    for entry in entries:
+        if entry["action"] == "error":
+            reason = " ".join(entry["reason"].split()).replace("|", "\\|")
+            rows.append(
+                f"| {COUNTRY_LABELS[entry['country']]} | | | | | "
+                f"could not plan: {reason} |"
+            )
+            continue
+        action = (
+            entry["action"]
+            if entry["reason"] is None
+            else (f"{entry['action']} ({entry['reason']})")
+        )
+        rows.append(
+            f"| {COUNTRY_LABELS[entry['country']]} | {entry['model_package']} "
+            f"{entry['model_version']} | {entry['pinned_version']} | "
+            f"{entry['national_build']} | {entry['local_area_build']} | {action} |"
+        )
+    return "\n".join(rows) + "\n"
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    if args.model_version and args.check != "models":
+        raise ValueError("A named model version needs --check models.")
+    if args.core_version and args.check != "core":
+        raise ValueError("A named core version needs --check core.")
+    bundle = json.loads(Path(BUNDLE_PATH).read_text())
+    countries = list(COUNTRIES) if args.country == "both" else [args.country]
+
+    def pull_request_from(branch: str) -> bool:
+        return pull_request_exists(args.repository, branch)
+
+    entries = []
+    if args.check in ("all", "models"):
+        entries = plan_countries(
+            bundle,
+            countries=countries,
+            model_version=args.model_version or None,
+            newest_version=newest_pypi_version,
+            pull_request_exists=pull_request_from,
+            branch_exists=remote_branch_exists,
+        )
+    core = None
+    if args.check in ("all", "core"):
+        # Both countries, whichever --country names: one core serves both.
+        core = plan_core(
+            bundle,
+            core_version=args.core_version or None,
+            newest_version=newest_pypi_version,
+            pull_request_exists=pull_request_from,
+            branch_exists=remote_branch_exists,
+        )
+    to_check = [entry for entry in entries if entry["action"] == "check"]
+    unplanned = [entry["country"] for entry in entries if entry["action"] == "error"]
+    if core is not None and core["action"] == "error":
+        unplanned.append("core")
+    _write_outputs(
+        args.github_output,
+        {
+            "matrix": json.dumps(to_check, separators=(",", ":"), sort_keys=True),
+            "any": "true" if to_check else "false",
+            "core_entry": json.dumps(core, separators=(",", ":"), sort_keys=True),
+            "core_any": (
+                "true" if core is not None and core["action"] == "check" else "false"
+            ),
+            "unplanned": ",".join(unplanned),
+        },
+    )
+    summary = (_summary(entries) if entries else "") + (
+        ("\n" if entries else "") + _core_summary(core) if core is not None else ""
+    )
+    print(summary, end="")
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as handle:
+            handle.write(summary)
+    return 0
+
+
+def _outcome(args: argparse.Namespace) -> tuple[str, Optional[str]]:
+    if args.outcome is not None:
+        return args.outcome, args.failed_step
+    return outcome_of(
+        args.certify_outcome or "",
+        args.pull_request_outcome or "",
+        args.job_status or "",
+    )
+
+
+def _core_outcome(args: argparse.Namespace) -> tuple[str, Optional[str], Optional[str]]:
+    if args.outcome is not None:
+        return args.outcome, args.failed_step, args.failed_country
+    return core_outcome_of(
+        us_certify=args.us_certify_outcome or "",
+        us_commit=args.us_commit_outcome or "",
+        uk_certify=args.uk_certify_outcome or "",
+        uk_commit=args.uk_commit_outcome or "",
+        pull_request=args.pull_request_outcome or "",
+        job_status=args.job_status or "",
+    )
+
+
+def _is_core(entry: Mapping[str, Any]) -> bool:
+    return entry.get("kind") == "core"
+
+
+def _cmd_record(args: argparse.Namespace) -> int:
+    entry = json.loads(args.entry)
+    if _is_core(entry):
+        outcome, failed_step, failed_country = _core_outcome(args)
+        record = core_result_record(
+            entry,
+            outcome=outcome,
+            failed_step=failed_step,
+            failed_country=failed_country,
+            pull_request=args.pull_request,
+            run_url=args.run_url,
+        )
+    else:
+        outcome, failed_step = _outcome(args)
+        record = result_record(
+            entry,
+            outcome=outcome,
+            failed_step=failed_step,
+            pull_request=args.pull_request,
+            run_url=args.run_url,
+        )
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    entry = json.loads(args.entry)
+    if _is_core(entry):
+        outcome, failed_step, failed_country = _core_outcome(args)
+        report_core(
+            entry,
+            outcome=outcome,
+            failed_step=failed_step,
+            failed_country=failed_country,
+            run_url=args.run_url,
+            repository=args.repository,
+            issues=GitHubIssues(),
+            pull_request=args.pull_request,
+        )
+        return 0
+    outcome, failed_step = _outcome(args)
+    report(
+        entry,
+        outcome=outcome,
+        failed_step=failed_step,
+        run_url=args.run_url,
+        repository=args.repository,
+        issues=GitHubIssues(),
+        pull_request=args.pull_request,
+    )
+    return 0
+
+
+def _cmd_core_body(args: argparse.Namespace) -> int:
+    entry = json.loads(args.entry)
+    if not _is_core(entry):
+        raise ValueError("core-body needs the core check's entry.")
+    if len(args.body) != len(COUNTRIES):
+        raise ValueError(
+            f"Give one --body per country, in the order {', '.join(COUNTRIES)}."
+        )
+    bodies = {
+        country: Path(body).read_text() for country, body in zip(COUNTRIES, args.body)
+    }
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(core_pull_request_body(entry, bodies))
+    return 0
+
+
+def _add_outcome_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--entry", required=True, help="The plan's entry, as JSON")
+    parser.add_argument("--outcome", choices=OUTCOMES)
+    parser.add_argument("--failed-step")
+    parser.add_argument(
+        "--certify-outcome",
+        help="The certification step's outcome, instead of --outcome",
+    )
+    parser.add_argument(
+        "--pull-request-outcome",
+        help="The pull request step's outcome, instead of --outcome",
+    )
+    parser.add_argument(
+        "--job-status",
+        help="The job's status (success, failure or cancelled), with the steps' outcomes",
+    )
+    parser.add_argument("--pull-request", help="The certification pull request's URL")
+    parser.add_argument("--run-url", required=True)
+    # The core check's steps, in the order the core job runs them.
+    for country in COUNTRIES:
+        label = COUNTRY_LABELS[country]
+        parser.add_argument(
+            f"--{country}-certify-outcome",
+            help=f"Core check: the {label} certification step's outcome",
+        )
+        parser.add_argument(
+            f"--{country}-commit-outcome",
+            help=f"Core check: the {label} commit step's outcome",
+        )
+    parser.add_argument(
+        "--failed-country",
+        choices=COUNTRIES,
+        help="Core check, with --outcome failed: the country whose step failed",
+    )
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    plan = commands.add_parser(
+        "plan", help="Choose the model version per country and the core version"
+    )
+    plan.add_argument(
+        "--check",
+        choices=CHECKS,
+        default="all",
+        help="The model checks, the core check, or all (the default)",
+    )
+    plan.add_argument("--country", choices=("both", *COUNTRIES), default="both")
+    plan.add_argument(
+        "--model-version",
+        help="Check this model version (one country, --check models)",
+    )
+    plan.add_argument("--core-version", help="Check this core version (--check core)")
+    plan.add_argument("--repository", required=True, help="owner/name")
+    plan.add_argument("--github-output", help="Append the outputs to this file")
+    plan.set_defaults(handler=_cmd_plan)
+
+    record = commands.add_parser("record", help="Write one country's result file")
+    _add_outcome_options(record)
+    record.add_argument("--out", required=True)
+    record.set_defaults(handler=_cmd_record)
+
+    report_command = commands.add_parser(
+        "report", help="Open, update or close the country's failure issue"
+    )
+    _add_outcome_options(report_command)
+    report_command.add_argument("--repository", required=True, help="owner/name")
+    report_command.set_defaults(handler=_cmd_report)
+
+    core_body = commands.add_parser(
+        "core-body", help="Write the core check's pull request body"
+    )
+    core_body.add_argument("--entry", required=True, help="The core entry, as JSON")
+    core_body.add_argument(
+        "--body",
+        action="append",
+        default=[],
+        help="A country's certify-build body: the US's, then the UK's",
+    )
+    core_body.add_argument("--out", required=True)
+    core_body.set_defaults(handler=_cmd_core_body)
+
+    args = parser.parse_args(argv)
+    if (
+        args.command in ("record", "report")
+        and args.outcome is None
+        and (args.certify_outcome is None and args.pull_request_outcome is None)
+    ):
+        parser.error("give --outcome, or the steps' outcomes")
+    try:
+        return args.handler(args)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

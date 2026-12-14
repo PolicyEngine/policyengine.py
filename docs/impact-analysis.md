@@ -35,6 +35,7 @@ A `PolicyReformAnalysis` with:
 | `wealth_decile_impacts` | `OutputCollection[DecileImpact]` | UK only: household net income impacts grouped by `household_wealth_decile` |
 | `intra_wealth_decile_impacts` | `OutputCollection[IntraDecileImpact]` | UK only: within-wealth-decile distribution of household net income changes |
 | `program_statistics` | `OutputCollection[ProgramStatistics]` | Totals, counts, winners/losers per program |
+| `budgetary_impact` | `BudgetaryImpact` | US only: the reform's budgetary impact as `federal`, `state`, `unattributed` and their `total`, positive when the government is better off |
 | `baseline_poverty` | `OutputCollection[Poverty]` | Baseline rates by measure and demographic group |
 | `reform_poverty` | `OutputCollection[Poverty]` | Reform rates, same schema as baseline |
 | `baseline_inequality` | `Inequality` | Gini plus top / bottom income shares (baseline) |
@@ -54,6 +55,14 @@ if hasattr(analysis, "wealth_decile_impacts"):
         print(d.decile, d.absolute_change, d.relative_change)
 
 analysis.reform_inequality.gini - analysis.baseline_inequality.gini
+```
+
+For a UK reform's budgetary impact, call `pe.uk.calculate_budgetary_impact`. It returns the changes in the government's tax revenue (`gov_tax`, employer National Insurance included) and spending (the household benefits, the Lifetime ISA bonus and any public spending a reform sets), and their difference, `total`, positive when the government is better off. Not all of that is in the default UK output, so configure the simulations before they run:
+
+```python
+pe.uk.configure_budgetary_impact_variables(baseline, reformed)
+budget = pe.uk.calculate_budgetary_impact(baseline, reformed)
+budget.total
 ```
 
 ## When to call it

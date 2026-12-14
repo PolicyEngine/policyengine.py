@@ -14,6 +14,8 @@ result = pe.us.calculate_household(
         {"age": 8},
         {"age": 5},
     ],
+    # The married couple, then each child: see "Several groups of one entity".
+    marital_unit=[{"members": [0, 1]}, {"members": [2]}, {"members": [3]}],
     tax_unit={"filing_status": "JOINT"},
     household={"state_code": "TX", "county_fips": "48201"},
     year=2026,
@@ -25,13 +27,63 @@ result = pe.us.calculate_household(
 | Argument | Purpose |
 |---|---|
 | `people` | List of person dicts. Keys are any person-level variable on the model. |
-| `tax_unit` | Tax-unit inputs (e.g. `filing_status`). |
-| `spm_unit` | SPM-unit inputs. |
+| `tax_unit` | Tax-unit inputs (e.g. `filing_status`), or a list of tax units. |
+| `spm_unit` | SPM-unit inputs, or a list of SPM units. |
 | `household` | Household inputs, including `state_code` and observed five-digit `county_fips` for the default SPM geography selection. |
-| `family` | Family-level inputs. |
-| `marital_unit` | Marital-unit inputs. |
+| `family` | Family-level inputs, or a list of families. |
+| `marital_unit` | Marital-unit inputs, or a list of marital units. |
 
-All adults default to one shared tax unit and household. For separate tax units (e.g. two adult roommates), construct the `Simulation` directly and set the entity-membership arrays.
+A mapping puts every person in one group of that entity, and the household always holds everyone.
+
+### Several groups of one entity
+
+To split people into several marital units, families, SPM units or tax units, pass a list of groups. Each group is a mapping with `members`, a list of indexes into `people`, plus that group's own inputs. Each person belongs to exactly one group of the entity: `calculate_household` raises if a list leaves someone out, names someone twice or names an index outside `people`.
+
+policyengine-us defines a marital unit as one unmarried person or one married couple, and two of its rules depend on that. Medicaid's optional pathway for seniors and people with disabilities applies the couple income limit to a marital unit of exactly two people. SSI treats two aged, blind or disabled heads or spouses in one marital unit as a joint claim and, unless exactly one member counts as living in a medical treatment facility, adds up countable income across the whole unit. So pass marital units whenever the household holds anyone besides one person or one couple:
+
+```python
+result = pe.us.calculate_household(
+    people=[
+        {"age": 68},
+        {"age": 66},
+        {"age": 17, "employment_income": 6_000},
+    ],
+    marital_unit=[{"members": [0, 1]}, {"members": [2]}],
+    tax_unit={"filing_status": "JOINT"},
+    household={"state_code": "CA"},
+    year=2026,
+    spm={"geography_kind": "national"},
+    extra_variables=["ssi"],
+)
+result.marital_unit[1]  # the 17-year-old's marital unit
+```
+
+With one marital unit for all three, SSI would add the 17-year-old's earnings to the couple's income, and Medicaid's optional senior-or-disabled pathway would hold the couple to the individual income limit.
+
+A list of tax units covers, for example, an adult child who files their own return:
+
+```python
+result = pe.us.calculate_household(
+    people=[
+        {"age": 52, "employment_income": 60_000},
+        {"age": 22, "employment_income": 18_000},
+    ],
+    marital_unit=[{"members": [0]}, {"members": [1]}],
+    tax_unit=[
+        {"members": [0], "filing_status": "SINGLE"},
+        {"members": [1], "filing_status": "SINGLE"},
+    ],
+    household={"state_code": "NY", "county_fips": "36061"},
+    year=2026,
+)
+result.tax_unit[1].income_tax  # the adult child's return
+```
+
+An entity passed as a list comes back as a list of results in the same order. Under axes, each group's variables are axis series, as each person's are.
+
+Each group needs the people its rules expect. policyengine-us makes the oldest person aged 18 or over in each tax unit its head, so a tax unit of children has no head. SPM measurement needs an adult in each SPM unit: a unit of children raises `SPM_COMPOSITION_REQUIRED` when its poverty status computes, as it does among the default outputs.
+
+Group ids such as `tax_unit_id` keep the values you pass, 0 by default. To see each person's group in `result.person`, pass ids as group inputs, for example `tax_unit=[{"members": [0], "tax_unit_id": 1}, {"members": [1], "tax_unit_id": 2}]`.
 
 ### SPM geography and measurement selection
 
@@ -70,7 +122,7 @@ set of keys is:
 | `as_of` | Optional information-date cutoff accepted by the pinned artifact. |
 
 Forecast paths, provider objects and fallback policies are not settings. The
-canonical artifact covers 2022–2035. Its receipt distinguishes published
+canonical artifact covers 2022–2036. Its receipt distinguishes published
 national inputs from forecast components and research geography; an unsupported
 year fails instead of being extrapolated by the wrapper. Scenario forecasts
 are conditional research estimates, not agency forecasts or uncertainty bounds.
@@ -104,10 +156,11 @@ resources, poverty outputs and `spm_measurement_adults` /
 Generic `is_adult`, `spm_unit_count_adults` and `spm_unit_count_children` remain
 separate benefit inputs; they do not override SPM measurement composition.
 
-These changes require the coordinated canonical country/calculator bundle, which
-the packaged production manifest now pins and certifies: `policyengine-us`
-2.2.1, `policyengine-core` 3.33.0, `spm-calculator` 1.0.0, and the US data
-release `populace-us-2024-spm-20260915`. Local-wheel development manifest
+These changes require the coordinated canonical country/calculator bundle,
+first with `policyengine-us` 2.2.2 and `spm-calculator` 1.1.0. The packaged
+production manifest, `src/policyengine/data/bundle/manifest.json`, names the
+`policyengine-us`, `policyengine-core` and `spm-calculator` versions and the
+US data release it pins and certifies. Local-wheel development manifest
 fixtures remain explicitly uncertified. The measurement receipt identifies a
 calculation; it does not certify a population dataset or establish publication
 readiness.
@@ -165,6 +218,8 @@ For UK households, a `YYYY-MM-DD` key is effective from that date until the next
 
 UK households reject bare years such as `"2027"` or `2027`, because the underlying packages assign different meanings to them. Use `"2027-04-06.2028-04-05"` for one UK fiscal year or `"2027-01-01"` for an effective date. See [Reforms](reforms.md) for the shared `Simulation(policy=...)` and `Simulation(dynamic=...)` date contract. The US household route retains its country package's period-key handling.
 
+UK household results record the capital gains realisation response the calculation applied, under `result["provenance"]["capital_gains_responses"]`: the policyengine-uk release, the reform's explicit `gov.simulation.capital_gains_responses` settings, and the assumption policyengine-uk resolved (see [The UK capital gains realisation response](microsim.md#the-uk-capital-gains-realisation-response)). `result.write(...)` includes it.
+
 Structural reforms (new variables, formula swaps) require the `Simulation` path — see [Reforms](reforms.md).
 
 ## Year
@@ -189,8 +244,11 @@ result = pe.us.calculate_household(
 ## Axes
 
 Use `axes` to evaluate one household across a grid of input values. Pass either
-the lower-level nested shape or a flat list of axis dictionaries; missing
-`period` values default to `year`.
+the lower-level nested shape or a flat list of axis dictionaries; missing or
+empty `period` values default to `year`. `index` chooses the person, or other
+entity, that an axis varies, counting from 0. Two axes that set the same variable
+for the same period and the same person raise an error, because the model can use
+only one of them.
 
 ```python
 result = pe.us.calculate_household(
@@ -227,13 +285,14 @@ each variable on that person is its own axis series.
 ## Accessing the result
 
 ```python
-result.person[0].income_tax  # first person
+result.person[0].medicaid  # first person
 result.person[2].age  # third person
 result.tax_unit.income_tax  # single tax unit
+result.marital_unit[1]  # second marital unit, when passed as a list
 result.household.household_net_income  # single household
 ```
 
-The result is a Pydantic model — `.model_dump()` gives you a dict, individual sections are regular attribute lookups.
+The result is a `dict` with attribute access: `.to_dict()` gives a plain dict, `.write(path)` writes it as JSON, and individual sections are regular attribute lookups.
 
 ## Errors
 

@@ -30,8 +30,11 @@ import h5py
 import pandas as pd
 
 from policyengine.core import (
+    Entity,
+    EnumValue,
     Parameter,
     ParameterNode,
+    StaleOutputError,
     TaxBenefitModelVersion,
     Variable,
 )
@@ -92,6 +95,18 @@ def build_runtime_dataset_provenance(
     return provenance
 
 
+# The value types an EnumValue label may hold.
+_ENUM_LABEL_TYPES = (str, int, float, bool, type(None))
+
+
+def _core_input_flag(core_variable: Any) -> Optional[bool]:
+    """Return whether users enter a core variable, or None if core cannot say."""
+    is_input_variable = getattr(core_variable, "is_input_variable", None)
+    if is_input_variable is None:
+        return None
+    return bool(is_input_variable())
+
+
 class MicrosimulationModelVersion(TaxBenefitModelVersion):
     """Shared init / save / load logic for country microsim model versions.
 
@@ -115,6 +130,9 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
     entity_variables: dict[str, list[str]] = {}
     """Variables to materialise per entity when writing output datasets."""
 
+    defer_data_certification: ClassVar[bool] = False
+    """US may certify bundled data when selected; other countries stay eager."""
+
     # --- Construction ------------------------------------------------------
     def __init__(self, **kwargs: Any) -> None:
         if not self.country_code or not self.package_name:
@@ -128,6 +146,11 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             kwargs["version"] = manifest.model_package.version
 
         installed_model_version = metadata.version(self.package_name)
+        # What this process loads: a receipt refuses a run whose installed
+        # versions change afterwards.
+        from policyengine.provenance.loaded import record_loaded_versions
+
+        record_loaded_versions((self.package_name, "policyengine-core", "policyengine"))
         if installed_model_version != manifest.model_package.version:
             warnings.warn(
                 f"Installed {self.package_name} version "
@@ -141,14 +164,16 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 stacklevel=2,
             )
 
-        model_build_metadata = self._get_runtime_data_build_metadata()
-        data_certification = certify_data_release_compatibility(
-            self.country_code,
-            runtime_model_version=installed_model_version,
-            runtime_data_build_fingerprint=model_build_metadata.get(
-                "data_build_fingerprint"
-            ),
-        )
+        data_certification = None
+        if not self.defer_data_certification:
+            model_build_metadata = self._get_runtime_data_build_metadata()
+            data_certification = certify_data_release_compatibility(
+                self.country_code,
+                runtime_model_version=installed_model_version,
+                runtime_data_build_fingerprint=model_build_metadata.get(
+                    "data_build_fingerprint"
+                ),
+            )
 
         super().__init__(**kwargs)
         self.release_manifest = manifest
@@ -160,8 +185,33 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
         self.id = f"{self.model.id}@{self.version}"
 
         system = self._load_system()
+        self._populate_entities(system)
         self._populate_variables(system)
         self._populate_parameters(system)
+
+    def require_data_certification(self):
+        """Certify the bundled data against the loaded runtime before using it."""
+        from policyengine.provenance.loaded import loaded_versions
+
+        installed = metadata.version(self.package_name)
+        loaded = loaded_versions().get(self.package_name)
+        if loaded is not None and loaded != installed:
+            raise ValueError("Installed country version changed after import")
+        build = self._get_runtime_data_build_metadata()
+        certification = certify_data_release_compatibility(
+            self.country_code,
+            runtime_model_version=installed,
+            runtime_data_build_fingerprint=build.get("data_build_fingerprint"),
+        )
+        if certification.compatibility_basis == (
+            "unverified_data_release_manifest_unavailable"
+        ):
+            raise ValueError(
+                f"Cannot certify the bundled {self.country_code.upper()} data for "
+                f"{self.package_name} {installed} without its data release manifest."
+            )
+        self.data_certification = certification
+        return certification
 
     # --- Hooks ------------------------------------------------------------
     @classmethod
@@ -183,6 +233,18 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
         raise NotImplementedError
 
     # --- Shared loading helpers ------------------------------------------
+    def _populate_entities(self, system) -> None:
+        """Copy the entities and basic inputs the country package declares."""
+        self.entities = [
+            Entity(
+                key=core_entity.key,
+                plural=core_entity.plural,
+                is_person=bool(core_entity.is_person),
+            )
+            for core_entity in system.entities
+        ]
+        self.basic_inputs = list(getattr(system, "basic_inputs", None) or [])
+
     def _populate_variables(self, system) -> None:
         from policyengine_core.enums import Enum
         from policyengine_core.parameters.operations.get_parameter import (
@@ -219,6 +281,9 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     var_obj, "is_period_size_independent", None
                 ),
                 metadata=getattr(var_obj, "metadata", None) or {},
+                is_input_variable=_core_input_flag(var_obj),
+                hidden_input=getattr(var_obj, "hidden_input", None),
+                module_name=getattr(var_obj, "module_name", None),
             )
             if (
                 hasattr(var_obj, "possible_values")
@@ -230,13 +295,25 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                         var_obj.possible_values._value2member_map_.values(),
                     )
                 )
+                members = list(var_obj.possible_values)
+                # A label is a scalar. A model whose members declare any
+                # other value still loads, without labels.
+                if all(
+                    isinstance(member.value, _ENUM_LABEL_TYPES) for member in members
+                ):
+                    variable.enum_values = [
+                        EnumValue(value=member.name, label=member.value)
+                        for member in members
+                    ]
             # Resolve parameter-path adds/subtracts to concrete lists so
-            # consumers always see list[str].
+            # consumers always see list[str], and record the path itself,
+            # since the parameter's list can differ in other years.
             for attr in ("adds", "subtracts"):
                 value = getattr(var_obj, attr, None)
                 if value is None:
                     continue
                 if isinstance(value, str):
+                    setattr(variable, f"{attr}_parameter_path", value)
                     try:
                         param = get_parameter(system.parameters, value)
                         setattr(variable, attr, list(param("2025-01-01")))
@@ -249,6 +326,7 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
     def _populate_parameters(self, system) -> None:
         from policyengine_core.parameters import Parameter as CoreParameter
         from policyengine_core.parameters import ParameterNode as CoreParameterNode
+        from policyengine_core.parameters import ParameterScale as CoreParameterScale
 
         scale_lookup = build_scale_lookup(system)
 
@@ -264,9 +342,24 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     description=param_node.description,
                     data_type=type(param_node(2025)),
                     unit=param_node.metadata.get("unit"),
+                    economy=bool(param_node.metadata.get("economy", True)),
+                    household=bool(param_node.metadata.get("household", True)),
                     _core_param=param_node,
                 )
                 self.add_parameter(parameter)
+            elif isinstance(param_node, CoreParameterScale):
+                # A bracket schedule is not a core ParameterNode, but it groups
+                # its brackets (``name[0]``, ``name[1]``, ...) as a node does.
+                if not param_node.brackets:
+                    continue
+                schedule = ParameterNode(
+                    id=self.id + "-" + param_node.name,
+                    name=param_node.name,
+                    label=param_node.metadata.get("label"),
+                    description=param_node.description,
+                    tax_benefit_model_version=self,
+                )
+                self.add_parameter_node(schedule)
             elif isinstance(param_node, CoreParameterNode):
                 if not param_node.children:
                     continue
@@ -347,6 +440,11 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             resolved[entity] = merged
         return resolved
 
+    def _output_cache_identity(
+        self, simulation: Simulation, recorded: Optional[dict] = None
+    ) -> dict:
+        raise NotImplementedError
+
     def save(self, simulation: Simulation) -> None:
         """Persist the simulation's output dataset to its bundled filepath."""
         if simulation.output_dataset is None:
@@ -370,13 +468,6 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 raise ValueError(
                     "SPM settings changed since this output was calculated; run again before saving"
                 )
-            serialized_spm = json.dumps(
-                {
-                    "config": simulation.spm_config,
-                    "provenance": receipt.model_dump(mode="json"),
-                },
-                sort_keys=True,
-            )
             # ``PolicyEngineUSDataset.save()`` writes this record into the
             # file, and ``load()`` refuses an output without it.
             renames = (getattr(simulation.output_dataset, "metadata", None) or {}).get(
@@ -388,17 +479,60 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     "inputs were mapped when it was calculated; run again "
                     "before saving"
                 )
-        simulation.output_dataset.save()
-        if serialized_spm is not None:
-            # Store UTF-8 JSON in a dataset rather than an attribute: the
-            # payload size stays unbounded and the receipt is kept out of
-            # the object header, keeping the result file self-contained.
-            with h5py.File(simulation.output_dataset.filepath, "a") as stream:
-                stream.create_dataset(
-                    "policyengine_spm",
-                    data=serialized_spm,
-                    dtype=h5py.string_dtype("utf-8"),
+            identity = simulation.output_dataset.metadata.get("output_identity")
+            if identity != self._output_cache_identity(simulation, identity):
+                raise ValueError(
+                    "US simulation request, inputs or runtime changed; run again before saving"
                 )
+            serialized_spm = json.dumps(
+                {
+                    "config": simulation.spm_config,
+                    "provenance": receipt.model_dump(mode="json"),
+                    "output_identity": identity,
+                },
+                sort_keys=True,
+            )
+        if self.country_code == "uk":
+            from policyengine.tax_benefit_models.uk.capital_gains_responses import (
+                RECORD_KEY,
+                simulation_request,
+            )
+
+            # ``PolicyEngineUKDataset.save()`` writes the record into the
+            # file, and ``load()`` refuses an output without it.
+            record = (getattr(simulation.output_dataset, "metadata", None) or {}).get(
+                RECORD_KEY
+            )
+            if record is None:
+                raise ValueError(
+                    "This UK output does not record the capital gains "
+                    "realisation response it was calculated under; run again "
+                    "before saving"
+                )
+            if record["request"]["digest"] != simulation_request(simulation)["digest"]:
+                raise ValueError(
+                    "Capital gains response settings changed since this output "
+                    "was calculated; run again before saving"
+                )
+        if serialized_spm is None:
+            simulation.output_dataset.save()
+        else:
+            destination = Path(simulation.output_dataset.filepath)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            # Publish the tables and their identity together.
+            with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+                temporary = Path(directory) / destination.name
+                output = simulation.output_dataset.model_copy(
+                    update={"filepath": str(temporary)}
+                )
+                output.save()
+                with h5py.File(temporary, "a") as stream:
+                    stream.create_dataset(
+                        "policyengine_spm",
+                        data=serialized_spm,
+                        dtype=h5py.string_dtype("utf-8"),
+                    )
+                temporary.replace(destination)
 
     def load(self, simulation: Simulation) -> None:
         """Rehydrate the simulation's output dataset from disk.
@@ -412,10 +546,19 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
 
         receipt = None
         if self.country_code == "us":
+            before = Path(filepath).stat()
             from policyengine.core.spm import SPMProvenance
             from policyengine.tax_benefit_models.us.legacy_inputs import (
                 RENAMES_RECORD_KEY,
                 read_renames_record,
+            )
+            from policyengine.tax_benefit_models.us.legacy_spm import (
+                RECORD_KEY as LEGACY_SPM_RECORD_KEY,
+            )
+            from policyengine.tax_benefit_models.us.legacy_spm import (
+                expected_profile_for_dataset,
+                read_record_value,
+                record_problem,
             )
 
             with h5py.File(filepath, "r") as stream:
@@ -426,21 +569,40 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 )
             recorded_renames = read_renames_record(filepath)
             if raw is None:
-                raise ValueError(
+                raise StaleOutputError(
                     "Saved US simulation has no SPM configuration or receipt"
                 )
             recorded = json.loads(raw)
             if recorded["config"] != simulation.spm_config:
-                raise ValueError("Saved US simulation uses different SPM settings")
+                raise StaleOutputError(
+                    "Saved US simulation uses different SPM settings"
+                )
             receipt = SPMProvenance.model_validate(recorded["provenance"])
             # Outputs saved before stored inputs were mapped onto renamed
             # live inputs were calculated without them (for example with
             # every WIC-eligible person taking WIC up), so they are not
             # reused. ``Simulation.ensure()`` runs such a simulation again.
             if recorded_renames is None:
-                raise ValueError(
+                raise StaleOutputError(
                     "Saved US simulation predates the mapping of renamed "
                     "stored inputs (it has no record of them); run it again"
+                )
+            # BACKWARD COMPATIBILITY (#597, #598): an output is reused only
+            # under exactly the legacy SPM declarations its input needs.
+            recorded_legacy_spm = read_record_value(filepath)
+            legacy_problem = record_problem(
+                recorded_legacy_spm, expected_profile_for_dataset(simulation.dataset)
+            )
+            if legacy_problem is not None:
+                raise StaleOutputError(
+                    f"Saved US simulation output is out of date: {legacy_problem}; "
+                    "run it again"
+                )
+
+            identity = recorded.get("output_identity")
+            if identity != self._output_cache_identity(simulation, identity):
+                raise StaleOutputError(
+                    "Saved US simulation has a missing or different input or runtime identity"
                 )
 
         if self.country_code == "uk":
@@ -453,12 +615,32 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             # observed and uprated the State Pension by CPI, so they are not
             # reused. ``Simulation.ensure()`` runs such a simulation again.
             if not _year_file_records_data_year(Path(filepath)):
-                raise ValueError(
+                raise StaleOutputError(
                     "Saved UK simulation predates anchoring on the observed "
                     "data year (it records none); run it again"
                 )
+            from policyengine.tax_benefit_models.uk.capital_gains_responses import (
+                read_record,
+                saved_record_problem,
+                simulation_request,
+            )
 
-        simulation.output_dataset = self._dataset_class(
+            # An output is reused only under the capital gains realisation
+            # response it was calculated with: the same policyengine-uk
+            # release (whose default may differ from another's) and the same
+            # explicit settings.
+            with pd.HDFStore(filepath, mode="r") as store:
+                response_record = read_record(store)
+            problem = saved_record_problem(
+                response_record, simulation_request(simulation)
+            )
+            if problem is not None:
+                raise StaleOutputError(
+                    f"Saved UK simulation output is out of date: {problem}; "
+                    "run it again"
+                )
+
+        output_dataset = self._dataset_class(
             id=simulation.id,
             name=simulation.dataset.name,
             description=simulation.dataset.description,
@@ -467,13 +649,36 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             is_output_dataset=True,
         )
         if self.country_code == "us":
+            after = Path(filepath).stat()
+            if (
+                not os.path.samestat(before, after)
+                or before.st_mtime_ns != after.st_mtime_ns
+            ):
+                raise StaleOutputError("Saved US simulation changed during loading")
+
+        simulation.output_dataset = output_dataset
+        if self.country_code == "us":
             from policyengine.core.spm import SPMSelection
 
             simulation.spm_receipt = receipt
             simulation.spm = SPMSelection.model_validate(recorded["config"])
             simulation.output_dataset.metadata.update(
-                {"spm_config": recorded["config"], RENAMES_RECORD_KEY: recorded_renames}
+                {
+                    "spm_config": recorded["config"],
+                    RENAMES_RECORD_KEY: recorded_renames,
+                    "output_identity": recorded["output_identity"],
+                }
             )
+            if isinstance(recorded_legacy_spm, dict):
+                simulation.output_dataset.metadata[LEGACY_SPM_RECORD_KEY] = (
+                    recorded_legacy_spm
+                )
+        if self.country_code == "uk":
+            from policyengine.tax_benefit_models.uk.capital_gains_responses import (
+                RECORD_KEY,
+            )
+
+            simulation.output_dataset.metadata[RECORD_KEY] = response_record
 
         if os.path.exists(filepath):
             simulation.created_at = datetime.datetime.fromtimestamp(

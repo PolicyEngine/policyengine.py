@@ -5,8 +5,75 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.mark.parametrize("skip_setting", [None, "0"], ids=["absent", "preset"])
+def test_imported_native_spm_check_restores_state_on_import_error(
+    tmp_path, monkeypatch, skip_setting
+):
+    from scripts import check_native_spm_loading as script
+    from tests.fixtures import spm_development
+
+    # Use the real bootstrap without requiring candidate wheels or microdata.
+    helper = tmp_path / "tests" / "fixtures" / "spm_development.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(
+        "from tests.fixtures.spm_development import activate_spm_development_manifest\n"
+    )
+    script_path = tmp_path / "scripts" / "check_native_spm_loading.py"
+    monkeypatch.setattr(script, "__file__", str(script_path))
+    manifest = tmp_path / "development.json"
+    candidate_packages = ("policyengine-us", "policyengine-core", "spm-calculator")
+    manifest.write_text(
+        json.dumps(
+            {
+                "development": {"data_certification": "not_certified"},
+                "packages": {name: {"version": "1"} for name in candidate_packages},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        spm_development, "metadata", SimpleNamespace(version=lambda _: "1")
+    )
+    monkeypatch.setattr(
+        spm_development, "_verify_local_wheel_installations", lambda _: {}
+    )
+    monkeypatch.delitem(
+        sys.modules, "policyengine.tax_benefit_models.us.model", raising=False
+    )
+    monkeypatch.setitem(sys.modules, "policyengine", None)
+    skip_flag = "POLICYENGINE_SKIP_COUNTRY_IMPORTS"
+    monkeypatch.setenv(skip_flag, "0")
+    if skip_setting is None:
+        monkeypatch.delenv(skip_flag)
+    monkeypatch.setattr(sys, "path", sys.path[:])
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(script_path),
+            "--candidate-h5",
+            str(tmp_path / "candidate.h5"),
+            "--producer-src",
+            str(tmp_path),
+            "--development-manifest",
+            str(manifest),
+            "--wheel",
+            str(tmp_path / "candidate.whl"),
+        ],
+    )
+    path, entries = sys.path, sys.path[:]
+
+    with pytest.raises(ModuleNotFoundError, match="policyengine"):
+        script.main()
+
+    assert os.environ.get(skip_flag) == skip_setting
+    assert sys.path is path and sys.path == entries
+    assert not sys.dont_write_bytecode
 
 
 def _probe(tmp_path, payload, setup):

@@ -43,13 +43,14 @@ class TestUKModel:
         assert uk_latest.release_manifest is not None
         assert uk_latest.release_manifest.country_id == "uk"
         assert uk_latest.model_package.name == "policyengine-uk"
-        assert uk_latest.model_package.version == "2.126.12"
-        assert uk_latest.data_package.name == "policyengine-uk-data"
-        assert uk_latest.data_package.version == "1.58.0"
+        assert uk_latest.model_package.version == "3.0.1"
+        assert uk_latest.data_package.name == "microcosm-data"
+        assert uk_latest.data_package.version == "0.1.0"
         assert (
             uk_latest.default_dataset_uri
-            == "hf://policyengine/policyengine-uk-data-private/enhanced_frs_2024_25.h5"
-            "@1.58.0"
+            == "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/"
+            "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/microcosm_uk_2024_25.h5"
+            "@18b2cf65b66df5c19ffe23e9b081eeeaf37f837b"
         )
 
     def test_has_hundreds_of_parameters(self):
@@ -135,13 +136,14 @@ class TestUSModel:
         assert us_latest.release_manifest is not None
         assert us_latest.release_manifest.country_id == "us"
         assert us_latest.model_package.name == "policyengine-us"
-        assert us_latest.model_package.version == "2.2.1"
+        assert us_latest.model_package.version == "2.2.3"
         assert us_latest.data_package.name == "microcosm-data"
         assert us_latest.data_package.version == "0.1.0"
         assert (
             us_latest.default_dataset_uri
-            == "hf://policyengine/populace-us/populace_us_2024.h5"
-            "@populace-us-2024-spm-20260915"
+            == "hf://policyengine/populace-us/releases/microcosm-us-2024-national/"
+            "populace-us-2024-spm-20260915/populace_us_2024.h5"
+            "@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3"
         )
 
     def test_has_hundreds_of_parameters(self):

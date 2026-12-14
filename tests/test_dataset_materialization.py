@@ -77,7 +77,7 @@ def test_resolve_bundle_dataset_uses_cross_package_overlay(tmp_path):
     assert dataset.revision == "populace-release"
 
 
-def test_bundled_uk_populace_dataset_uses_dataset_repository_url():
+def test_bundled_uk_microcosm_dataset_uses_dataset_repository_url():
     dataset = _resolve_bundle_dataset("uk", "populace_uk_2023")
 
     url = https_dataset_uri(
@@ -163,7 +163,7 @@ def test_country_data_package_uses_model_repository_url(tmp_path):
     )
 
 
-def test_populace_package_uses_dataset_repository_url(tmp_path):
+def test_microcosm_package_uses_dataset_repository_url(tmp_path):
     session = _Session(_Response(b"populace-data"))
     manifest = _manifest_with_hash(
         _sha256(b"populace-data"),
@@ -252,3 +252,34 @@ def test_authentication_failure_does_not_retry_repository_type(tmp_path, status_
         )
 
     assert len(session.calls) == 1
+
+
+def test_same_named_artifacts_of_two_releases_never_share_a_cache_path(tmp_path):
+    from policyengine.provenance.dataset_materialization import (
+        DatasetMaterializationError,
+        _bundle_destination,
+        _resolve_bundle_dataset,
+    )
+
+    uk = _resolve_bundle_dataset("uk", "calibration_diagnostics", data_dir=tmp_path)
+    us = _resolve_bundle_dataset("us", "calibration_diagnostics", data_dir=tmp_path)
+    assert uk.destination.name == us.destination.name == "calibration_diagnostics.json"
+    assert uk.destination != us.destination
+    # A top-level file keeps its cache path.
+    default = _resolve_bundle_dataset("uk", data_dir=tmp_path)
+    assert default.destination == tmp_path / default.path
+    for path in (
+        "/etc/passwd",
+        "../outside.h5",
+        "releases/../../outside.h5",
+        "..\\..\\outside.h5",
+        "C:\\outside.h5",
+        "C:outside.h5",
+        "\\outside.h5",
+        "\\\\server\\share\\outside.h5",
+        "releases/D:outside.h5",
+        "a/b/E:/outside.h5",
+        "",
+    ):
+        with pytest.raises(DatasetMaterializationError, match="must be relative"):
+            _bundle_destination(tmp_path, path)

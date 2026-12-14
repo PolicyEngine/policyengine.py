@@ -2,14 +2,14 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import ModuleType
 
 from policyengine import bundle
 from policyengine.cli import main as cli_main
 
 
-def _load_export_script(monkeypatch):
+def _load_export_script():
     scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts_dir))
     spec = importlib.util.spec_from_file_location(
         "export_bundle_release_assets",
         scripts_dir / "export_bundle_release_assets.py",
@@ -57,7 +57,7 @@ def test_generated_us_extras_preserve_legacy_spm_compatibility(monkeypatch):
     assert generated == original
     for extra in ("us", "models", "dev"):
         section = generated.split(f"\n{extra} = [\n", 1)[1].split("\n]", 1)[0]
-        assert '"spm-calculator==1.0.0"' in section
+        assert '"spm-calculator==1.1.0"' in section
     uk_section = generated.split("\nuk = [\n", 1)[1].split("\n]", 1)[0]
     assert "spm-calculator" not in uk_section
 
@@ -66,12 +66,17 @@ def test_bundle_manifest_carries_uk_data_release():
     release = bundle.get_current_bundle()["data_releases"]["uk"]
 
     assert release["data_producer"] == "populace"
-    assert release["data_package"]["name"] == "policyengine-uk-data"
-    assert release["data_package"]["repo_type"] == "model"
-    assert release["default_dataset"] == "enhanced_frs_2024_25"
-    assert release["version"].startswith("policyengine-uk-data-")
+    assert release["data_package"]["name"] == "microcosm-data"
+    assert release["data_package"]["repo_type"] == "dataset"
+    assert release["default_dataset"] == "microcosm_uk_2024_25"
+    # A build-folder certificate names the build: its manifest sits in the
+    # build's own folder of the national release.
+    assert release["version"] == release["certification"]["data_build_id"]
+    assert release["data_package"]["release_manifest_path"] == (
+        f"releases/microcosm-uk-2024-25-national/{release['version']}/release_manifest.json"
+    )
     assert release["default_dataset_uri"].startswith(
-        "hf://policyengine/policyengine-uk-data-private/"
+        "hf://policyengine/populace-uk-private/"
     )
 
 
@@ -117,7 +122,11 @@ def test_bundle_verify_packages_only_cli_outputs_json(monkeypatch, capsys):
 
 
 def test_export_release_assets_writes_bundle_assets(monkeypatch, tmp_path):
-    export_script = _load_export_script(monkeypatch)
+    other_helper = ModuleType("generate_bundle_artifacts")
+    other_helper.REPO_ROOT = tmp_path / "foreign"
+    other_helper.BUNDLE_MANIFEST = other_helper.REPO_ROOT / "manifest.json"
+    monkeypatch.setitem(sys.modules, other_helper.__name__, other_helper)
+    export_script = _load_export_script()
     manifest = bundle.get_current_bundle()
     version = manifest["bundle_version"]
     monkeypatch.setattr(
@@ -136,10 +145,33 @@ def test_export_release_assets_writes_bundle_assets(monkeypatch, tmp_path):
         in (tmp_path / f"policyengine-bundle-{version}.constraints.txt").read_text()
     )
     assert (
-        "spm-calculator==1.0.0"
+        "spm-calculator==1.1.0"
         in (tmp_path / f"policyengine-bundle-{version}.constraints.txt").read_text()
     )
     assert (
         "PolicyEngine bundle"
         in (tmp_path / f"policyengine-bundle-{version}.citation.txt").read_text()
     )
+
+
+def test_dataset_overlays_may_not_shadow_certified_names():
+    import copy
+
+    import pytest
+
+    from policyengine.provenance.bundle_validation import validate_dataset_overlays
+
+    current = bundle.get_current_bundle()
+    validate_dataset_overlays(current)
+
+    release = current["data_releases"]["uk"]
+    for name in (release["default_dataset"], next(iter(release["datasets"]))):
+        shadowing = copy.deepcopy(current)
+        shadowing["dataset_overlays"]["uk"][name] = {"path": f"{name}.h5"}
+        with pytest.raises(ValueError) as error:
+            validate_dataset_overlays(shadowing)
+        assert str(error.value) == (
+            f"dataset_overlays.uk shadows certified datasets: {name}. "
+            "Overlays must preserve the certified default and every exact certified "
+            "dataset key. Remove those overlays."
+        )

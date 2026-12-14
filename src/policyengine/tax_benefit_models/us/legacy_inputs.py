@@ -178,14 +178,17 @@ def write_year_file_stamp(path: str | Path, stamp: Mapping[str, Any]) -> None:
     _write_json_dataset(path, YEAR_FILE_STAMP_H5_DATASET, dict(stamp))
 
 
-def year_file_stamp_problem(path: str | Path) -> str | None:
+def year_file_stamp_problem(
+    path: str | Path, *, identity: Mapping[str, Any] | None = None
+) -> str | None:
     """Return why a ``create_datasets`` year file is out of date, or ``None``.
 
     A year file is current only when both of these hold:
 
     - its stamp equals :func:`year_file_stamp`: the same format revision and
       the same register;
-    - it stores the renames record, listing only renames in that register.
+    - it stores the renames record, listing only renames in that register;
+    - its source and runtime match the expected identity, if supplied.
 
     The register must match exactly. A file cut under a register that lacks
     an entry may have lost that entry's input, as year files that
@@ -247,7 +250,7 @@ def year_file_stamp_problem(path: str | Path) -> str | None:
     # ``True``, which equals 1.
     if not (
         isinstance(stamp, dict)
-        and set(stamp) == {"register", "revision"}
+        and set(stamp) - {"identity"} == {"register", "revision"}
         and type(revision) is int
         and _is_str_map(stamp["register"])
     ):
@@ -268,7 +271,9 @@ def year_file_stamp_problem(path: str | Path) -> str | None:
             "its record lists renames outside the register it was stamped "
             f"with: {_describe(outside)}"
         )
-    if stamp == current:
+    if stamped == register:
+        if identity is not None and stamp.get("identity") != identity:
+            return "it has a missing or different source or runtime identity"
         return None
     missing = {
         legacy: live for legacy, live in register.items() if stamped.get(legacy) != live
@@ -410,8 +415,8 @@ def apply_legacy_input_renames_to_microsimulation(microsimulation) -> dict[str, 
 
     The stored tables come from the dataset the Microsimulation loaded (see
     :func:`stored_entity_tables`). The Microsimulation and every branch it
-    already has (a reform's ``baseline`` is branched off during construction,
-    before this runs) are each mapped.
+    has are each mapped, a reform's current-law copy included: it is built
+    first if core has not built it yet.
 
     Returns:
         The renames applied, ``{legacy: live}``.
@@ -441,7 +446,7 @@ def stored_entity_tables(
     renames whose live input belongs to it.
 
     policyengine-us loads an entity-table H5 (the layout of the certified
-    Populace default) into a multi-year dataset whose ``datasets`` map each
+    Microcosm default) into a multi-year dataset whose ``datasets`` map each
     year to that year's entity DataFrames. Those keep every stored column, including the
     ones the engine skipped, so they are returned as they are.
 
@@ -633,12 +638,14 @@ def _periods_of_year(year: int, definition_period: Any, context: str) -> list[st
 
 
 def _record_input_variables(simulation, live_names: Iterable[str]) -> None:
-    """List mapped inputs as inputs, as if the dataset had stored them.
+    """List inputs stored after construction in ``input_variables``.
 
     A country Microsimulation lists ``input_variables`` once, at construction.
     Dataset extraction (``create_datasets``) exports that list, and
-    policyengine-core's ``derivative`` keeps only those inputs in its clone, so
-    a mapped input must join it.
+    policyengine-us formulas that calculate in a copy of the simulation (such
+    as ``marginal_tax_rate``) delete values whose variables are not in it from
+    the copy. So an input stored later (a mapped input, an SPM declaration, or
+    a dataset column stored by ``PolicyEngineUSLatest.run``) must join it.
     """
     input_variables = getattr(simulation, "input_variables", None)
     if not isinstance(input_variables, list):
@@ -649,6 +656,16 @@ def _record_input_variables(simulation, live_names: Iterable[str]) -> None:
 
 
 def _simulation_and_branches(simulation) -> Iterator[Any]:
+    """Yield a simulation and every branch it has, its current-law copy included.
+
+    policyengine-core 3.41 and later build a reform simulation's current-law
+    copy (its ``baseline`` branch) when ``baseline`` is first read, not during
+    construction. Reading it here builds the copy from the simulation as it
+    stands, so the walk reaches it. Under an earlier core the copy already
+    exists and the read changes nothing; a simulation without a reform has no
+    copy.
+    """
+    getattr(simulation, "baseline", None)
     seen: set[int] = set()
     stack = [simulation]
     while stack:

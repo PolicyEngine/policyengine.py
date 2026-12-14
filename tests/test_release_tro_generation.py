@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import json
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
@@ -14,12 +13,18 @@ import requests
 
 from policyengine.provenance import manifest
 from policyengine.provenance.trace import compute_trace_composition_fingerprint
+from tests.fixtures.import_path import scripts_importable
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "release_tros"
-sys.path.insert(0, str(ROOT / "scripts"))
-import bundle as maintenance  # noqa: E402
-import generate_trace_tros as generator  # noqa: E402
+
+with scripts_importable():
+    import bundle as maintenance
+    import generate_trace_tros as generator
+
+# Tests import sibling scripts, and the maintenance CLI imports them when a
+# command runs.
+pytestmark = pytest.mark.usefixtures("scripts_on_path")
 
 
 @pytest.mark.parametrize("country", ["us", "uk"])
@@ -114,6 +119,143 @@ def test_runtime_pin_update_requires_matching_certified_model(release):
     assert maintenance._check_tros(strict=True) == 0
 
 
+def test_runtime_core_must_match_a_core_the_certificate_names(release):
+    """A core-only pin change must not leave receipts on another core."""
+
+    path = release[0] / "manifest.json"
+    payload = json.loads(path.read_bytes())
+    # The fixture release was built with, and claims, this core.
+    certified_core = "3.26.11"
+    payload["data_releases"]["us"]["certification"]["certified_for_core_version"] = (
+        certified_core
+    )
+    payload["packages"]["policyengine-core"]["version"] = certified_core
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+    generator.generated_tros(strict=True)
+
+    payload["packages"]["policyengine-core"]["version"] = "99.0.0"
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+    with pytest.raises(ValueError, match="runtime core 99.0.0 differs"):
+        generator.generated_tros(strict=True)
+
+
+def write_certified_core(release_dir, *, certified_core, pin, model=None):
+    path = release_dir / "manifest.json"
+    payload = json.loads(path.read_bytes())
+    certification = payload["data_releases"]["us"]["certification"]
+    certification["certified_for_core_version"] = certified_core
+    payload["packages"]["policyengine-core"]["version"] = pin
+    if model is not None:
+        payload["packages"]["policyengine-us"]["version"] = model
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+
+
+def test_a_country_still_to_certify_for_a_new_core_skips_only_that_comparison(
+    release,
+):
+    """certify-build moving the core pin for one country leaves the other's
+    certificate on the previous core until its own run in the same checkout;
+    only that comparison is left out."""
+
+    write_certified_core(release[0], certified_core="3.26.11", pin="99.0.0")
+
+    generator.generated_tros(strict=True, pending_core_countries={"us"})
+
+    # Every other strict check still applies to that country.
+    write_certified_core(
+        release[0], certified_core="3.26.11", pin="99.0.0", model="1.824.1"
+    )
+    with pytest.raises(ValueError, match="runtime.*model"):
+        generator.generated_tros(strict=True, pending_core_countries={"us"})
+
+
+def test_a_country_still_to_certify_must_be_in_the_bundle(release):
+    with pytest.raises(ValueError, match="xx"):
+        generator.generated_tros(strict=True, pending_core_countries={"xx"})
+
+
+def test_the_bundle_check_passes_countries_still_to_certify_to_the_strict_check(
+    monkeypatch,
+):
+    import generate_bundle_artifacts as artifacts
+
+    for name in (
+        "load_bundle_manifest",
+        "validate_bundle_measurements",
+        "validate_dataset_overlays",
+    ):
+        monkeypatch.setattr(artifacts, name, lambda *args, **kwargs: {})
+    monkeypatch.setattr(artifacts, "generate", lambda check: 0)
+    seen = []
+
+    def fake_generated_tros(*, strict=False, pending_core_countries=frozenset()):
+        seen.append((strict, set(pending_core_countries)))
+        return []
+
+    monkeypatch.setattr(generator, "generated_tros", fake_generated_tros)
+    args = maintenance._parser().parse_args(
+        ["check", "--include-tros", "--strict-tros",
+         "--pending-core-country", "uk", "--pending-core-country", "us"]
+    )  # fmt: skip
+
+    assert maintenance._check(args) == 0
+    assert seen == [(True, {"uk", "us"})]
+
+
+def test_countries_still_to_certify_need_the_strict_check(capsys):
+    with pytest.raises(SystemExit):
+        maintenance.main(["check", "--include-tros", "--pending-core-country", "uk"])
+    assert "--pending-core-country requires --strict-tros" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("pin", "warned"), [("3.26.11", False), ("99.0.0", True)])
+def test_a_certificate_that_follows_the_pin_reports_an_unclaimed_pin(
+    release, capsys, pin, warned
+):
+    """A certificate that names no core follows the core pin: an unclaimed
+    pin is reported, not refused."""
+
+    path = release[0] / "manifest.json"
+    payload = json.loads(path.read_bytes())
+    payload["data_releases"]["us"]["certification"]["core_binding"] = "bundle_pin"
+    payload["packages"]["policyengine-core"]["version"] = pin
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+
+    generator.generated_tros(strict=True)
+
+    assert ("follows the core pin" in capsys.readouterr().err) == warned
+
+
+def test_a_core_binding_must_agree_with_the_named_core(release):
+    path = release[0] / "manifest.json"
+    payload = json.loads(path.read_bytes())
+    payload["data_releases"]["us"]["certification"]["core_binding"] = "certified"
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+    with pytest.raises(ValueError, match="core_binding 'certified' disagrees"):
+        generator.generated_tros(strict=True)
+
+
+def test_a_certificate_on_the_retired_qualified_pair_basis_is_refused(release):
+    """The release check refuses the basis of the removed UK qualification
+    pipeline, as loading the model would, even where the build alone would
+    certify the model."""
+
+    path = release[0] / "manifest.json"
+    payload = json.loads(path.read_bytes())
+    certification = payload["data_releases"]["us"]["certification"]
+    certification["compatibility_basis"] = "qualified_exact_pair"
+    certification["qualification_pair_id"] = "a" * 64
+    path.write_text(json.dumps(payload))
+    manifest.get_release_manifest.cache_clear()
+    with pytest.raises(ValueError, match="qualified_exact_pair"):
+        generator.generated_tros(strict=True)
+
+
 @pytest.mark.parametrize("field", ["name", "version", "sha256", "wheel_url"])
 def test_runtime_model_identity_must_match_certification(release, field):
     path = release[0] / "manifest.json"
@@ -202,7 +344,7 @@ def test_strict_missing_remote_dataset_never_writes_limited_output(release, caps
     data = json.loads(release[1].content)
     del data["artifacts"][data["default_datasets"]["national"]]
     release[1]._content = json.dumps(data).encode()
-    with pytest.raises(ValueError, match="Default dataset"):
+    with pytest.raises(ValueError, match="missing default dataset artifact"):
         generator.regenerate_all(strict=True)
     assert path.read_bytes() == before
     assert "limited TRO" not in capsys.readouterr().err

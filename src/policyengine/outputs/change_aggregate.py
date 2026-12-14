@@ -235,3 +235,19 @@ class ChangeAggregate(Output):
             self.result = filtered_change.sum()
         elif self.aggregate_type == ChangeAggregateType.MEAN:
             self.result = filtered_change.mean()
+
+
+def sum_change(
+    baseline_simulation: Simulation,
+    reform_simulation: Simulation,
+    variable: str,
+) -> float:
+    """Return the reform-minus-baseline weighted total of a variable."""
+    aggregate = ChangeAggregate(
+        baseline_simulation=baseline_simulation,
+        reform_simulation=reform_simulation,
+        variable=variable,
+        aggregate_type=ChangeAggregateType.SUM,
+    )
+    aggregate.run()
+    return float(aggregate.result)

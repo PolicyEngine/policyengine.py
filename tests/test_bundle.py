@@ -10,6 +10,11 @@ from policyengine.cli import main as cli_main
 from policyengine.provenance.dataset_materialization import MaterializedDataset
 from policyengine.provenance.manifest import get_release_manifest
 
+#: The one policyengine-core release both country models install with. It
+#: carries 3.37's faster calculations (plain arrays inside formulas, parameter
+#: children built when first read).
+PINNED_CORE_VERSION = "3.43.0"
+
 
 def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
@@ -36,16 +41,15 @@ def test_bundle_manifest_exposes_data_releases():
     assert manifest["bundle_version"] == manifest["policyengine_version"]
     assert manifest["data_releases"]["us"]["data_producer"] == "populace"
     assert manifest["data_releases"]["us"]["version"].startswith("populace-us-2024-")
-    # UK certified default reverted to the policyengine-uk-data enhanced FRS per
-    # the UC caseload postmortem (policyengine-uk-data discussion #464); the
-    # "populace" producer label names the strict verification contract, not the
-    # producing repo.
+    # The UK certified default is a Microcosm national release; the "populace"
+    # producer label names the strict verification contract, not the producing
+    # repo.
     assert manifest["data_releases"]["uk"]["data_producer"] == "populace"
-    assert manifest["data_releases"]["uk"]["version"].startswith(
-        "policyengine-uk-data-"
-    )
+    uk_build = manifest["data_releases"]["uk"]["version"]
+    assert uk_build == manifest["data_releases"]["uk"]["certification"]["data_build_id"]
     assert manifest["data_releases"]["uk"]["default_dataset_uri"].startswith(
-        "hf://policyengine/policyengine-uk-data-private/enhanced_frs_"
+        "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/"
+        f"{uk_build}/microcosm_uk_"
     )
 
 
@@ -79,9 +83,18 @@ def test_bundle_install_requirements_are_country_scoped():
         f"policyengine=={manifest['policyengine_version']}",
         manifest["packages"]["policyengine-core"]["install_requirement"],
         manifest["packages"]["policyengine-us"]["install_requirement"],
-        "spm-calculator==1.0.0",
+        "spm-calculator==1.1.0",
     ]
     assert not any("policyengine-us-data" in req for req in us_requirements)
+
+
+def test_both_countries_install_the_pinned_core_release():
+    manifest = bundle.get_current_bundle()
+
+    assert manifest["packages"]["policyengine-core"]["version"] == PINNED_CORE_VERSION
+    for country in ("uk", "us"):
+        requirements = bundle.bundle_install_requirements(manifest, countries=[country])
+        assert f"policyengine-core=={PINNED_CORE_VERSION}" in requirements
 
 
 def test_selected_dataset_plan_uses_certified_release_metadata(tmp_path):
@@ -89,11 +102,16 @@ def test_selected_dataset_plan_uses_certified_release_metadata(tmp_path):
         bundle.get_current_bundle(), ["uk"], data_dir=tmp_path
     )
 
+    # Only the national default: area regions' local-area dataset is not
+    # installed with the bundle.
+    assert [entry_plan.dataset for entry_plan, _ in entries] == ["microcosm_uk_2024_25"]
     plan, release = entries[0]
     assert plan.country_id == "uk"
-    assert plan.data_package_name == "policyengine-uk-data"
-    assert plan.repo_type == "model"
-    assert plan.destination == tmp_path / "enhanced_frs_2024_25.h5"
+    assert plan.data_package_name == "microcosm-data"
+    assert plan.repo_type == "dataset"
+    # A build-folder file keeps its folder under the data directory.
+    assert plan.destination == tmp_path / release["datasets"][plan.dataset]["path"]
+    assert plan.destination.name == "microcosm_uk_2024_25.h5"
     assert plan.sha256 == release["datasets"][plan.dataset]["sha256"]
 
 
@@ -202,7 +220,7 @@ def test_install_bundle_materializes_defaults_and_records_receipt(
     )
 
     assert [plan.country_id for plan in calls] == ["uk"]
-    assert result["datasets"][0]["data_package_name"] == "policyengine-uk-data"
+    assert result["datasets"][0]["data_package_name"] == "microcosm-data"
     assert result["datasets"][0]["installed_sha256"] == calls[0].sha256
     receipt = bundle.read_receipt(tmp_path)
     assert receipt is not None

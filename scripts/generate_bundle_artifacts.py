@@ -6,7 +6,6 @@ import argparse
 import copy
 import importlib.util
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -22,10 +21,6 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 BUNDLE_MANIFEST = (
     REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest.json"
 )
-# Other maintenance subcommands explicitly load runtime helpers after this
-# module; retain their source-checkout and country-import behavior.
-os.environ.setdefault("POLICYENGINE_SKIP_COUNTRY_IMPORTS", "1")
-sys.path.insert(0, str(REPO_ROOT / "src"))
 
 # These commands run before dependencies are installed in release/PR CI. Load
 # the same stdlib-only validator used at runtime without importing policyengine.
@@ -37,6 +32,7 @@ assert _VALIDATION_SPEC is not None and _VALIDATION_SPEC.loader is not None
 _VALIDATION_MODULE = importlib.util.module_from_spec(_VALIDATION_SPEC)
 _VALIDATION_SPEC.loader.exec_module(_VALIDATION_MODULE)
 validate_bundle_measurements = _VALIDATION_MODULE.validate_bundle_measurements
+validate_dataset_overlays = _VALIDATION_MODULE.validate_dataset_overlays
 
 OPTIONAL_DEPENDENCIES_HEADER = "[project.optional-dependencies]"
 NEXT_SECTION_PATTERN = re.compile(r"\n\[tool\.setuptools\]", re.MULTILINE)

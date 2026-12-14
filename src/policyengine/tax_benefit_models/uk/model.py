@@ -17,7 +17,12 @@ from policyengine.tax_benefit_models.common.model_version import (
     output_dataset_filepath as _output_dataset_filepath,
 )
 
-from .datasets import PolicyEngineUKDataset, UKYearData
+from .datasets import (
+    DATA_YEAR_ISA_INCOME_CONTRACT_KEY,
+    ISA_INCOME_CONTRACT_KEY,
+    PolicyEngineUKDataset,
+    UKYearData,
+)
 
 if TYPE_CHECKING:
     from policyengine.core.simulation import Simulation
@@ -35,6 +40,12 @@ UK_HOUSEHOLD_PASSTHROUGH_COLUMNS = [
     "constituency_code_oa",
     "la_code_oa",
     "region_code_oa",
+    # The stored region, for region-level outputs on datasets that carry no
+    # ``region_code_oa``.
+    "region",
+    # The survey household a row was copied or cloned from. Disclosure
+    # control counts support by this id, never by ``household_id``.
+    "source_household_id",
 ]
 
 
@@ -166,6 +177,7 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
     def run(self, simulation: "Simulation") -> "Simulation":
         from policyengine_uk import Microsimulation
 
+        from policyengine.tax_benefit_models.uk import capital_gains_responses
         from policyengine.utils.parametric_reforms import (
             build_reform_dict,
             merge_reform_dicts,
@@ -208,6 +220,8 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 # scoped records by ID when the input is built.
                 data_year=dataset.data_year,
                 data_year_data=dataset.data_year_data,
+                # Carries the ISA income contracts of both sets of tables.
+                metadata=dict(dataset.metadata),
             )
 
         policy = simulation.policy
@@ -238,14 +252,28 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
             dataset=_policyengine_uk_input(dataset), reform=reform_dict
         )
 
+        # Each step on the built simulation ends by dropping the values it
+        # calculated, so the next step and the output read values calculated
+        # from the simulation as that step left it (see _apply_step).
         if policy_modifier is not None:
-            policy_modifier(microsim)
+            _apply_step(policy_modifier, microsim)
 
         if late_dynamic_values is not None:
-            simulation_modifier_from_parameter_values(late_dynamic_values)(microsim)
+            _apply_step(
+                simulation_modifier_from_parameter_values(late_dynamic_values),
+                microsim,
+            )
 
         if dynamic_modifier is not None:
-            dynamic_modifier(microsim)
+            _apply_step(dynamic_modifier, microsim)
+
+        # The capital gains realisation response this run applies, read once
+        # every reform and modifier has run.
+        response_record = capital_gains_responses.build_record(
+            microsim,
+            simulation.dataset.year,
+            capital_gains_responses.simulation_request(simulation),
+        )
 
         data = {
             "person": pd.DataFrame(),
@@ -291,7 +319,31 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 benunit=data["benunit"],
                 household=data["household"],
             ),
+            metadata={capital_gains_responses.RECORD_KEY: response_record},
         )
+
+
+def _apply_step(step, microsim) -> None:
+    """Run one step that changes a built simulation, then drop what it calculated.
+
+    policyengine-uk keeps each value it calculates. A modifier can calculate
+    values and then change what they were calculated from: a parameter, whose
+    change refreshes nothing calculated before, or an input it replaces with
+    ``set_input``, whose dependants policyengine-core refreshes only on a
+    branch. The late dynamic values change parameters that values a policy
+    modifier calculated may read. Without the drop, the next step and the
+    output would read those values as they were
+    (PolicyEngine/policyengine.py#717).
+
+    ``drop_computed_arrays`` keeps every input, including those a modifier
+    stored with ``set_input``, and deletes every other value, which is
+    calculated again when next read. It runs when the step fails too; the
+    failure then ends the run.
+    """
+    try:
+        step(microsim)
+    finally:
+        microsim.drop_computed_arrays()
 
 
 def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
@@ -311,6 +363,17 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
 
     Any other dataset is passed as observed data for its year, as
     policyengine-uk treats a single-year dataset.
+
+    Each set of tables goes with the ISA income contract ``create_datasets``
+    recorded for it (``ISA_INCOME_CONTRACT_KEY`` and
+    ``DATA_YEAR_ISA_INCOME_CONTRACT_KEY`` in ``dataset.metadata``), which says
+    whether their savings interest includes ISA interest. Tables cut from
+    policyengine-uk's projection exclude it; without the contract
+    policyengine-uk would read them as including it and take it out again.
+    A dataset that records neither, such as one built in memory, gets
+    policyengine-uk's default for tables without a contract. A key holding
+    None records no contract. A projected dataset that records only one of
+    the two is refused.
     """
     from policyengine_uk.data import UKMultiYearDataset, UKSingleYearDataset
 
@@ -318,11 +381,14 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
     # Copies: policyengine-uk encodes enum columns in place on the tables of a
     # multi-year dataset it is given (a single-year dataset is copied when
     # policyengine-uk projects it), which would change the caller's dataset.
+    # policyengine-uk validates and copies the contract; None takes its
+    # default.
     simulated = UKSingleYearDataset(
         person=pd.DataFrame(dataset.data.person).copy(),
         benunit=pd.DataFrame(dataset.data.benunit).copy(),
         household=pd.DataFrame(dataset.data.household).copy(),
         fiscal_year=year,
+        isa_income_contract=dataset.metadata.get(ISA_INCOME_CONTRACT_KEY),
     )
     if dataset.data_year is None or int(dataset.data_year) >= year:
         return simulated
@@ -340,6 +406,24 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
             "simulated. Run the year file it came from, or set data_year=None "
             f"to treat its tables as observed data for {year}."
         )
+    # None records no contract: policyengine-uk applies its default to it,
+    # as to an absent key.
+    tables_year = {
+        ISA_INCOME_CONTRACT_KEY: year,
+        DATA_YEAR_ISA_INCOME_CONTRACT_KEY: data_year,
+    }
+    recorded = [key for key in tables_year if dataset.metadata.get(key) is not None]
+    if len(recorded) == 1:
+        (present,) = recorded
+        (missing,) = [key for key in tables_year if key not in recorded]
+        raise ValueError(
+            f"Dataset {dataset.id} for {year} records no ISA income contract "
+            f"for its {tables_year[missing]} tables ({missing} in its "
+            f"metadata), only for its {tables_year[present]} tables "
+            f"({present}), so policyengine-uk cannot tell whether the "
+            f"{tables_year[missing]} tables' savings interest includes ISA "
+            "interest. Record both, as create_datasets() does."
+        )
     observed_tables = _match_records(
         dataset.data_year_data.entity_data,
         dataset.data.entity_data,
@@ -354,7 +438,11 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
         observed_tables[entity] = observed_tables[entity].drop(
             columns=[column], errors="ignore"
         )
-    observed = UKSingleYearDataset(**observed_tables, fiscal_year=data_year)
+    observed = UKSingleYearDataset(
+        **observed_tables,
+        fiscal_year=data_year,
+        isa_income_contract=dataset.metadata.get(DATA_YEAR_ISA_INCOME_CONTRACT_KEY),
+    )
     projected = extend_single_year_dataset(observed, system.parameters)
     if year not in projected.years:
         projected = extend_single_year_dataset(
@@ -460,6 +548,12 @@ def managed_microsimulation(
             source.path,
             source.bundle_dataset,
         )
+    )
+    from policyengine.tax_benefit_models.uk import capital_gains_responses
+
+    # The capital gains realisation response, for each year of the dataset.
+    microsim.policyengine_bundle[capital_gains_responses.RECORD_KEY] = (
+        capital_gains_responses.managed_records(microsim)
     )
     return microsim
 

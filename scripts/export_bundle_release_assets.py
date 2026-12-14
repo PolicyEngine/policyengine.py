@@ -6,7 +6,8 @@ import argparse
 import json
 from pathlib import Path
 
-from generate_bundle_artifacts import BUNDLE_MANIFEST, REPO_ROOT
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUNDLE_MANIFEST = REPO_ROOT / "src/policyengine/data/bundle/manifest.json"
 
 
 def _write_json(dist_dir: Path, name: str, payload: object) -> Path:

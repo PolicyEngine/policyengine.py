@@ -2,9 +2,7 @@
 
 import copy
 import hashlib
-import sys
 import zipfile
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,19 +14,23 @@ from policyengine.provenance.bundle_validation import (
     validate_bundle_measurements,
 )
 from policyengine.provenance.spm_configuration import SPMMeasurementConfiguration
+from tests.fixtures.import_path import scripts_importable
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import bundle as maintenance  # noqa: E402
-from generate_bundle_artifacts import (  # noqa: E402
-    load_bundle_manifest,
-    normalized_manifest,
-)
-from spm_bundle import (  # noqa: E402
-    configure_spm,
-    development_manifest,
-    published_calculator_component,
-    write_development_manifest,
-)
+with scripts_importable():
+    import bundle as maintenance
+    from generate_bundle_artifacts import (
+        load_bundle_manifest,
+        normalized_manifest,
+    )
+    from spm_bundle import (
+        configure_spm,
+        development_manifest,
+        published_calculator_component,
+        write_development_manifest,
+    )
+
+# The maintenance CLI imports its sibling scripts when a command runs.
+pytestmark = pytest.mark.usefixtures("scripts_on_path")
 
 
 @pytest.fixture
@@ -99,7 +101,7 @@ def test_staged_config_preserves_certification_and_fails_release_gate(canonical_
     )
     assert updated["data_releases"] == before["data_releases"]
     assert updated["packages"] == before["packages"]
-    assert updated["packages"]["policyengine-us"]["version"] == "2.2.1"
+    assert updated["packages"]["policyengine-us"]["version"] == "2.2.3"
     validate_bundle_measurements(updated)
     with pytest.raises(ValueError, match="promotion pending"):
         validate_bundle_measurements(updated, require_published_spm=True)
@@ -300,3 +302,10 @@ def test_dependency_free_exact_version_validation_matches_packaging(version):
     except InvalidVersion:
         expected = False
     assert _is_normalized_version(version) is expected
+
+
+def test_the_bundle_pins_the_installed_spm_forecast(canonical_bundle):
+    """policyengine-us refuses a selection whose digest is not the installed one."""
+    spm_calculator = pytest.importorskip("spm_calculator")
+    pinned = canonical_bundle["measurements"]["spm"]["forecast_content_sha256"]
+    assert pinned == spm_calculator.load_forecast().content_sha256

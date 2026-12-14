@@ -22,10 +22,7 @@ from policyengine.outputs import (
     configure_labor_supply_response_variables,
     validate_program_statistics_config,
 )
-from policyengine.outputs.change_aggregate import (
-    ChangeAggregate,
-    ChangeAggregateType,
-)
+from policyengine.outputs.change_aggregate import sum_change
 from policyengine.outputs.decile_impact import (
     DecileImpact,
     calculate_decile_impacts,
@@ -101,22 +98,6 @@ class BudgetaryImpact(BaseModel):
     def total(self) -> float:
         """Total budgetary impact, USD: federal + state + unattributed."""
         return self.federal + self.state + self.unattributed
-
-
-def _sum_change(
-    baseline_simulation: Simulation,
-    reform_simulation: Simulation,
-    variable: str,
-) -> float:
-    """Reform minus baseline total for a variable."""
-    agg = ChangeAggregate(
-        baseline_simulation=baseline_simulation,
-        reform_simulation=reform_simulation,
-        variable=variable,
-        aggregate_type=ChangeAggregateType.SUM,
-    )
-    agg.run()
-    return float(agg.result)
 
 
 # Budgetary-impact variables that are not in the default US output
@@ -212,16 +193,16 @@ def calculate_budgetary_impact(
     :func:`configure_budgetary_impact_variables` to materialize them before the
     simulations run. Callers using this helper directly must do the same.
     """
-    household_tax_change = _sum_change(
+    household_tax_change = sum_change(
         baseline_simulation, reform_simulation, "household_tax"
     )
-    household_benefits_change = _sum_change(
+    household_benefits_change = sum_change(
         baseline_simulation, reform_simulation, "household_benefits"
     )
-    federal_benefit_cost_change = _sum_change(
+    federal_benefit_cost_change = sum_change(
         baseline_simulation, reform_simulation, "federal_benefit_cost"
     )
-    state_benefit_cost_change = _sum_change(
+    state_benefit_cost_change = sum_change(
         baseline_simulation, reform_simulation, "state_benefit_cost"
     )
 
@@ -233,12 +214,12 @@ def calculate_budgetary_impact(
         total -= federal_benefit_cost_change + state_benefit_cost_change
 
     federal = (
-        _sum_change(baseline_simulation, reform_simulation, "income_tax")
-        + _sum_change(baseline_simulation, reform_simulation, "employee_payroll_tax")
+        sum_change(baseline_simulation, reform_simulation, "income_tax")
+        + sum_change(baseline_simulation, reform_simulation, "employee_payroll_tax")
         - federal_benefit_cost_change
     )
     state = (
-        _sum_change(baseline_simulation, reform_simulation, "state_income_tax")
+        sum_change(baseline_simulation, reform_simulation, "state_income_tax")
         - state_benefit_cost_change
     )
 

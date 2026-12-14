@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal, Optional
 
 import requests
@@ -84,6 +84,37 @@ class _BundleDatasetSpec:
         return Path(f"{self.destination}.metadata.json")
 
 
+def _bundle_destination(data_dir: Path, path: str) -> Path:
+    """Where a bundle artifact is cached.
+
+    A top-level file is cached by its name. A nested one keeps its release
+    path, so two releases' files of one name (each country's
+    ``calibration_diagnostics.json``) never share a cache entry.
+    """
+
+    relative = PurePosixPath(path)
+    # Repository paths use forward slashes. A backslash, or a drive or root in
+    # any segment, would make the platform path leave data_dir on Windows.
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or "\\" in path
+        or any(
+            PureWindowsPath(part).drive or PureWindowsPath(part).root
+            for part in relative.parts
+        )
+    ):
+        raise DatasetMaterializationError(
+            f"Bundle artifact path {path!r} must be relative to its repository."
+        )
+    destination = data_dir.joinpath(*relative.parts)
+    if destination == data_dir or not destination.is_relative_to(data_dir):
+        raise DatasetMaterializationError(
+            f"Bundle artifact path {path!r} must be relative to its repository."
+        )
+    return destination
+
+
 def _resolve_bundle_dataset(
     country_id: str,
     dataset: Optional[str] = None,
@@ -92,7 +123,9 @@ def _resolve_bundle_dataset(
     manifest: Optional[CountryReleaseManifest] = None,
 ) -> _BundleDatasetSpec:
     country_manifest = manifest or get_release_manifest(country_id)
-    dataset_name = dataset or country_manifest.default_dataset
+    dataset_name = country_manifest.bundled_dataset_key(
+        dataset or country_manifest.default_dataset
+    )
     reference = country_manifest.datasets.get(dataset_name)
     if reference is None:
         raise DatasetMaterializationError(
@@ -116,9 +149,28 @@ def _resolve_bundle_dataset(
         revision=reference.revision
         or _artifact_revision(country_manifest.data_package),
         sha256=reference.sha256,
-        destination=data_dir / Path(reference.path).name,
+        destination=_bundle_destination(data_dir, reference.path),
         metadata_sha256=reference.metadata_sha256,
     )
+
+
+def _require_us_data_certification():
+    """US data entrypoints call this before selecting any bundled data."""
+    from policyengine.tax_benefit_models.us.model import us_latest
+
+    return us_latest.require_data_certification()
+
+
+def _us_local_dataset_path(dataset: str) -> Optional[Path]:
+    """Distinguish local paths from dataset names and remote URIs."""
+    if "://" in dataset:
+        return None
+    path = Path(dataset).expanduser()
+    if path.exists():
+        return path
+    if path.is_absolute() or dataset.startswith(("./", "../")):
+        raise FileNotFoundError(f"Explicit local US dataset not found: {path}")
+    return None
 
 
 def materialize_dataset(
@@ -138,7 +190,7 @@ def materialize_dataset(
             data_dir=data_dir,
             manifest=manifest,
         )
-    if dataset in manifest.datasets:
+    if manifest.bundled_dataset_key(dataset) in manifest.datasets:
         return _use_bundle_dataset(
             country_id,
             dataset,
@@ -146,6 +198,9 @@ def materialize_dataset(
             manifest=manifest,
         )
 
+    if country_id == "us" and _us_local_dataset_path(dataset) is None:
+        if allow_unmanaged and (dataset.startswith("hf://") or "://" not in dataset):
+            _require_us_data_certification()
     source_uri = resolve_managed_dataset_reference(
         country_id,
         dataset,
@@ -167,6 +222,8 @@ def _use_bundle_dataset(
     data_dir: Path,
     manifest: CountryReleaseManifest,
 ) -> DatasetSource:
+    if country_id == "us":
+        _require_us_data_certification()
     bundle_dataset = _reuse_or_download_bundle_files(
         _resolve_bundle_dataset(
             country_id,

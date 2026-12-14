@@ -70,14 +70,16 @@ from policyengine.tax_benefit_models.us.legacy_inputs import (
     year_file_stamp,
     year_file_stamp_problem,
 )
+from policyengine.tax_benefit_models.us.legacy_spm import (
+    RECORD_H5_DATASET as LEGACY_SPM_RECORD_H5_DATASET,
+)
 
 LEGACY = "would_claim_wic"
 LIVE = "takes_up_wic_if_eligible"
 REVISION = YEAR_FILE_STAMP_REVISION
-#: ``hf://`` references are used as they are, and name year files after the
-#: file's stem, so no manifest or download is involved.
-SOURCE = "hf://fixture/tiny.h5"
-STEM = "tiny"
+# A bundled source lets the cache compare a pinned hash offline.
+SOURCE = "populace_us_2024"
+STEM = "populace_us_2024"
 GROUPS = ("household", "tax_unit", "spm_unit", "family", "marital_unit")
 
 #: A small alphabet, so generated registers often share names and disagree
@@ -866,6 +868,35 @@ STATES = {
 }
 
 
+def _stamp_with_source_identity(stamp):
+    from importlib.metadata import version
+
+    from policyengine.provenance.manifest import (
+        get_release_manifest,
+        resolve_dataset_reference,
+    )
+
+    return {
+        **stamp,
+        "identity": {
+            "source": {
+                "kind": "bundle",
+                "uri": resolve_dataset_reference("us", SOURCE),
+                "sha256": get_release_manifest("us").datasets[SOURCE].sha256,
+            },
+            "runtime_packages": {
+                name: version(name)
+                for name in (
+                    "policyengine",
+                    "policyengine-us",
+                    "policyengine-core",
+                    "spm-calculator",
+                )
+            },
+        },
+    }
+
+
 def _make_state(path: Path, state: str) -> None:
     written, _ = STATES[state]
     if state == "missing":
@@ -874,6 +905,8 @@ def _make_state(path: Path, state: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("not an H5 file")
         return
+    if STATES[state][1]:
+        written = {**written, "stamp": _stamp_with_source_identity(written["stamp"])}
     _write_year_file(path, **written)
 
 
@@ -882,7 +915,7 @@ def _create_current_files(datasets, years, data_folder, allow_unmanaged=False):
     for year in years:
         _write_year_file(
             Path(data_folder) / f"{STEM}_year_{year}.h5",
-            stamp=year_file_stamp(),
+            stamp=_stamp_with_source_identity(year_file_stamp()),
             record={},
         )
     return {"created": True}
@@ -980,7 +1013,13 @@ def test_ensure_decides_from_the_stamps_alone(tmp_path, states):
             self._file.close()
 
         def get(self, name, default=None):
-            assert name in (YEAR_FILE_STAMP_H5_DATASET, RENAMES_H5_DATASET), name
+            # The legacy SPM declarations record is a small JSON node like the
+            # stamp, read to tell a legacy source's year file is current.
+            assert name in (
+                YEAR_FILE_STAMP_H5_DATASET,
+                RENAMES_H5_DATASET,
+                LEGACY_SPM_RECORD_H5_DATASET,
+            ), name
             return self._file.get(name, default)
 
     with (

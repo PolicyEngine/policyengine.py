@@ -16,14 +16,29 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Collection
 from importlib.resources import files
 from pathlib import Path
 
+import release_lock
 from jsonschema import Draft202012Validator
-from release_lock import PYPI, load_toml, validate_registry_artifacts
 
-from policyengine.provenance.certification import validate_release_manifest
-from policyengine.provenance.manifest import (
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+
+import policyengine  # noqa: E402
+from policyengine.provenance.certification import (  # noqa: E402
+    core_claim_warning,
+    validate_release_manifest,
+)
+from policyengine.provenance.compatibility_record import (  # noqa: E402
+    BASIS_COMPATIBILITY_CHECKED,
+    bundled_compatibility_records,
+    matching_compatibility_record,
+)
+from policyengine.provenance.manifest import (  # noqa: E402
+    RETIRED_QUALIFIED_PAIR_BASIS,
     CountryReleaseManifest,
     DataReleaseManifest,
     DataReleaseManifestUnavailableError,
@@ -31,17 +46,20 @@ from policyengine.provenance.manifest import (
     get_release_manifest,
     https_release_manifest_uri,
 )
-from policyengine.provenance.trace import (
+from policyengine.provenance.trace import (  # noqa: E402
     build_trace_tro_from_release_bundle,
     serialize_trace_tro,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 BUNDLE_MANIFEST = (
     REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest.json"
 )
 BUNDLE_TRO_DIR = REPO_ROOT / "src" / "policyengine" / "data" / "bundle"
 BUNDLE_LOCK = REPO_ROOT / "uv.lock"
+
+PYPI = release_lock.PYPI
+load_toml = release_lock.load_toml
+validate_registry_artifacts = release_lock.validate_registry_artifacts
 
 
 def regenerate_all(
@@ -75,8 +93,33 @@ def _validate_reviewed_inputs(
         != country.model_package.version
     ):
         raise ValueError(f"{prefix} requires certification for the pinned model")
+    compatibility_record = None
+    if country.certification.compatibility_basis == BASIS_COMPATIBILITY_CHECKED:
+        # The certificate stands only with the record of the check that ran
+        # exactly these manifest bytes, model wheel and core.
+        compatibility_record = matching_compatibility_record(
+            bundled_compatibility_records(country.country_id),
+            country=country.country_id,
+            manifest_sha256=data.source_sha256,
+            build=country.certification.data_build_id,
+            model_package=country.model_package.name,
+            model_version=country.model_package.version,
+            wheel_sha256=country.model_package.sha256,
+            core_version=country.certification.certified_for_core_version,
+        )
+        if compatibility_record is None:
+            raise ValueError(
+                f"{prefix} requires the stored compatibility record of the "
+                "certified build, model wheel and core"
+            )
     validate_release_manifest(
-        data, country.model_package.name, country.model_package.version
+        data,
+        country.model_package.name,
+        country.model_package.version,
+        # Revalidate the certificate's exact model, core and record. Never
+        # substitute a publisher range.
+        core_version=country.certification.certified_for_core_version,
+        compatibility_record=compatibility_record,
     )
     certified = country.certified_data_artifact
     artifact = data.artifacts.get(certified.dataset) if certified else None
@@ -121,12 +164,66 @@ def _validate_reviewed_inputs(
         )
 
 
-def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> None:
-    """Connect the certification to the package and wheel installed by the lock."""
+def _validate_runtime_model(
+    bundle: dict, country: CountryReleaseManifest, *, core_pending: bool = False
+) -> None:
+    """Connect the certification to the package and wheel installed by the lock.
+
+    ``core_pending`` leaves out only the comparison of the certificate's core
+    with the core pin: ``certify-build`` sets it for another country whose
+    certificate still names the core pinned before this run moved it, until
+    that country's own run in the same checkout certifies it for the new one.
+    """
     key = f"policyengine-{country.country_id}"
     component = bundle.get("packages", {}).get(key, {})
     model = country.model_package
     prefix = f"{country.country_id}: strict TRACE release"
+    certification = country.certification
+    core = bundle.get("packages", {}).get("policyengine-core", {})
+    # Loading the model refuses this basis, so the release must too.
+    if (
+        certification is not None
+        and certification.compatibility_basis == RETIRED_QUALIFIED_PAIR_BASIS
+    ):
+        raise ValueError(
+            f"{prefix}: the certificate's basis {RETIRED_QUALIFIED_PAIR_BASIS!r} "
+            "was removed with the UK qualification pipeline; certify the data "
+            "release again"
+        )
+    if (
+        certification is not None
+        and certification.compatibility_basis == BASIS_COMPATIBILITY_CHECKED
+        and not certification.certified_for_core_version
+    ):
+        raise ValueError(
+            f"{prefix}: a compatibility check's certificate must name its core"
+        )
+    if (
+        certification is not None
+        and certification.core_binding is not None
+        and (certification.core_binding == "certified")
+        != (certification.certified_for_core_version is not None)
+    ):
+        raise ValueError(
+            f"{prefix}: core_binding {certification.core_binding!r} disagrees with "
+            "certified_for_core_version"
+        )
+    if (
+        certification is not None
+        and certification.certified_for_core_version
+        and core.get("version") != certification.certified_for_core_version
+        and not core_pending
+    ):
+        # Receipts certify the core the certificate names, not the pin, so a
+        # core-only pin change would leave every receipt uncertified.
+        remedy = (
+            "re-certify the data release for the new core, or without "
+            "--core-version so that the certificate follows the core pin"
+        )
+        raise ValueError(
+            f"{prefix}: runtime core {core.get('version')} differs from the "
+            f"certified core {certification.certified_for_core_version}; {remedy}"
+        )
     if (
         model.name != key
         or component.get("name") != model.name
@@ -164,10 +261,32 @@ def _validate_runtime_model(bundle: dict, country: CountryReleaseManifest) -> No
         )
 
 
-def generated_tros(*, strict: bool = False) -> list[tuple[Path, bytes]]:
-    """Prepare and schema-validate every serialized country TRO without writes."""
+def generated_tros(
+    *, strict: bool = False, pending_core_countries: Collection[str] = frozenset()
+) -> list[tuple[Path, bytes]]:
+    """Prepare and schema-validate every serialized country TRO without writes.
+
+    ``pending_core_countries`` names countries whose certificates may still
+    name the previous core pin (see ``_validate_runtime_model``); each must be
+    in the bundle.
+    """
+    source = getattr(policyengine, "__file__", None)
+    if (
+        not source
+        or Path(source).resolve().parent != REPO_ROOT / "src" / "policyengine"
+    ):
+        raise ValueError(
+            "TRO generation requires policyengine from this checkout. "
+            "Run this command in a fresh Python process."
+        )
     payloads: list[tuple[Path, bytes]] = []
     bundle = json.loads(BUNDLE_MANIFEST.read_text())
+    unknown = set(pending_core_countries) - bundle.get("data_releases", {}).keys()
+    if unknown:
+        raise ValueError(
+            "Countries still to certify for the core pin must be in the bundle: "
+            + ", ".join(sorted(unknown))
+        )
     schema = json.loads(
         files("policyengine")
         .joinpath("data", "schemas", "trace_tro.schema.json")
@@ -188,7 +307,11 @@ def generated_tros(*, strict: bool = False) -> list[tuple[Path, bytes]]:
         tro_path = BUNDLE_TRO_DIR / f"{country_id}.trace.tro.jsonld"
         country_manifest = get_release_manifest(country_id)
         if strict:
-            _validate_runtime_model(bundle, country_manifest)
+            _validate_runtime_model(
+                bundle,
+                country_manifest,
+                core_pending=country_id in pending_core_countries,
+            )
         try:
             data_release_manifest = get_data_release_manifest(country_id)
         except DataReleaseManifestUnavailableError as exc:
@@ -201,6 +324,20 @@ def generated_tros(*, strict: bool = False) -> list[tuple[Path, bytes]]:
             )
         if strict:
             _validate_reviewed_inputs(country_manifest, data_release_manifest, tro_path)
+            certification = country_manifest.certification
+            core = (
+                bundle.get("packages", {}).get("policyengine-core", {}).get("version")
+            )
+            if (
+                certification is not None
+                and certification.certified_for_core_version is None
+                and core is not None
+            ):
+                # The certificate follows the core pin: an unclaimed pin is
+                # reported, not refused.
+                warning = core_claim_warning(data_release_manifest, core)
+                if warning is not None:
+                    print(f"warning: {country_id}: {warning}", file=sys.stderr)
         tro = build_trace_tro_from_release_bundle(
             country_manifest,
             data_release_manifest,

@@ -11,11 +11,13 @@ from microdf import MicroDataFrame
 
 from policyengine.core import Simulation, TaxBenefitModel, TaxBenefitModelVersion
 from policyengine.core.variable import Variable
+from policyengine.outputs.decile_grouping import calculate_decile_groups
 from policyengine.outputs.decile_impact import (
     DecileImpact,
     calculate_decile_impacts,
 )
 from policyengine.outputs.intra_decile_impact import (
+    IntraDecileImpact,
     compute_intra_decile_impacts,
 )
 
@@ -167,6 +169,168 @@ def test_intra_decile_overall_uses_included_population_weights():
     assert overall.gain_more_than_5pct == pytest.approx(0.1)
     assert overall.no_change == pytest.approx(0.9)
     assert overall.lose_more_than_5pct == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    ("decile_variable", "excluded_income"),
+    [(None, np.nan), ("household_income_decile", 0)],
+)
+def test_intra_decile_ignores_unrepresentable_weights_on_excluded_rows(
+    decile_variable, excluded_income
+):
+    simulation = _make_sim(
+        {
+            "household_net_income": [excluded_income, 10, 20],
+            "household_weight": [np.finfo(float).max, 1, 1],
+            "household_count_people": [2, 1, 1],
+            "household_income_decile": [-1, 5, 10],
+        }
+    )
+    result = compute_intra_decile_impacts(
+        baseline_simulation=simulation,
+        reform_simulation=simulation,
+        decile_variable=decile_variable,
+        entity="household",
+    )
+    assert {row.decile for row in result.outputs if row.no_change == 1} == {0, 5, 10}
+
+
+def test_single_intra_decile_ignores_unrepresentable_weights_in_other_groups():
+    simulation = _make_sim(
+        {
+            "household_net_income": [10, 20],
+            "household_weight": [1, np.finfo(float).max],
+            "household_count_people": [1, 2],
+            "household_income_decile": [1, 2],
+        }
+    )
+    impact = IntraDecileImpact.model_construct(
+        baseline_simulation=simulation,
+        reform_simulation=simulation,
+        decile_variable="household_income_decile",
+        entity="household",
+        decile=1,
+        quantiles=2,
+    )
+    impact.run()
+
+    assert impact.no_change == 1
+
+
+@pytest.mark.parametrize(
+    ("reform_incomes", "no_change", "large_gain"),
+    [([10, 20], 1, 0), ([10, 40], 0.5, 0.5)],
+)
+def test_overall_intra_decile_proportions_with_large_finite_weights(
+    reform_incomes, no_change, large_gain
+):
+    weights = {
+        "household_weight": [np.finfo(float).max] * 2,
+        "household_count_people": [1, 1],
+    }
+    baseline = _make_sim({"household_net_income": [10, 20], **weights})
+    reform = _make_sim({"household_net_income": reform_incomes, **weights})
+    with np.errstate(over="raise", invalid="raise"):
+        result = compute_intra_decile_impacts(
+            baseline_simulation=baseline,
+            reform_simulation=reform,
+            entity="household",
+        )
+    overall = next(row for row in result.outputs if row.decile == 0)
+    assert overall.no_change == no_change
+    assert overall.gain_more_than_5pct == large_gain
+
+
+@pytest.mark.parametrize(
+    ("weights", "gaining", "expected_share"),
+    [
+        ([np.finfo(float).max, 2.0**-51], [False, True], np.nextafter(0.0, 1.0)),
+        (
+            [np.finfo(float).max, 2.0**971, 2.0**-51, np.nextafter(0.0, 1.0)],
+            [False, False, True, True],
+            np.nextafter(0.0, 1.0),
+        ),
+        (
+            [2.0**1000, 2.0**-75, np.nextafter(0.0, 1.0)],
+            [False, True, True],
+            np.nextafter(0.0, 1.0),
+        ),
+        (
+            [np.finfo(float).max, np.finfo(float).max / 2, np.nextafter(0.0, 1.0)],
+            [False, True, False],
+            1 / 3,
+        ),
+    ],
+    ids=["subnormal", "just-above-half-subnormal", "finite-sum-midpoint", "one-third"],
+)
+def test_intra_decile_large_weights_preserve_category_share(
+    weights, gaining, expected_share
+):
+    household_data = {
+        "household_weight": weights,
+        "household_count_people": [1] * len(weights),
+        "household_income_decile": [1] * len(weights),
+    }
+    result = compute_intra_decile_impacts(
+        baseline_simulation=_make_sim(
+            {"household_net_income": [10] * len(weights), **household_data}
+        ),
+        reform_simulation=_make_sim(
+            {
+                "household_net_income": [20 if gains else 10 for gains in gaining],
+                **household_data,
+            }
+        ),
+        decile_variable="household_income_decile",
+        quantiles=1,
+    )
+
+    assert all(row.gain_more_than_5pct == expected_share for row in result.outputs)
+
+
+@pytest.mark.parametrize("weight", [1.0, np.finfo(float).max])
+def test_intra_decile_classifies_overflowing_finite_income_changes(weight):
+    float_max = np.finfo(float).max
+    household_data = {
+        "household_weight": [weight, weight],
+        "household_count_people": [1, 1],
+        "household_income_decile": [1, 1],
+    }
+    baseline = _make_sim(
+        {"household_net_income": [float_max, -float_max], **household_data}
+    )
+    reform = _make_sim(
+        {"household_net_income": [-float_max, float_max], **household_data}
+    )
+    with np.errstate(over="raise", invalid="raise"):
+        result = compute_intra_decile_impacts(
+            baseline_simulation=baseline,
+            reform_simulation=reform,
+            decile_variable="household_income_decile",
+            quantiles=1,
+        )
+
+    for row in result.outputs:
+        assert row.lose_more_than_5pct == 0.5
+        assert row.gain_more_than_5pct == 0.5
+
+
+def test_intra_decile_rejects_unrepresentable_included_effective_weight():
+    simulation = _make_sim(
+        {
+            "household_net_income": [10],
+            "household_weight": [np.finfo(float).max],
+            "household_count_people": [2],
+        }
+    )
+    with pytest.raises(
+        ValueError, match="Included effective weights must contain only finite values"
+    ):
+        compute_intra_decile_impacts(
+            baseline_simulation=simulation,
+            reform_simulation=simulation,
+            entity="household",
+        )
 
 
 def test_intra_decile_category_boundaries_are_inclusive_on_the_upper_bound():
@@ -1120,6 +1284,30 @@ def test_decile_impact_weighted_grouping_default():
     assert abs(di.absolute_change - 1000.0) < 1e-6
 
 
+@pytest.mark.parametrize("survey_weight", [1.0, 0.3])
+def test_decile_impact_household_boundary_is_invariant_to_weight_scale(survey_weight):
+    simulation = _make_sim(
+        {
+            "household_net_income": [10.0, 20.0],
+            "household_weight": [survey_weight, survey_weight],
+            "household_count_people": [2, 3],
+        },
+        variables=[_make_variable_mock("household_net_income", "household")],
+    )
+
+    impact = DecileImpact.model_construct(
+        baseline_simulation=simulation,
+        reform_simulation=simulation,
+        entity="household",
+        decile=4,
+        quantiles=10,
+    )
+    impact.run()
+
+    assert impact.baseline_mean == pytest.approx(10.0)
+    assert impact.count_no_change == pytest.approx(survey_weight)
+
+
 def test_decile_impact_defaults_to_household_net_income():
     """DecileImpact measures household net income unless configured otherwise."""
     impact = DecileImpact.model_construct(
@@ -1303,3 +1491,188 @@ def test_calculate_decile_impacts_ensures_constructed_simulations(
         result.income_variable == "household_net_income" for result in results.outputs
     )
     assert all(abs(result.absolute_change) < 1e-9 for result in results.outputs)
+
+
+@pytest.fixture
+def make_household_simulation(monkeypatch):
+    version = _make_version("household_net_income", "household")
+    monkeypatch.setattr(Simulation, "ensure", lambda self: None)
+
+    def make_simulation(incomes, weights, sizes, *, groups=None):
+        data = {
+            "household_net_income": incomes,
+            "household_weight": weights,
+            "household_count_people": sizes,
+        }
+        if groups is not None:
+            data["household_income_decile"] = groups
+        return Simulation.model_construct(
+            tax_benefit_model_version=version,
+            output_dataset=_make_sim(data).output_dataset,
+        )
+
+    return make_simulation
+
+
+@pytest.mark.parametrize(
+    "compute_impacts", [calculate_decile_impacts, compute_intra_decile_impacts]
+)
+@pytest.mark.parametrize(
+    ("baseline_incomes", "reform_incomes", "weights", "sizes", "error"),
+    [
+        pytest.param(
+            [100, np.nan],
+            [110, np.nan],
+            [2, 3],
+            [0, 1],
+            "Finite ranking values must have a positive effective weight total",
+            id="zero-household-size",
+        ),
+        pytest.param(
+            [100, 200],
+            [110, 220],
+            [np.nextafter(0.0, 1.0)] * 2,
+            [0.5, 0.5],
+            "Effective grouping weights must have a positive total",
+            id="all-household-products-underflow",
+        ),
+        pytest.param(
+            [100, np.nan],
+            [110, np.nan],
+            [np.nextafter(0.0, 1.0), 3],
+            [0.5, 1],
+            "Finite ranking values must have a positive effective weight total",
+            id="finite-ranking-household-product-underflows",
+        ),
+    ],
+)
+def test_public_decile_outputs_reject_zero_weight_on_finite_rankings(
+    compute_impacts,
+    make_household_simulation,
+    baseline_incomes,
+    reform_incomes,
+    weights,
+    sizes,
+    error,
+):
+    baseline = make_household_simulation(baseline_incomes, weights, sizes)
+    reform = make_household_simulation(reform_incomes, weights, sizes)
+
+    with pytest.raises(ValueError, match=f"^{error}$"):
+        compute_impacts(baseline_simulation=baseline, reform_simulation=reform)
+
+
+@pytest.mark.parametrize(
+    ("incomes", "weights", "expected_means"),
+    [
+        ([10, 20], [np.finfo(float).max] * 2, {5: 10, 10: 20}),
+        ([np.finfo(float).max] * 2, [1, 1], {10: np.finfo(float).max}),
+        ([0.5, 0.5], [np.nextafter(0.0, 1.0)] * 2, {10: 0.5}),
+    ],
+)
+def test_decile_impact_means_are_scale_safe_and_json_serializable(
+    make_household_simulation, incomes, weights, expected_means
+):
+    simulation = make_household_simulation(incomes, weights, [2, 2])
+    result = calculate_decile_impacts(
+        baseline_simulation=simulation, reform_simulation=simulation
+    )
+
+    records = result.dataframe.to_dict("records")
+    populated = {
+        record["decile"]: record
+        for record in records
+        if record["baseline_mean"] is not None
+    }
+    assert populated.keys() == expected_means.keys()
+    for decile, expected_mean in expected_means.items():
+        record = populated[decile]
+        assert record["baseline_mean"] == expected_mean
+        assert record["reform_mean"] == expected_mean
+        assert record["absolute_change"] == 0
+        assert record["relative_change"] == 0
+    json.dumps(records, allow_nan=False)
+
+
+@pytest.mark.parametrize("second_weight", [np.finfo(float).max, 1.0])
+def test_decile_impact_rejects_counts_above_finite_float_range(
+    make_household_simulation, second_weight
+):
+    simulation = make_household_simulation(
+        [10, 10], [np.finfo(float).max, second_weight], [2, 2]
+    )
+    with pytest.raises(
+        ValueError, match="^Decile 10 count_no_change exceeds the finite float range$"
+    ):
+        calculate_decile_impacts(
+            baseline_simulation=simulation, reform_simulation=simulation
+        )
+
+
+def test_decile_impact_large_representable_relative_change(make_household_simulation):
+    baseline = make_household_simulation([1e308], [1], [1])
+    reform = make_household_simulation([5e307], [1], [1])
+    result = calculate_decile_impacts(
+        baseline_simulation=baseline, reform_simulation=reform, quantiles=1
+    ).outputs[0]
+
+    assert result.absolute_change == -5e307
+    assert result.relative_change == -50
+
+
+@pytest.mark.parametrize(
+    ("baseline_income", "reform_income", "field"),
+    [
+        (np.finfo(float).max, -np.finfo(float).max, "absolute_change"),
+        (np.finfo(float).max, -1.0, "absolute_change"),
+        (1e-310, 1.0, "relative_change"),
+    ],
+)
+def test_decile_impact_rejects_changes_above_finite_float_range(
+    make_household_simulation, baseline_income, reform_income, field
+):
+    baseline = make_household_simulation([baseline_income], [1], [1])
+    reform = make_household_simulation([reform_income], [1], [1])
+    with pytest.raises(
+        ValueError, match=f"^Decile 1 {field} exceeds the finite float range$"
+    ):
+        calculate_decile_impacts(
+            baseline_simulation=baseline, reform_simulation=reform, quantiles=1
+        )
+
+
+def test_decile_impact_counts_extreme_income_changes(make_household_simulation):
+    maximum = np.finfo(float).max
+    baseline = make_household_simulation(
+        [maximum, -maximum], [1, 1], [1, 1], groups=[1, 1]
+    )
+    reform = make_household_simulation(
+        [-maximum, maximum], [1, 1], [1, 1], groups=[1, 1]
+    )
+    with np.errstate(over="raise"):
+        result = calculate_decile_impacts(
+            baseline_simulation=baseline,
+            reform_simulation=reform,
+            decile_variable="household_income_decile",
+            quantiles=1,
+        ).outputs[0]
+
+    assert result.count_worse_off == 1
+    assert result.count_better_off == 1
+    assert result.count_no_change == 0
+
+
+def test_decile_output_docstrings_describe_computed_group_conventions():
+    grouping_docstring = " ".join(calculate_decile_groups.__doc__.split())
+    impact_docstring = " ".join(calculate_decile_impacts.__doc__.split())
+
+    for docstring in (grouping_docstring, impact_docstring):
+        assert "consistent with the US income-decile convention" in docstring
+        assert (
+            "The UK HBAI series resets negative income to zero before ranking."
+            in docstring
+        )
+    assert (
+        "When finite rankings exist, their total effective weight must be positive."
+        in grouping_docstring
+    )
