@@ -1,3 +1,10 @@
+## [6.28.1] - 2026-12-14
+
+### Fixed
+
+- `map_to_entity` now matches large integer IDs exactly, whether they're stored as whole numbers, floating point or categories, and a missing ID matches nothing. Dividing a group's value between people no longer divides the people's own columns, such as age. IDs of different kinds, such as text against numbers, always raise an error; some used to match nobody.
+
+
 ## [6.28.0] - 2026-12-13
 
 ### Added
