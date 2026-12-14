@@ -1062,13 +1062,13 @@ def test_the_refusal_names_the_file_and_what_it_may_lack(tmp_path):
 @settings(max_examples=25, deadline=None)
 @given(
     stems=st.lists(
-        st.sampled_from([STEM, "small"]), min_size=1, max_size=2, unique=True
+        st.sampled_from(["tiny", "small"]), min_size=1, max_size=2, unique=True
     ),
     years=st.lists(st.integers(2024, 2030), min_size=1, max_size=3, unique=True),
     mapped=st.booleans(),
 )
 def test_load_datasets_reads_each_year_file_once(stems, years, mapped):
-    """Constructing a dataset with its filepath loads it, and nothing again.
+    """Read each year file once, including its renames record.
 
     ``PolicyEngineUSDataset`` loads a year file when it is built with only a
     filepath, so a further ``load()`` would read every table and the renames
@@ -1090,21 +1090,26 @@ def test_load_datasets_reads_each_year_file_once(stems, years, mapped):
 
     with tempfile.TemporaryDirectory() as directory:
         data_folder = Path(directory)
-        paths = {
-            f"{stem}_{year}": _write_year_file(
-                data_folder / f"{stem}_year_{year}.h5",
-                stamp=year_file_stamp(),
-                record=record,
+        sources = [data_folder / f"{stem}.h5" for stem in stems]
+        paths = {}
+        for source in sources:
+            _year_dataset(source).save()
+            stem, identity = us_datasets._year_file_request(
+                str(source), directory, allow_local=True
             )
-            for stem in stems
-            for year in years
-        }
+            for year in years:
+                paths[f"{stem}_{year}"] = _write_year_file(
+                    data_folder / f"{stem}_year_{year}.h5",
+                    stamp={**year_file_stamp(), "identity": identity},
+                    record=record,
+                )
+
         with (
             patch.object(PolicyEngineUSDataset, "load", counting_load),
             patch.object(pd, "HDFStore", CountingStore),
         ):
             loaded = load_datasets(
-                datasets=[f"hf://fixture/{stem}.h5" for stem in stems],
+                datasets=[str(source) for source in sources],
                 years=years,
                 data_folder=str(data_folder),
             )

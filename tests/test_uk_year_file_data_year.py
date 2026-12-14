@@ -69,6 +69,7 @@ from policyengine.tax_benefit_models.uk.datasets import (  # noqa: E402
     DATA_YEAR_ISA_INCOME_CONTRACT_FILE_KEY,
     DATA_YEAR_ISA_INCOME_CONTRACT_KEY,
     DATA_YEAR_KEY,
+    DATA_YEAR_TABLE_PREFIX,
     ISA_INCOME_CONTRACT_FILE_KEY,
     ISA_INCOME_CONTRACT_KEY,
     PolicyEngineUKDataset,
@@ -536,22 +537,34 @@ def test_year_file_loaded_from_disk_matches_direct_run(source, tmp_path, direct)
 
 
 def test_load_datasets_reads_each_year_file_once(source, year_files, monkeypatch):
-    """Constructing a dataset with its filepath loads it, and nothing again."""
+    """Read the projected and observed tables in one load per file."""
     years = [2024, 2025, 2026, 2028]
     paths = [Path(year_files[f"tiny_uk_2024_{year}"].filepath) for year in years]
     real_load = PolicyEngineUKDataset.load
     loads = Counter()
+    table_stores = set()
 
     def counting_load(self):
         loads[Path(self.filepath)] += 1
         real_load(self)
 
+    class CountingStore(pd.HDFStore):
+        def get(self, key):
+            # Metadata checks open stores too. Count each store that reads
+            # entity tables once, even when it reads both sets of tables.
+            entity = key.lstrip("/").removeprefix(DATA_YEAR_TABLE_PREFIX)
+            if entity in {"person", "benunit", "household"}:
+                table_stores.add(self)
+            return super().get(key)
+
     monkeypatch.setattr(PolicyEngineUKDataset, "load", counting_load)
+    monkeypatch.setattr(pd, "HDFStore", CountingStore)
     loaded = load_datasets(
         datasets=[source], years=years, data_folder=str(paths[0].parent)
     )
 
     assert loads == Counter(paths)
+    assert Counter(Path(store.filename) for store in table_stores) == Counter(paths)
     for year in years:
         dataset = loaded[f"tiny_uk_2024_{year}"]
         assert dataset.data_year == DATA_YEAR
