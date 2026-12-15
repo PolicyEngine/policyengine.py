@@ -68,9 +68,12 @@ class BudgetaryImpact(BaseModel):
     ``total`` combines the reform-minus-baseline change in ``household_tax`` and
     ``household_benefits`` with the change in the government cost of the
     shared-funding health programs (Medicaid FMAP, CHIP eFMAP, and Medicare
-    Savings Programs), which ``household_benefits`` excludes by default.
-    ``federal`` and ``state`` hold only the pieces that are cleanly
-    attributable to a level of government today; ``unattributed`` is the
+    Savings Programs), which ``household_benefits`` excludes by default, and
+    the change in the federal employer payroll taxes (Social Security,
+    Medicare and federal unemployment tax), which ``household_tax`` leaves
+    out. ``federal`` and ``state`` hold only the pieces that are cleanly
+    attributable to a level of government today; ``federal`` counts the three
+    federal employer payroll taxes. ``unattributed`` is the
     residual (``total - federal - state``) that carries everything not yet
     split. ``total`` is a computed field, so ``federal + state + unattributed``
     always equals it by construction. See :func:`calculate_budgetary_impact`
@@ -100,11 +103,25 @@ class BudgetaryImpact(BaseModel):
         return self.federal + self.state + self.unattributed
 
 
+# Federal employer payroll taxes. policyengine-us leaves them out of
+# ``household_tax``, so calculate_budgetary_impact adds their change to
+# ``total`` and ``federal``. ``employer_payroll_tax`` is not read: it also
+# adds state and local employer payroll taxes, which are not counted.
+_FEDERAL_EMPLOYER_PAYROLL_TAX_VARIABLES: tuple[str, ...] = (
+    "employer_social_security_tax",
+    "employer_medicare_tax",
+    "employer_federal_unemployment_tax",
+)
+
 # Budgetary-impact variables that are not in the default US output
 # (household_tax, household_benefits, and the three tax variables are). They
 # must be materialized before the reform simulations run.
 _BUDGETARY_IMPACT_EXTRA_VARIABLES: dict[str, list[str]] = {
-    "person": ["federal_benefit_cost", "state_benefit_cost"],
+    "person": [
+        "federal_benefit_cost",
+        "state_benefit_cost",
+        *_FEDERAL_EMPLOYER_PAYROLL_TAX_VARIABLES,
+    ],
 }
 
 
@@ -114,10 +131,12 @@ def configure_budgetary_impact_variables(
 ) -> None:
     """Materialize the budgetary-impact aggregates in the reform outputs.
 
-    ``federal_benefit_cost`` / ``state_benefit_cost`` are not in the default US
-    output, so they are added as extra output variables before the simulations
-    run. Call this before :meth:`Simulation.ensure` so the aggregates are
-    present when :func:`calculate_budgetary_impact` reads them;
+    ``federal_benefit_cost`` / ``state_benefit_cost`` and the federal employer
+    payroll taxes (``employer_social_security_tax``, ``employer_medicare_tax``
+    and ``employer_federal_unemployment_tax``) are not in the default US
+    output, so they are added as extra person-level output variables before
+    the simulations run. Call this before :meth:`Simulation.ensure` so the
+    aggregates are present when :func:`calculate_budgetary_impact` reads them;
     :func:`economic_impact_analysis` does this automatically.
     """
     add_extra_variables(baseline_simulation, _BUDGETARY_IMPACT_EXTRA_VARIABLES)
@@ -162,21 +181,34 @@ def calculate_budgetary_impact(
     ``total`` is the change in ``household_tax`` minus the change in
     ``household_benefits``, plus the change in the shared-funding health-program
     government cost (Medicaid FMAP, CHIP eFMAP, and Medicare Savings Programs)
-    read from ``federal_benefit_cost`` / ``state_benefit_cost``. Those health
-    programs are excluded from ``household_benefits`` by default
+    read from ``federal_benefit_cost`` / ``state_benefit_cost``, plus the change
+    in the federal employer payroll taxes. Those health programs are excluded
+    from ``household_benefits`` by default
     (``gov.simulation.include_health_benefits_in_net_income`` is False), so
     their cost is added separately; when that parameter is True the values are
     already in ``household_benefits`` and the cost is not added again, avoiding
-    a double count. ``total`` therefore covers taxes and every benefit the
-    model counts, including shared-funding health-program cost.
+    a double count. ``household_tax`` counts employee payroll tax but no
+    employer payroll tax, so the change in ``employer_social_security_tax``,
+    ``employer_medicare_tax`` and ``employer_federal_unemployment_tax`` is
+    added. Where the model passes a change in federal employer payroll tax on
+    to wages, income tax and employee payroll tax move the other way; the
+    reform's revenue is the employer tax change net of those. ``total``
+    therefore covers taxes and every benefit the model counts, including
+    shared-funding health-program cost, except state and local employer
+    payroll taxes.
 
     ``federal`` and ``state`` attribute only the cleanly-assignable pieces::
 
-        federal = Δincome_tax + Δemployee_payroll_tax - Δfederal_benefit_cost
-        state   = Δstate_income_tax                   - Δstate_benefit_cost
+        federal = Δincome_tax + Δemployee_payroll_tax
+                  + Δemployer_social_security_tax + Δemployer_medicare_tax
+                  + Δemployer_federal_unemployment_tax
+                  - Δfederal_benefit_cost
+        state   = Δstate_income_tax - Δstate_benefit_cost
 
     where ``federal_benefit_cost`` / ``state_benefit_cost`` split the
-    shared-funding health programs into their federal and state portions.
+    shared-funding health programs into their federal and state portions. The
+    employer taxes count in both ``total`` and ``federal``, so they leave
+    ``unattributed`` unchanged.
 
     ``unattributed`` is the residual, ``total - federal - state``. It carries
     everything not yet split by level of government — 100%-federal programs such
@@ -188,8 +220,9 @@ def calculate_budgetary_impact(
     reform to an unattributed program such as SSI surfaces in ``total`` and
     ``unattributed`` — neither silently reads as zero.
 
-    ``federal_benefit_cost`` / ``state_benefit_cost`` are not in the default US
-    output; :func:`economic_impact_analysis` calls
+    ``federal_benefit_cost`` / ``state_benefit_cost`` and the federal employer
+    payroll taxes are not in the default US output;
+    :func:`economic_impact_analysis` calls
     :func:`configure_budgetary_impact_variables` to materialize them before the
     simulations run. Callers using this helper directly must do the same.
     """
@@ -205,8 +238,17 @@ def calculate_budgetary_impact(
     state_benefit_cost_change = sum_change(
         baseline_simulation, reform_simulation, "state_benefit_cost"
     )
+    # Federal taxes that household_tax leaves out.
+    federal_employer_payroll_tax_change = sum(
+        sum_change(baseline_simulation, reform_simulation, variable)
+        for variable in _FEDERAL_EMPLOYER_PAYROLL_TAX_VARIABLES
+    )
 
-    total = household_tax_change - household_benefits_change
+    total = (
+        household_tax_change
+        - household_benefits_change
+        + federal_employer_payroll_tax_change
+    )
     if not _include_health_benefits_in_net_income(baseline_simulation):
         # Medicaid/CHIP/MSP are excluded from household_benefits by default, so
         # add their government cost; when the parameter is True they are already
@@ -216,6 +258,7 @@ def calculate_budgetary_impact(
     federal = (
         sum_change(baseline_simulation, reform_simulation, "income_tax")
         + sum_change(baseline_simulation, reform_simulation, "employee_payroll_tax")
+        + federal_employer_payroll_tax_change
         - federal_benefit_cost_change
     )
     state = (
