@@ -1,3 +1,10 @@
+## [6.28.3] - 2026-12-15
+
+### Fixed
+
+- The README dataset example now includes the required `description`. The README and the UK income band, UK policy change and US simulation speed examples no longer reload datasets after constructing them from a file path.
+
+
 ## [6.28.2] - 2026-12-14
 
 ### Changed
