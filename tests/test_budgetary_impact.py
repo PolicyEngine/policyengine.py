@@ -2,21 +2,25 @@
 
 The unit tests patch ``sum_change`` and feed mocked reform-minus-baseline
 deltas, so they exercise the partition arithmetic in isolation. The
-integration test at the bottom runs ``calculate_budgetary_impact`` against a
-tiny hand-built US output simulation so that every variable name it references
-is resolved against the installed policyengine-us model — a future rename
-(as happened with ``payroll_tax`` -> ``employee_payroll_tax``) fails loudly
-here instead of silently returning a wrong number.
+integration tests at the bottom run ``calculate_budgetary_impact`` against
+tiny US output simulations so that every variable name it references is
+resolved against the installed policyengine-us model — a future rename (as
+happened with ``payroll_tax`` -> ``employee_payroll_tax``) fails loudly here
+instead of silently returning a wrong number. The last ones fill those
+simulations with the installed model's own results for made-up households.
 """
 
 from unittest.mock import patch
 
 import pandas as pd
+import policyengine_us
+import pytest
 from microdf import MicroDataFrame
 
 from policyengine.core import Simulation
 from policyengine.tax_benefit_models.us.analysis import (
     BudgetaryImpact,
+    _include_health_benefits_in_net_income,
     calculate_budgetary_impact,
     configure_budgetary_impact_variables,
 )
@@ -25,6 +29,16 @@ from policyengine.tax_benefit_models.us.datasets import (
     USYearData,
 )
 from policyengine.tax_benefit_models.us.model import us_latest
+
+YEAR = 2026
+
+# Federal employer payroll taxes. policyengine-us leaves them out of
+# ``household_tax``, so calculate_budgetary_impact reads them separately.
+FEDERAL_EMPLOYER_PAYROLL_TAXES = (
+    "employer_social_security_tax",
+    "employer_medicare_tax",
+    "employer_federal_unemployment_tax",
+)
 
 # Variables that calculate_budgetary_impact reads. Kept here so the
 # integration test can assert each one still resolves against the installed
@@ -37,6 +51,7 @@ BUDGETARY_IMPACT_VARIABLES = (
     "state_income_tax",
     "federal_benefit_cost",
     "state_benefit_cost",
+    *FEDERAL_EMPLOYER_PAYROLL_TAXES,
 )
 
 
@@ -184,6 +199,43 @@ def test_mixed_reform_partitions_with_nonzero_residual():
     assert result.unattributed == -8e9
 
 
+def test_federal_employer_payroll_taxes_count_in_total_and_federal():
+    """A federal employer payroll tax rise passed on to workers as lower pay.
+
+    Income tax and employee payroll tax fall with the pay, and
+    ``household_tax`` falls with them, while the three federal employer taxes
+    rise by more. Those are federal taxes outside ``household_tax``, so their
+    change counts in ``total`` and in ``federal`` and leaves ``unattributed``
+    as it was. State employer payroll tax, and ``employer_payroll_tax``, which
+    adds state and local employer taxes to the federal ones, are not read.
+    """
+    result = _budgetary_impact_from_deltas(
+        {
+            "employer_social_security_tax": 10e9,
+            "employer_medicare_tax": 2e9,
+            "employer_federal_unemployment_tax": 1e9,
+            # Not counted: reading either would count a tax twice or count
+            # a state tax as federal.
+            "employer_state_payroll_tax": 4e9,
+            "employer_payroll_tax": 17e9,
+            "income_tax": -3e9,
+            "employee_payroll_tax": -1e9,
+            "state_income_tax": -0.5e9,
+            # household_tax falls by the three household taxes: 3 + 1 + 0.5.
+            "household_tax": -4.5e9,
+        }
+    )
+
+    # Federal = -3 + -1 + (10 + 2 + 1) = 9.
+    assert result.federal == 9e9
+    # State = -0.5, with no employer tax in it.
+    assert result.state == -0.5e9
+    # Total = -4.5 + (10 + 2 + 1) = 8.5.
+    assert result.total == 8.5e9
+    # Residual = 8.5 - 9 - (-0.5) = 0, as it is without the employer taxes.
+    assert result.unattributed == 0
+
+
 def test_zero_reform_gives_zero_impact():
     result = _budgetary_impact_from_deltas({})
 
@@ -203,12 +255,39 @@ def test_total_is_always_the_sum_of_parts():
 
 
 # ---------------------------------------------------------------------------
-# Integration test: real variable-name resolution against policyengine-us.
+# Integration tests: real variable-name resolution against policyengine-us.
 # ---------------------------------------------------------------------------
 
 
 def _microdf(data: dict, weights: str) -> MicroDataFrame:
     return MicroDataFrame(pd.DataFrame(data), weights=weights)
+
+
+def _us_output_simulation(
+    tmp_path, simulation_id: str, tables: dict[str, dict]
+) -> Simulation:
+    """Return a US output simulation holding ``tables``, which map each US
+    entity to its columns, its ID and weight columns included."""
+    dataset = PolicyEngineUSDataset(
+        id=simulation_id,
+        name=f"{simulation_id} output",
+        description="Mocked US output dataset for budgetary impact",
+        filepath=str(tmp_path / f"{simulation_id}.h5"),
+        year=YEAR,
+        is_output_dataset=True,
+        data=USYearData(
+            **{
+                entity: _microdf(columns, f"{entity}_weight")
+                for entity, columns in tables.items()
+            }
+        ),
+    )
+    return Simulation(
+        id=simulation_id,
+        dataset=dataset,
+        tax_benefit_model_version=us_latest,
+        output_dataset=dataset,
+    )
 
 
 def _make_us_output_simulation(
@@ -230,9 +309,11 @@ def _make_us_output_simulation(
     values sit in the first record (weight 1.0), so each weighted total equals
     the value passed in.
     """
-    data = USYearData(
-        person=_microdf(
-            {
+    return _us_output_simulation(
+        tmp_path,
+        simulation_id,
+        {
+            "person": {
                 "person_id": [1, 2],
                 "household_id": [1, 2],
                 "marital_unit_id": [1, 2],
@@ -242,64 +323,35 @@ def _make_us_output_simulation(
                 "person_weight": [1.0, 2.0],
                 "federal_benefit_cost": [federal_benefit_cost, 0.0],
                 "state_benefit_cost": [state_benefit_cost, 0.0],
+                # The federal employer payroll taxes are zero in every run.
+                **{tax: [0.0, 0.0] for tax in FEDERAL_EMPLOYER_PAYROLL_TAXES},
             },
-            "person_weight",
-        ),
-        marital_unit=_microdf(
-            {
+            "marital_unit": {
                 "marital_unit_id": [1, 2],
                 "marital_unit_weight": [1.0, 2.0],
             },
-            "marital_unit_weight",
-        ),
-        family=_microdf(
-            {
+            "family": {
                 "family_id": [1, 2],
                 "family_weight": [1.0, 2.0],
             },
-            "family_weight",
-        ),
-        spm_unit=_microdf(
-            {
+            "spm_unit": {
                 "spm_unit_id": [1, 2],
                 "spm_unit_weight": [1.0, 2.0],
             },
-            "spm_unit_weight",
-        ),
-        tax_unit=_microdf(
-            {
+            "tax_unit": {
                 "tax_unit_id": [1, 2],
                 "tax_unit_weight": [1.0, 2.0],
                 "income_tax": [income_tax, 0.0],
                 "employee_payroll_tax": [employee_payroll_tax, 0.0],
                 "state_income_tax": [state_income_tax, 0.0],
             },
-            "tax_unit_weight",
-        ),
-        household=_microdf(
-            {
+            "household": {
                 "household_id": [1, 2],
                 "household_weight": [1.0, 2.0],
                 "household_tax": [household_tax, 0.0],
                 "household_benefits": [household_benefits, 0.0],
             },
-            "household_weight",
-        ),
-    )
-    dataset = PolicyEngineUSDataset(
-        id=simulation_id,
-        name=f"{simulation_id} output",
-        description="Mocked US output dataset for budgetary impact",
-        filepath=str(tmp_path / f"{simulation_id}.h5"),
-        year=2026,
-        is_output_dataset=True,
-        data=data,
-    )
-    return Simulation(
-        id=simulation_id,
-        dataset=dataset,
-        tax_benefit_model_version=us_latest,
-        output_dataset=dataset,
+        },
     )
 
 
@@ -313,8 +365,9 @@ def test_budgetary_impact_variables_resolve_against_model():
 
 
 def test_configure_budgetary_impact_variables_materializes_aggregates(tmp_path):
-    """federal_benefit_cost / state_benefit_cost are not in the default US
-    output, so economic_impact_analysis materializes them via
+    """federal_benefit_cost / state_benefit_cost and the three federal
+    employer payroll taxes are not in the default US output, so
+    economic_impact_analysis materializes them via
     configure_budgetary_impact_variables before running. Without this wiring
     calculate_budgetary_impact would raise on real data, so guard it here.
     """
@@ -327,6 +380,8 @@ def test_configure_budgetary_impact_variables_materializes_aggregates(tmp_path):
         person_extras = simulation.extra_variables["person"]
         assert "federal_benefit_cost" in person_extras
         assert "state_benefit_cost" in person_extras
+        for tax in FEDERAL_EMPLOYER_PAYROLL_TAXES:
+            assert tax in person_extras
 
 
 def test_calculate_budgetary_impact_runs_against_real_output_simulation(tmp_path):
@@ -373,3 +428,194 @@ def test_calculate_budgetary_impact_runs_against_real_output_simulation(tmp_path
     assert result.total == -100.0
     # unattributed = total - federal - state = -100 - (-100) - (-15) = 15
     assert result.unattributed == 15.0
+
+
+# ---------------------------------------------------------------------------
+# The installed model's own results for made-up households.
+# ---------------------------------------------------------------------------
+
+# A working couple with a child in California, and a retiree with a little
+# pay in New York.
+_HOUSEHOLDS_SITUATION = {
+    "people": {
+        "worker": {"age": {YEAR: 40}, "employment_income": {YEAR: 60_000.0}},
+        "partner": {"age": {YEAR: 38}, "employment_income": {YEAR: 25_000.0}},
+        "child": {"age": {YEAR: 6}},
+        "retiree": {
+            "age": {YEAR: 70},
+            "social_security": {YEAR: 20_000.0},
+            "employment_income": {YEAR: 5_000.0},
+        },
+    },
+    **{
+        group: {
+            "family": {"members": ["worker", "partner", "child"]},
+            "retiree": {"members": ["retiree"]},
+        }
+        for group in ("tax_units", "families", "spm_units")
+    },
+    "marital_units": {
+        "couple": {"members": ["worker", "partner"]},
+        "child": {"members": ["child"]},
+        "retiree": {"members": ["retiree"]},
+    },
+    "households": {
+        "family": {
+            "members": ["worker", "partner", "child"],
+            "state_code": {YEAR: "CA"},
+        },
+        "retiree": {"members": ["retiree"], "state_code": {YEAR: "NY"}},
+    },
+}
+
+# The entity tables of the situation above, in its order, with the two
+# households weighted 1 and 2. Each record carries its household's weight.
+_HOUSEHOLDS_TABLES = {
+    "person": {
+        "person_id": [1, 2, 3, 4],
+        "household_id": [1, 1, 1, 2],
+        "marital_unit_id": [1, 1, 2, 3],
+        "family_id": [1, 1, 1, 2],
+        "spm_unit_id": [1, 1, 1, 2],
+        "tax_unit_id": [1, 1, 1, 2],
+        "person_weight": [1.0, 1.0, 1.0, 2.0],
+    },
+    "marital_unit": {
+        "marital_unit_id": [1, 2, 3],
+        "marital_unit_weight": [1.0, 1.0, 2.0],
+    },
+    **{
+        entity: {f"{entity}_id": [1, 2], f"{entity}_weight": [1.0, 2.0]}
+        for entity in ("family", "spm_unit", "tax_unit", "household")
+    },
+}
+
+
+def _entity_of(variable: str) -> str:
+    return us_latest.variables_by_name[variable].entity
+
+
+def _model_results(raised_rate: str | None = None) -> dict[str, list[float]]:
+    """Return the installed model's values of each variable the budgetary
+    impact reads, for the made-up households.
+
+    ``raised_rate`` names a rate parameter to raise by 0.01 in ``YEAR``;
+    without it, current law applies.
+    """
+    reform = None
+    if raised_rate is not None:
+        current_law = policyengine_us.Simulation(situation=_HOUSEHOLDS_SITUATION)
+        rate = current_law.tax_benefit_system.parameters.get_child(raised_rate)
+        reform = {
+            raised_rate: {f"{YEAR}-01-01.{YEAR}-12-31": rate(f"{YEAR}-01-01") + 0.01}
+        }
+    model = policyengine_us.Simulation(situation=_HOUSEHOLDS_SITUATION, reform=reform)
+    return {
+        variable: [float(value) for value in model.calculate(variable, YEAR)]
+        for variable in BUDGETARY_IMPACT_VARIABLES
+    }
+
+
+def _model_output_simulation(
+    tmp_path, simulation_id: str, results: dict[str, list[float]]
+) -> Simulation:
+    """Return an output simulation holding ``results`` at their entities."""
+    tables = {entity: dict(columns) for entity, columns in _HOUSEHOLDS_TABLES.items()}
+    for variable, values in results.items():
+        tables[_entity_of(variable)][variable] = values
+    return _us_output_simulation(tmp_path, simulation_id, tables)
+
+
+def _weighted_change(baseline: Simulation, reform: Simulation, variable: str) -> float:
+    entity = _entity_of(variable)
+    before, after = (
+        simulation.output_dataset.data.entity_data[entity][variable]
+        for simulation in (baseline, reform)
+    )
+    return float((after - before).sum())
+
+
+def test_employer_social_security_rate_rise_counts_in_total_and_federal(tmp_path):
+    """A 1-point rise in the employer Social Security rate raises employer
+    tax, which ``household_tax`` leaves out. ``total`` and ``federal`` each
+    count its change; ``state`` and ``unattributed`` are what they are when
+    the employer taxes don't change. The comparison holds whether or not the
+    installed model passes the employer tax on to wages, which changes the
+    other taxes too.
+    """
+    baseline_results = _model_results()
+    reform_results = _model_results("gov.irs.payroll.social_security.rate.employer")
+    baseline = _model_output_simulation(tmp_path, "baseline", baseline_results)
+    reform = _model_output_simulation(tmp_path, "reform", reform_results)
+    # The reform's results with each employer tax as it is under current law.
+    reform_without_employer_taxes = _model_output_simulation(
+        tmp_path,
+        "reform_without_employer_taxes",
+        {
+            **reform_results,
+            **{tax: baseline_results[tax] for tax in FEDERAL_EMPLOYER_PAYROLL_TAXES},
+        },
+    )
+    employer_tax_change = sum(
+        _weighted_change(baseline, reform, tax)
+        for tax in FEDERAL_EMPLOYER_PAYROLL_TAXES
+    )
+    assert _weighted_change(baseline, reform, "employer_social_security_tax") > 0
+    assert employer_tax_change > 0
+
+    result = calculate_budgetary_impact(baseline, reform)
+    without_employer_taxes = calculate_budgetary_impact(
+        baseline, reform_without_employer_taxes
+    )
+
+    assert result.total == pytest.approx(
+        without_employer_taxes.total + employer_tax_change, abs=0.01
+    )
+    assert result.federal == pytest.approx(
+        without_employer_taxes.federal + employer_tax_change, abs=0.01
+    )
+    assert result.state == pytest.approx(without_employer_taxes.state, abs=0.01)
+    assert result.unattributed == pytest.approx(
+        without_employer_taxes.unattributed, abs=0.01
+    )
+
+
+def test_reform_changing_no_employer_tax_keeps_the_earlier_figure(tmp_path):
+    """A 1-point rise in the employee Social Security rate changes no employer
+    tax, so the figure is the one calculated before employer taxes counted:
+    the changes in household taxes and benefits and in health-program cost.
+    """
+    baseline = _model_output_simulation(tmp_path, "baseline", _model_results())
+    reform = _model_output_simulation(
+        tmp_path,
+        "reform",
+        _model_results("gov.irs.payroll.social_security.rate.employee"),
+    )
+
+    def change(variable: str) -> float:
+        return _weighted_change(baseline, reform, variable)
+
+    for tax in FEDERAL_EMPLOYER_PAYROLL_TAXES:
+        assert change(tax) == 0
+    assert change("employee_payroll_tax") > 0
+    health_cost_change = (
+        0.0
+        if _include_health_benefits_in_net_income(baseline)
+        else change("federal_benefit_cost") + change("state_benefit_cost")
+    )
+
+    result = calculate_budgetary_impact(baseline, reform)
+
+    assert result.total == pytest.approx(
+        change("household_tax") - change("household_benefits") - health_cost_change,
+        abs=0.01,
+    )
+    assert result.federal == pytest.approx(
+        change("income_tax")
+        + change("employee_payroll_tax")
+        - change("federal_benefit_cost"),
+        abs=0.01,
+    )
+    assert result.state == pytest.approx(
+        change("state_income_tax") - change("state_benefit_cost"), abs=0.01
+    )
