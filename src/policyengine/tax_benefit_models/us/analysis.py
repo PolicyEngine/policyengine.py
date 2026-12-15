@@ -114,8 +114,9 @@ _FEDERAL_EMPLOYER_PAYROLL_TAX_VARIABLES: tuple[str, ...] = (
 )
 
 # Budgetary-impact variables that are not in the default US output
-# (household_tax, household_benefits, and the three tax variables are). They
-# must be materialized before the reform simulations run.
+# (household_tax, household_benefits, income_tax, employee_payroll_tax and
+# state_income_tax are). They must be materialized before the reform
+# simulations run.
 _BUDGETARY_IMPACT_EXTRA_VARIABLES: dict[str, list[str]] = {
     "person": [
         "federal_benefit_cost",
@@ -191,11 +192,12 @@ def calculate_budgetary_impact(
     employer payroll tax, so the change in ``employer_social_security_tax``,
     ``employer_medicare_tax`` and ``employer_federal_unemployment_tax`` is
     added. Where the model passes a change in federal employer payroll tax on
-    to wages, income tax and employee payroll tax move the other way; the
-    reform's revenue is the employer tax change net of those. ``total``
-    therefore covers taxes and every benefit the model counts, including
-    shared-funding health-program cost, except state and local employer
-    payroll taxes.
+    to wages, the household taxes and benefits that depend on wages change
+    too (income tax, employee payroll tax, state income tax and refundable
+    credits such as the premium tax credit), and ``total`` nets those changes
+    against the employer tax change. ``total`` therefore covers taxes and
+    every benefit the model counts, including shared-funding health-program
+    cost, except state and local employer payroll taxes.
 
     ``federal`` and ``state`` attribute only the cleanly-assignable pieces::
 
@@ -212,8 +214,9 @@ def calculate_budgetary_impact(
 
     ``unattributed`` is the residual, ``total - federal - state``. It carries
     everything not yet split by level of government — 100%-federal programs such
-    as SSI and SNAP, 100%-state supplements, and any tax outside the three tax
-    variables above — until finer attribution exists. Because ``total`` is
+    as SSI and SNAP, 100%-state supplements, and any tax in ``household_tax``
+    other than ``income_tax``, ``employee_payroll_tax`` and
+    ``state_income_tax`` — until finer attribution exists. Because ``total`` is
     measured from the household aggregates and health cost rather than summed
     from the attributed pieces, a reform to a shared-funding health program
     surfaces in ``total`` and the federal/state split (residual zero), while a
