@@ -2,6 +2,8 @@
 
 This script tests how simulation.run() performance scales with dataset size
 by running simulations on random subsets of households.
+
+Run: python examples/speedtest_us_simulation.py
 """
 
 import time
@@ -196,16 +198,17 @@ def main():
     if not dataset_path.exists():
         raise FileNotFoundError(
             f"Dataset not found at {dataset_path}. "
-            "Run create_datasets() from policyengine.tax_benefit_models.us first."
+            "Run policyengine.tax_benefit_models.us.create_datasets("
+            f"data_folder={str(dataset_path.parent)!r}) first."
         )
 
+    # Constructing with a filepath loads the file.
     full_dataset = PolicyEngineUSDataset(
         name="Enhanced CPS 2024",
         description="Full enhanced CPS dataset",
         filepath=str(dataset_path),
         year=2024,
     )
-    full_dataset.load()
 
     total_households = len(full_dataset.data.household)
     print(f"Full dataset: {total_households:,} households")

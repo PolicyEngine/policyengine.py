@@ -6,7 +6,7 @@ This script demonstrates:
 3. Using Aggregate to calculate statistics within income deciles using quantile filters
 4. Visualising results with Plotly
 
-Run: python examples/income_bands.py
+Run: python examples/income_bands_uk.py
 """
 
 from pathlib import Path
@@ -32,13 +32,13 @@ def load_representative_data(year: int = 2026) -> PolicyEngineUKDataset:
             "Run create_datasets() from policyengine.tax_benefit_models.uk first."
         )
 
+    # Constructing with a filepath loads the file.
     dataset = PolicyEngineUKDataset(
         name=f"Enhanced FRS {year}",
         description=f"Representative household microdata for {year}",
         filepath=str(dataset_path),
         year=year,
     )
-    dataset.load()
     return dataset
 
 
