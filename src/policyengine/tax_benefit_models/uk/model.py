@@ -22,12 +22,17 @@ from .datasets import (
     ISA_INCOME_CONTRACT_KEY,
     PolicyEngineUKDataset,
     UKYearData,
+    firm_table,
 )
 
 if TYPE_CHECKING:
     from policyengine.core.simulation import Simulation
 
 UK_GROUP_ENTITIES = ["benunit", "household"]
+#: policyengine-uk's firm entity: a root entity, with no members.
+UK_FIRM_ENTITY = "firm"
+#: Default output columns of the firm table, when the system declares firms.
+UK_FIRM_ENTITY_VARIABLES = ["firm_id", "firm_weight"]
 UK_ENTITY_ID_COLUMNS = {
     "person": "person_id",
     "benunit": "benunit_id",
@@ -164,6 +169,27 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
 
         return system
 
+    def _populate_entities(self, system) -> None:
+        """Copy the entities, and add the firm defaults when firms exist.
+
+        A policyengine-uk whose ``firm`` is a root entity gets default firm
+        output columns (``UK_FIRM_ENTITY_VARIABLES``); a run outputs them
+        only for a dataset with a firm table.
+        """
+        super()._populate_entities(system)
+        if self.has_firms:
+            self.entity_variables = {
+                **self.entity_variables,
+                UK_FIRM_ENTITY: list(UK_FIRM_ENTITY_VARIABLES),
+            }
+
+    @property
+    def has_firms(self) -> bool:
+        """Whether the installed policyengine-uk has a root ``firm`` entity."""
+        return any(
+            entity.key == UK_FIRM_ENTITY and entity.is_root for entity in self.entities
+        )
+
     def _load_region_registry(self):
         from policyengine.countries.uk.regions import uk_region_registry
 
@@ -196,6 +222,13 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
 
         # Apply regional scoping if specified
         if simulation.scoping_strategy:
+            if dataset.data.firm is not None:
+                raise ValueError(
+                    f"Dataset {dataset.id} has a firm table, and regional "
+                    "scoping is not defined for firms: they are not members of "
+                    "households, so scoping by household would keep every "
+                    "firm under a regional label. Run firms without a region."
+                )
             scoped_data = simulation.scoping_strategy.apply(
                 entity_data=dataset.data.entity_data,
                 group_entities=UK_GROUP_ENTITIES,
@@ -275,16 +308,27 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
             capital_gains_responses.simulation_request(simulation),
         )
 
+        has_firm_table = dataset.data.firm is not None
         data = {
             "person": pd.DataFrame(),
             "benunit": pd.DataFrame(),
             "household": pd.DataFrame(),
         }
+        if has_firm_table:
+            data[UK_FIRM_ENTITY] = pd.DataFrame()
 
         # ``resolve_entity_variables`` merges the bundled defaults
         # with caller-supplied ``simulation.extra_variables``; unknown
         # entity keys or variable names raise with close-match hints.
         for entity, variables in self.resolve_entity_variables(simulation).items():
+            if entity == UK_FIRM_ENTITY and not has_firm_table:
+                # The firm table is output only for a dataset with firms.
+                if (simulation.extra_variables or {}).get(UK_FIRM_ENTITY):
+                    raise ValueError(
+                        "Simulation.extra_variables names firm variables, but "
+                        f"dataset {dataset.id} has no firm table."
+                    )
+                continue
             for var in variables:
                 data[entity][var] = microsim.calculate(
                     var, period=simulation.dataset.year, map_to=entity
@@ -318,6 +362,7 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 person=data["person"],
                 benunit=data["benunit"],
                 household=data["household"],
+                firm=firm_table(data[UK_FIRM_ENTITY]) if has_firm_table else None,
             ),
             metadata={capital_gains_responses.RECORD_KEY: response_record},
         )
@@ -364,6 +409,12 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
     Any other dataset is passed as observed data for its year, as
     policyengine-uk treats a single-year dataset.
 
+    A firm table goes to policyengine-uk with its year's tables. A projected
+    dataset must give one for both years or for neither: policyengine-uk
+    takes its firms from the observed year and carries them to every year,
+    so the observed firms are matched to the simulated year's by
+    ``firm_id``.
+
     Each set of tables goes with the ISA income contract ``create_datasets``
     recorded for it (``ISA_INCOME_CONTRACT_KEY`` and
     ``DATA_YEAR_ISA_INCOME_CONTRACT_KEY`` in ``dataset.metadata``), which says
@@ -389,6 +440,7 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
         household=pd.DataFrame(dataset.data.household).copy(),
         fiscal_year=year,
         isa_income_contract=dataset.metadata.get(ISA_INCOME_CONTRACT_KEY),
+        **_firm_argument(dataset.data.firm),
     )
     if dataset.data_year is None or int(dataset.data_year) >= year:
         return simulated
@@ -430,6 +482,13 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
         data_year=data_year,
         year=year,
     )
+    observed_firm = _match_firms(
+        dataset.data_year_data.firm,
+        dataset.data.firm,
+        dataset_id=dataset.id,
+        data_year=data_year,
+        year=year,
+    )
     # Person and benefit-unit weights are policyengine.py's additions to the
     # tables; a direct run calculates them from household weights. Kept as
     # inputs, the projection would carry them unuprated into the years
@@ -442,6 +501,7 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
         **observed_tables,
         fiscal_year=data_year,
         isa_income_contract=dataset.metadata.get(DATA_YEAR_ISA_INCOME_CONTRACT_KEY),
+        **_firm_argument(observed_firm),
     )
     projected = extend_single_year_dataset(observed, system.parameters)
     if year not in projected.years:
@@ -455,12 +515,68 @@ def _policyengine_uk_input(dataset: PolicyEngineUKDataset):
     )
 
 
+def _firm_argument(firm: Optional[pd.DataFrame]) -> dict:
+    """``UKSingleYearDataset``'s ``firm`` argument, or none without firms.
+
+    A policyengine-uk without firms takes no ``firm`` argument, so a
+    dataset without a firm table passes none.
+    """
+    if firm is None:
+        return {}
+    return {"firm": pd.DataFrame(firm).copy()}
+
+
+def _match_firms(
+    observed: Optional[pd.DataFrame],
+    simulated: Optional[pd.DataFrame],
+    *,
+    dataset_id: str,
+    data_year: int,
+    year: int,
+) -> Optional[pd.DataFrame]:
+    """Return the observed firm table for the simulated firms, in their order.
+
+    policyengine-uk takes a projected dataset's firms from its observed year,
+    so both years give a firm table or neither does. Firms are matched by
+    ``firm_id``; tables without it must give the same number of firms, in
+    the same order.
+    """
+    if observed is None and simulated is None:
+        return None
+    if observed is None or simulated is None:
+        given, missing = (year, data_year) if observed is None else (data_year, year)
+        raise ValueError(
+            f"Dataset {dataset_id} gives a firm table for {given} but not for "
+            f"{missing}. policyengine-uk takes a projected dataset's firms "
+            "from its observed year, so give both years' firm tables or "
+            "neither."
+        )
+    observed = pd.DataFrame(observed)
+    simulated = pd.DataFrame(simulated)
+    if "firm_id" not in observed.columns or "firm_id" not in simulated.columns:
+        if len(observed) != len(simulated):
+            raise ValueError(
+                f"The {data_year} and {year} firm tables give {len(observed)} "
+                f"and {len(simulated)} firms. Without firm_id they must give "
+                "the same firms in the same order."
+            )
+        return observed.reset_index(drop=True).copy()
+    return _match_records(
+        {UK_FIRM_ENTITY: observed},
+        {UK_FIRM_ENTITY: simulated},
+        data_year=data_year,
+        year=year,
+        id_columns={UK_FIRM_ENTITY: "firm_id"},
+    )[UK_FIRM_ENTITY]
+
+
 def _match_records(
     observed: dict[str, pd.DataFrame],
     simulated: dict[str, pd.DataFrame],
     *,
     data_year: int,
     year: int,
+    id_columns: Optional[dict[str, str]] = None,
 ) -> dict[str, pd.DataFrame]:
     """Return the observed tables for the simulated records, in their order.
 
@@ -471,7 +587,7 @@ def _match_records(
     over to the observed year.
     """
     matched = {}
-    for entity, id_column in UK_ENTITY_ID_COLUMNS.items():
+    for entity, id_column in (id_columns or UK_ENTITY_ID_COLUMNS).items():
         table = pd.DataFrame(observed[entity])
         ids = pd.Index(table[id_column].to_numpy())
         if not ids.is_unique:
@@ -490,6 +606,8 @@ def _match_records(
                 f"treat `data` as observed data for {year}."
             )
         matched[entity] = table.iloc[positions].reset_index(drop=True).copy()
+    if id_columns is not None:
+        return matched
     simulated_person = pd.DataFrame(simulated["person"])
     for link in ("person_benunit_id", "person_household_id"):
         if not np.array_equal(
