@@ -379,6 +379,79 @@ reformed = Simulation(
 
 `policy=` accepts the same flat `{"param.path": value}` dict shape as `pe.us.calculate_household(reform=...)`, or a `Policy` object with explicit `ParameterValue` entries. Scale parameters use bracket indexing — see [Reforms](reforms.md).
 
+### Stored current-law values
+
+A reform run calculates some values under current law as well as under its
+policy, on a second, current-law simulation of the same population: the
+variables policyengine-us and policyengine-uk declare with
+`current_law_read = True`. A run with no policy and no dynamic over the same
+dataset has already calculated them, and can save them for reform runs to use:
+
+```python
+baseline = Simulation(
+    dataset=dataset,
+    tax_benefit_model_version=pe.us.model,
+    store_current_law_values=True,
+)
+baseline.ensure()
+
+reformed = Simulation(
+    dataset=dataset,
+    tax_benefit_model_version=pe.us.model,
+    policy={"gov.irs.credits.ctc.amount.base[0].amount": 3_000},
+    current_law_source=baseline,
+)
+reformed.ensure()
+reformed.current_law_values_supply  # supplied=True, or the check that failed
+```
+
+- **What is saved, and when.** With `store_current_law_values=True`, a run
+  with no policy and no dynamic saves the value of every declared variable
+  for its year (each month of it for a monthly variable), with every entity's
+  IDs, when it saves its output. Runs with a policy or a dynamic ignore the
+  field. It is off by default, because saving costs time: a US run calculates
+  any declared variable its outputs didn't need, and a UK run calculates the
+  values a second time, on the copy of itself that policyengine-uk gives a
+  simulation built without a reform (policyengine-core refuses to export from
+  a simulation that compares with current law). A run asked to store its
+  values whose output was saved without them runs again in `ensure()`.
+- **Where.** In `<storage id>.current-law-values.h5`, beside the output file
+  (`current_law_values_filepath(simulation)` in
+  `policyengine.tax_benefit_models.common.current_law_values`): the input
+  dataset's folder, or the temporary folder for a dataset held only in
+  memory. The file is policyengine-core's format (`CurrentLawValues.save`),
+  with .py's record in its root attribute `policyengine_current_law_values`:
+  the country, year, dataset name, scoping strategy, the versions of .py,
+  policyengine-core, the country package (and spm-calculator for the US),
+  and the country settings (the US SPM selection; none for the UK).
+- **`current_law_source`.** A run with a policy, given the source run, reads
+  its file and gives the values to its country simulation, which reads them
+  instead of calculating them. Pairing is explicit: .py's own analysis
+  functions pair no runs. The reform run never runs, loads or saves its
+  source, and the field is left out of dumps and isn't part of the run's
+  `storage_id`.
+- **The checks.** In order: `source_is_current_law` (the source has no policy
+  and no dynamic), `values_saved` (its file exists, policyengine-core reads
+  it, and it holds .py's record), `same_dataset_and_year` (dataset name, year
+  and scoping strategy), `same_model_version`, `same_country_settings`, then
+  policyengine-core's own: `population_matches` (every entity's IDs, element
+  by element) and `supply_accepted` (core refuses values on a branch, or once
+  it has built the current-law simulation itself). Last,
+  `run_compares_with_current_law`: core uses the values only while the
+  simulation compares with current law, which a US policy with no parameter
+  values doesn't. "Same dataset" compares the dataset's name, year and
+  scoping, not its tables: two different files with the same name, year and
+  IDs pass.
+- **When a check fails.** The run goes on without the values, calculating
+  them as a run with no source does, and logs one warning on the logger
+  `policyengine.tax_benefit_models.common.current_law_values` naming the
+  check and both runs' storage IDs. Outputs are the same either way.
+- **`current_law_values_supply`.** A `CurrentLawValuesSupply` with the
+  source's storage ID, `supplied`, and for a failure `failed_check` and
+  `detail`. It is `None` for a run with no source, and after a load, which
+  runs nothing. A cache hit in `ensure()` keeps it; the cached copy doesn't
+  keep the source run.
+
 ## Outputs
 
 Every output has the same lifecycle: instantiate with the simulation(s) and configuration, call `.run()`, read the typed result fields.

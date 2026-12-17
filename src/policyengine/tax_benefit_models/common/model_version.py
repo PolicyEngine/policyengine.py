@@ -533,6 +533,11 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                         dtype=h5py.string_dtype("utf-8"),
                     )
                 temporary.replace(destination)
+        # A current-law run asked to store its values saves them beside the
+        # output (see ``current_law_values``).
+        from .current_law_values import save_current_law_values
+
+        save_current_law_values(simulation)
 
     def load(self, simulation: Simulation) -> None:
         """Rehydrate the simulation's output dataset from disk.
@@ -656,7 +661,19 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             ):
                 raise StaleOutputError("Saved US simulation changed during loading")
 
+        from .current_law_values import current_law_values_missing
+
+        # A run asked to store its current-law values runs again when its
+        # output was saved without them. Checked last, so a run with no saved
+        # output still fails on the missing output file above.
+        if current_law_values_missing(simulation):
+            raise StaleOutputError("no current-law values were saved with this output")
+
         simulation.output_dataset = output_dataset
+        # A load runs nothing: no values were supplied, and none were
+        # exported for ``save()``.
+        simulation.current_law_values_supply = None
+        simulation._current_law_values = None
         if self.country_code == "us":
             from policyengine.core.spm import SPMSelection
 

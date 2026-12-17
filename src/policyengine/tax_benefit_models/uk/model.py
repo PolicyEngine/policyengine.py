@@ -10,6 +10,11 @@ from policyengine.provenance.dataset_materialization import (
     materialize_dataset,
 )
 from policyengine.tax_benefit_models.common import MicrosimulationModelVersion
+from policyengine.tax_benefit_models.common.current_law_values import (
+    confirm_current_law_values_used,
+    export_current_law_run_values,
+    supply_current_law_run_values,
+)
 from policyengine.tax_benefit_models.common.model_version import (
     build_runtime_dataset_provenance,
 )
@@ -251,6 +256,11 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
         microsim = Microsimulation(
             dataset=_policyengine_uk_input(dataset), reform=reform_dict
         )
+        # A reform run paired with a current-law run uses that run's saved
+        # values. Supplied before any modifier step: policyengine-uk builds
+        # the current-law simulation from the dataset alone in its
+        # constructor, so a modifier's inputs never reach current law.
+        supply_current_law_run_values(simulation, microsim)
 
         # Each step on the built simulation ends by dropping the values it
         # calculated, so the next step and the output read values calculated
@@ -289,6 +299,9 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
                 data[entity][var] = microsim.calculate(
                     var, period=simulation.dataset.year, map_to=entity
                 ).values
+
+        export_current_law_run_values(simulation, microsim)
+        confirm_current_law_values_used(simulation, microsim)
 
         household_input_df = pd.DataFrame(dataset.data.household)
         for column in UK_HOUSEHOLD_PASSTHROUGH_COLUMNS:

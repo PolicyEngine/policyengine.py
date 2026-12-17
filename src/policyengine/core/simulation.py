@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Optional, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from .cache import LRUCache
 from .dataset import Dataset
@@ -19,6 +19,32 @@ from .tax_benefit_model_version import StaleOutputError, TaxBenefitModelVersion
 logger = logging.getLogger(__name__)
 
 _cache: LRUCache["Simulation"] = LRUCache(max_size=100)
+
+
+class CurrentLawValuesSupply(BaseModel):
+    """What a paired reform run did with its source run's current-law values.
+
+    See ``policyengine.tax_benefit_models.common.current_law_values``.
+    """
+
+    source_run_id: str = Field(description="The source run's ``storage_id``.")
+    supplied: bool = Field(
+        description=(
+            "Whether the values were given to the run's country simulation, "
+            "which compared with current law at the end of the run."
+        )
+    )
+    failed_check: Optional[str] = Field(
+        default=None,
+        description=(
+            "The check that failed, when ``supplied`` is false: "
+            "``source_is_current_law``, ``values_saved``, "
+            "``same_dataset_and_year``, ``same_model_version``, "
+            "``same_country_settings``, ``population_matches``, "
+            "``supply_accepted`` or ``run_compares_with_current_law``."
+        ),
+    )
+    detail: Optional[str] = Field(default=None, description="Why the check failed.")
 
 
 class Simulation(BaseModel):
@@ -109,6 +135,40 @@ class Simulation(BaseModel):
         description="Detached SPM calculation receipt, populated by a US run or load.",
     )
 
+    current_law_source: Optional["Simulation"] = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "A run with no policy and no dynamic over the same dataset that "
+            "saved its current-law values (``store_current_law_values``). A "
+            "run with a policy gives them to its country simulation, after "
+            "checks, instead of calculating them; it never runs, loads or "
+            "saves this run. Left out of dumps, and not part of "
+            "``storage_id`` or any output identity."
+        ),
+    )
+    store_current_law_values: bool = Field(
+        default=False,
+        description=(
+            "Ask a run with no policy and no dynamic to save its current-law "
+            "values beside its output, for reform runs that name it as their "
+            "``current_law_source``. Ignored by any other run. Not part of "
+            "``storage_id`` or any output identity."
+        ),
+    )
+    current_law_values_supply: Optional[CurrentLawValuesSupply] = Field(
+        default=None,
+        description=(
+            "Set by a run with a ``current_law_source``: whether its source's "
+            "current-law values were supplied, or which check failed. None "
+            "for any other run, and after a load."
+        ),
+    )
+
+    # The ``CurrentLawValues`` a current-law run exported, until ``save()``
+    # writes them.
+    _current_law_values: Any = PrivateAttr(default=None)
+
     @property
     def spm_config(self) -> Optional[dict[str, Any]]:
         """Resolve the US measurement selection without retaining a country object."""
@@ -189,11 +249,24 @@ class Simulation(BaseModel):
         if self.spm_config is not None:
             self.spm_receipt = None
             self.output_dataset = None
+        # The policy is not part of ``storage_id``: a Simulation run with no
+        # policy and then given one must not keep the earlier run's values
+        # or supply record.
+        self.current_law_values_supply = None
+        self._current_law_values = None
         self.tax_benefit_model_version.run(self)
 
     def ensure(self):
+        from policyengine.tax_benefit_models.common.current_law_values import (
+            current_law_values_missing,
+        )
+
         cache_key = self.storage_id
         cached_result = _cache.get(cache_key)
+        if cached_result and current_law_values_missing(self):
+            # The cached run saved no current-law values, which this run asks
+            # for; ``load()`` treats such an output as stale too.
+            cached_result = None
         if cached_result:
             self.tax_benefit_model_version._validate_cached_output()
         if cached_result and self.tax_benefit_model_version._matches_cached_output(
@@ -204,6 +277,11 @@ class Simulation(BaseModel):
             self.spm_receipt = (
                 cached_result.spm_receipt.model_copy(deep=True)
                 if cached_result.spm_receipt is not None
+                else None
+            )
+            self.current_law_values_supply = (
+                cached_result.current_law_values_supply.model_copy(deep=True)
+                if cached_result.current_law_values_supply is not None
                 else None
             )
             return
@@ -234,13 +312,15 @@ class Simulation(BaseModel):
 
         # Cache a snapshot: changing this Simulation's selection then running
         # it again must not overwrite the receipt for an earlier cache key.
+        # The snapshot does not keep the source run, or its tables, in memory.
         _cache.add(
             cache_key,
             self.model_copy(
                 update={
+                    "current_law_source": None,
                     "spm_receipt": self.spm_receipt.model_copy(deep=True)
                     if self.spm_receipt is not None
-                    else None
+                    else None,
                 }
             ),
         )
