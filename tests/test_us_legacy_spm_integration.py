@@ -72,7 +72,7 @@ from policyengine.tax_benefit_models.us.legacy_spm.model_adapter import (  # noq
 )
 from policyengine.tax_benefit_models.us.legacy_spm.registry import (  # noqa: E402
     MICROCOSM_US_2024_ACS_LOCAL_BUILD_O,
-    MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263,
+    MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1719,
 )
 from policyengine.tax_benefit_models.us.model import PolicyEngineUSLatest  # noqa: E402
 from policyengine.utils.hashing import sha256_file  # noqa: E402
@@ -565,7 +565,7 @@ def _bundle_source(path, sha256) -> DatasetSource:
 @pytest.fixture
 def legacy_files(tmp_path, monkeypatch):
     """Serve the synthetic source and list as the registered certified files."""
-    source = _write_source(tmp_path / "populace_us_2024_acs_local.h5")
+    source = _write_source(tmp_path / "microcosm_us_2024_acs_local.h5")
     independence_list = _write_list(tmp_path / "source_spm_person_independence.csv")
     requests = []
 
@@ -577,7 +577,7 @@ def legacy_files(tmp_path, monkeypatch):
 
     for module in (us_datasets, us_model, declarations):
         monkeypatch.setattr(module, "materialize_dataset", materialize)
-    # The bundle now certifies the microcosm#1263 rebuild. These tests serve
+    # The bundle now certifies the microcosm#1719 build. These tests serve
     # the synthetic file as Build O, which stays registered, so the bundle's
     # ACS-local name and URI resolve to Build O's hash here.
     managed = us_datasets._managed_source_sha256
@@ -594,7 +594,7 @@ def legacy_files(tmp_path, monkeypatch):
 def _bundle_acs_local_sha256() -> str:
     from policyengine.provenance.manifest import get_release_manifest
 
-    return get_release_manifest("us").datasets["populace_us_2024_acs_local"].sha256
+    return get_release_manifest("us").datasets["microcosm_us_2024_acs_local"].sha256
 
 
 class SimpleSources:
@@ -756,9 +756,9 @@ def test_year_files_carry_the_declarations_for_every_year(
         LIST_PIN.bundle_dataset,
     ]
     for year in years:
-        dataset = created[f"populace_us_2024_acs_local_{year}"]
+        dataset = created[f"microcosm_us_2024_acs_local_{year}"]
         assert (
-            Path(dataset.filepath).name == f"populace_us_2024_acs_local_year_{year}.h5"
+            Path(dataset.filepath).name == f"microcosm_us_2024_acs_local_year_{year}.h5"
         )
         spm_unit = pd.DataFrame(dataset.data.spm_unit).set_index("spm_unit_id")
         person = pd.DataFrame(dataset.data.person).set_index("person_id")
@@ -782,7 +782,7 @@ def test_year_files_carry_the_declarations_for_every_year(
 
     loaded = ensure_datasets(
         datasets=[selector], years=[YEAR], data_folder=data_folder
-    )[f"populace_us_2024_acs_local_{YEAR}"]
+    )[f"microcosm_us_2024_acs_local_{YEAR}"]
     assert legacy_files.requests == [selector, LIST_PIN.bundle_dataset]
     simulation = Simulation(dataset=loaded, tax_benefit_model_version=pe.us.model)
     simulation.run()
@@ -801,7 +801,7 @@ def test_out_of_date_year_files_are_cut_again(
         years=[YEAR],
         data_folder=str(data_folder),
     )
-    path = data_folder / f"populace_us_2024_acs_local_year_{YEAR}.h5"
+    path = data_folder / f"microcosm_us_2024_acs_local_year_{YEAR}.h5"
     if corruption == "revision":
         monkeypatch.setattr(record, "ADAPTER_REVISION", record.ADAPTER_REVISION + 1)
     else:
@@ -994,9 +994,9 @@ def test_other_sources_get_no_declarations(tmp_path):
     assert INDEPENDENCE_ROLE not in pd.DataFrame(dataset.data.person).columns
 
 
-# --- The microcosm#1263 rebuild: scope rule, roles stored -------------------
+# --- The microcosm#1719 rebuild: scope rule, roles stored -------------------
 
-REBUILD = MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263
+REBUILD = MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1719
 #: The roles the rebuilt source stores: ACS head, ASEC head and the ASEC teen
 #: who heads their own SPM unit.
 REBUILD_ROLES = [True, False, False, False, True, True]
@@ -1007,7 +1007,7 @@ def rebuild_files(tmp_path, monkeypatch):
     """Serve a synthetic source as the bundle's certified ACS-local file."""
     frames = _source_frames()
     frames["person"][INDEPENDENCE_ROLE] = REBUILD_ROLES
-    path = tmp_path / "populace_us_2024_acs_local.h5"
+    path = tmp_path / "microcosm_us_2024_acs_local.h5"
     with pd.HDFStore(path, mode="w") as store:
         for entity, frame in frames.items():
             store.put(entity, frame, format="table", data_columns=True)

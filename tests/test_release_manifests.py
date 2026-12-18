@@ -45,41 +45,43 @@ POLICYENGINE_VERSION = re.search(
     PYPROJECT.read_text(),
     re.MULTILINE,
 ).group(1)
-US_MODEL_VERSION = "2.2.3"
-US_BUILT_WITH_MODEL_VERSION = "2.2.1"
+US_MODEL_VERSION = "2.145.3"
+US_BUILT_WITH_MODEL_VERSION = "2.145.3"
 US_DATA_RELEASE_VERSION = "0.1.0"
-US_DATA_RELEASE_ID = "populace-us-2024-spm-20260915"
+US_DATA_RELEASE_ID = "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z"
 # populace-us publishes builds in their own release folders, read at the
 # commit that published them.
-US_DATA_RELEASE_REVISION = "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3"
+US_DATA_RELEASE_REVISION = "2155df16b8cae2c30b30000355835a3a2d2c2a19"
 US_DATA_RELEASE_FOLDER = f"releases/microcosm-us-2024-national/{US_DATA_RELEASE_ID}"
 US_DATA_RELEASE_PATH = f"{US_DATA_RELEASE_FOLDER}/release_manifest.json"
 US_DATA_ARTIFACT_REVISION = US_DATA_RELEASE_REVISION
 US_CERTIFICATION_SOURCE = "policyengine.py bundle certification"
 US_MANAGED_DATASET_URI = (
     "hf://policyengine/populace-us/"
-    f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5@{US_DATA_ARTIFACT_REVISION}"
+    f"{US_DATA_RELEASE_FOLDER}/microcosm_us_2024.h5@{US_DATA_ARTIFACT_REVISION}"
 )
 US_CERTIFIED_DATASET_URI = (
     "hf://policyengine/populace-us/"
-    f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5@{US_DATA_RELEASE_REVISION}"
+    f"{US_DATA_RELEASE_FOLDER}/microcosm_us_2024.h5@{US_DATA_RELEASE_REVISION}"
 )
 US_RELEASE_MANIFEST_DATASET_URI = (
     "hf://policyengine/populace-us/"
-    f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5@{US_DATA_RELEASE_REVISION}"
+    f"{US_DATA_RELEASE_FOLDER}/microcosm_us_2024.h5@{US_DATA_RELEASE_REVISION}"
 )
 # Certified local-area dataset: a Microcosm US artifact published in its own
 # immutable release. It remains non-default nationally and is selected for
 # states and congressional districts.
-US_LOCAL_AREA_DATASET = "populace_us_2024_acs_local"
-US_LOCAL_AREA_RELEASE_ID = "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
-US_LOCAL_AREA_SHA256 = (
-    "3ce781c440a7f933b1d952ff4e9d9f65f4698c64b94d2fad165af0c662838d6c"
+US_LOCAL_AREA_DATASET = "microcosm_us_2024_acs_local"
+US_LOCAL_AREA_RELEASE_ID = (
+    "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z"
 )
-US_LOCAL_AREA_REVISION = "28f355b8931d14fd9705ebe818554f578f1719d6"
+US_LOCAL_AREA_SHA256 = (
+    "c5c2f642e63c8e77ad958f60b8d6915401a396cd6d53c4d3e4f13c36ea243cc9"
+)
+US_LOCAL_AREA_REVISION = "931efd6c3015bc8a5b24480608fde9c47ce5d003"
 US_LOCAL_AREA_PATH = (
     f"releases/microcosm-us-2024-local/{US_LOCAL_AREA_RELEASE_ID}/"
-    "populace_us_2024_acs_local.h5"
+    "microcosm_us_2024_acs_local.h5"
 )
 US_LOCAL_AREA_DATASET_URI = (
     f"hf://policyengine/populace-us/{US_LOCAL_AREA_PATH}@{US_LOCAL_AREA_REVISION}"
@@ -280,12 +282,13 @@ class TestReleaseManifests:
         )
         assert manifest.certified_data_artifact is not None
         assert manifest.certified_data_artifact.build_id == US_DATA_RELEASE_ID
-        assert manifest.certified_data_artifact.dataset == "populace_us_2024"
+        assert manifest.certified_data_artifact.dataset == "microcosm_us_2024"
         assert manifest.certified_data_artifact.uri == US_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == US_DATA_RELEASE_ID
-        # Built with 2.2.1; certified for 2.2.3 by a compatibility check of
-        # that exact wheel on policyengine-core 3.43.0, which binds that core.
+        # Built with 2.145.3 on policyengine-core 3.36.1; certified by a
+        # compatibility check of that exact wheel on policyengine-core 3.43.0,
+        # which binds that core.
         assert manifest.certification.compatibility_basis == (
             "compatibility_checked_exact_pair"
         )
@@ -435,12 +438,12 @@ class TestReleaseManifests:
         """The certified regional dataset never changes the national default."""
         manifest = get_release_manifest("us")
 
-        assert manifest.default_dataset == "populace_us_2024"
+        assert manifest.default_dataset == "microcosm_us_2024"
         assert manifest.default_dataset_uri == US_CERTIFIED_DATASET_URI
         assert resolve_managed_dataset_reference("us") == US_CERTIFIED_DATASET_URI
         assert resolve_managed_dataset_reference("us") != US_LOCAL_AREA_DATASET_URI
         assert manifest.region_datasets["national"].path_template == (
-            f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5"
+            f"{US_DATA_RELEASE_FOLDER}/microcosm_us_2024.h5"
         )
         assert manifest.region_datasets["state"].path_template == (US_LOCAL_AREA_PATH)
         assert (
@@ -502,14 +505,14 @@ class TestReleaseManifests:
             patch.object(
                 us_datasets,
                 "create_datasets",
-                return_value={"populace_us_2024_2026": object()},
+                return_value={"microcosm_us_2024_2026": object()},
             ) as create_datasets,
         ):
             result = us_datasets.ensure_datasets(years=[2026])
 
-        assert list(result) == ["populace_us_2024_2026"]
+        assert list(result) == ["microcosm_us_2024_2026"]
         create_datasets.assert_called_once_with(
-            datasets=["populace_us_2024"],
+            datasets=["microcosm_us_2024"],
             years=[2026],
             data_folder="./data",
             allow_unmanaged=False,
@@ -671,13 +674,13 @@ class TestReleaseManifests:
                 "version": US_DATA_RELEASE_VERSION,
             },
             "artifacts": {
-                "populace_us_2024": {
+                "microcosm_us_2024": {
                     "kind": "microdata",
-                    "path": f"{US_DATA_RELEASE_FOLDER}/populace_us_2024.h5",
+                    "path": f"{US_DATA_RELEASE_FOLDER}/microcosm_us_2024.h5",
                     "repo_id": "policyengine/populace-us",
                     "revision": US_DATA_RELEASE_VERSION,
                     "sha256": (
-                        "6496cc4393d4d3c6574f76eca231de5898c803b9067645591fd5c4d3e65aee84"
+                        "23f749c812fca2c4674a51ec82d9e03c223816d26f72f3617f3856d602647f08"
                     ),
                     "size_bytes": 123,
                 }
@@ -691,7 +694,7 @@ class TestReleaseManifests:
             manifest = get_data_release_manifest("us")
 
         assert (
-            manifest.artifacts["populace_us_2024"].uri
+            manifest.artifacts["microcosm_us_2024"].uri
             == US_RELEASE_MANIFEST_DATASET_URI
         )
         assert (
@@ -1128,8 +1131,8 @@ class TestReleaseManifests:
                 "materialize_dataset",
                 return_value=_dataset_source(
                     "us",
-                    "populace_us_2024",
-                    "/tmp/populace_us_2024.h5",
+                    "microcosm_us_2024",
+                    "/tmp/microcosm_us_2024.h5",
                 ),
             ):
                 microsim = us_model.managed_microsimulation()
@@ -1139,16 +1142,16 @@ class TestReleaseManifests:
         assert (
             microsim.policyengine_bundle["policyengine_version"] == POLICYENGINE_VERSION
         )
-        assert microsim.policyengine_bundle["runtime_dataset"] == "populace_us_2024"
+        assert microsim.policyengine_bundle["runtime_dataset"] == "microcosm_us_2024"
         assert (
             microsim.policyengine_bundle["runtime_dataset_uri"]
             == us_model.us_latest.default_dataset_uri
         )
         dataset_source = microsim.policyengine_bundle["runtime_dataset_source"]
-        assert dataset_source == "/tmp/populace_us_2024.h5"
+        assert dataset_source == "/tmp/microcosm_us_2024.h5"
         assert (
             microsim.policyengine_bundle["runtime_dataset_sha256"]
-            == get_release_manifest("us").datasets["populace_us_2024"].sha256
+            == get_release_manifest("us").datasets["microcosm_us_2024"].sha256
         )
         assert microsim.policyengine_bundle["runtime_dataset_repo_type"] == "dataset"
 
