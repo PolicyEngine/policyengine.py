@@ -18,6 +18,9 @@ STATE_ASSIGNMENT_PROVIDER_INPUTS = {
 # rather than authorizing newly registered formulas at runtime.
 STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
     "able_contributions": ("able_contributions_person",),
+    "ar_medicaid_ltss_is_month_of_institutional_entry": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
     "capital_gain_distributions": (
         "schedule_d_capital_gain_distributions",
         "non_sch_d_capital_gains",
@@ -33,6 +36,9 @@ STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
     "current_pregnancies": ("is_pregnant",),
     "deceased_spouse_age": ("age",),
     "dividend_income": ("ordinary_dividend_income",),
+    "elects_medicaid_waiver_payments_in_actc_earned_income": (
+        "elects_medicaid_waiver_payments_in_earned_income",
+    ),
     "foreign_earned_income_exclusion_gross": (
         "foreign_earned_income_exclusion_amount",
         "foreign_housing_exclusion",
@@ -47,6 +53,12 @@ STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
     "interest_income": ("tax_exempt_interest_income", "taxable_interest_income"),
     "investment_in_529_plan": ("investment_in_529_plan_indv",),
     "is_tanf_enrolled": ("receives_tanf",),
+    "ky_medicaid_ltss_is_month_of_institutional_separation": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
+    "ky_medicaid_ltss_is_month_of_separation_from_parents": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
     "marital_unit_weight": ("household_weight",),
     "military_retirement_income": (
         "military_retirement_pay",
@@ -60,6 +72,13 @@ STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
         "partnership_s_corp_income",
     ),
     "non_mortgage_interest": ("investment_interest_expense",),
+    "noncovered_pension": (
+        "noncovered_government_pension",
+        "noncovered_other_pension",
+    ),
+    "ok_medicaid_ltss_is_month_of_separation_from_parents": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
     "ordinary_dividend_income": (
         "qualified_dividend_income",
         "non_qualified_dividend_income",
