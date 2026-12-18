@@ -180,6 +180,12 @@ kept (every household when a file has 2,000 or fewer). The core defaults to
 the bundle's pin. The `--work-dir` folder holds the downloaded wheel and H5
 files; files already there with the expected SHA-256 are reused.
 
+The sample is drawn and written to a smaller H5 file before .py loads
+anything, because loading a US local-area build whole (1.6 million households,
+9.8 GB) needs more memory than a GitHub-hosted runner has. A pass therefore
+doesn't show that .py can load the whole file. The exception is a US file in
+PolicyEngine core's variable/period layout, which is still loaded whole.
+
 A pass writes the record to `--output`: the build, named by the SHA-256 of
 its `release_manifest.json`; the model, named by its wheel's SHA-256; the
 core version; the sample's method and the SHA-256 of its IDs; and each file's

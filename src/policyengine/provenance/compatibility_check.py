@@ -12,10 +12,10 @@ The check passes only when all of these hold:
    regional input audit reads it (``regional_input_surface``); the new model
    in the probe's environment.
 3. A 2,000-household sample of each file, drawn as
-   ``compatibility_probe.sample_household_ids`` describes, loads and runs
-   through .py under exactly the new model wheel (verified against PyPI's
-   SHA-256) and core, and every headline variable has a finite, positive
-   weighted total.
+   ``compatibility_probe.sample_household_ids`` describes and written to a
+   file of its own (``compatibility_sample``), loads and runs through .py
+   under exactly the new model wheel (verified against PyPI's SHA-256) and
+   core, and every headline variable has a finite, positive weighted total.
 
 A pass returns a ``CompatibilityRecord``, which ``certify-data
 --compatibility-record`` turns into a certificate on the basis

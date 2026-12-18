@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import h5py
 import pandas as pd
 import pytest
 
@@ -915,17 +916,31 @@ class TestProbe:
         self, tmp_path, monkeypatch
     ):
         household_ids = [float(household_id) for household_id in range(1, 2501)]
-        dataset = SimpleNamespace(
-            data=SimpleNamespace(
-                household=pd.DataFrame({"household_id": household_ids})
+        source = tmp_path / "source.h5"
+        with pd.HDFStore(source, mode="w") as store:
+            store["time_period"] = pd.Series([2024])
+            store["household"] = pd.DataFrame({"household_id": household_ids})
+            store["benunit"] = pd.DataFrame({"benunit_id": household_ids})
+            store["person"] = pd.DataFrame(
+                {
+                    "person_id": household_ids,
+                    "person_benunit_id": household_ids,
+                    "person_household_id": household_ids,
+                }
             )
-        )
         created = []
+        loaded_household_ids = []
         simulated = []
 
         def create_datasets(datasets, years, data_folder, allow_unmanaged):
             created.append((datasets, years, data_folder, allow_unmanaged))
-            return {"source_2024": dataset}
+            household = pd.read_hdf(datasets[0], "household")
+            loaded_household_ids.extend(household["household_id"])
+            return {
+                "source_2024": SimpleNamespace(
+                    data=SimpleNamespace(household=household)
+                )
+            }
 
         model = SimpleNamespace(
             get_variable=lambda name: SimpleNamespace(
@@ -964,9 +979,7 @@ class TestProbe:
                 "core_version": CORE_VERSION,
                 "headline_variables": ["household_net_income", "income_tax"],
                 "sample_size": SAMPLE_HOUSEHOLDS,
-                "artifacts": {
-                    UK_DATASET: {"path": str(tmp_path / "source.h5"), "year": 2024}
-                },
+                "artifacts": {UK_DATASET: {"path": str(source), "year": 2024}},
                 "data_folder": str(tmp_path / "datasets"),
                 "result_path": str(tmp_path / "result.json"),
             },
@@ -976,14 +989,16 @@ class TestProbe:
         )
 
         sample = sample_household_ids(household_ids)
+        data_folder = tmp_path / "datasets" / UK_DATASET
         assert created == [
             (
-                [str(tmp_path / "source.h5")],
+                [str(data_folder / "sample" / "source.h5")],
                 [2024],
-                str(tmp_path / "datasets" / UK_DATASET),
+                str(data_folder),
                 True,
             )
         ]
+        assert loaded_household_ids == sample
         (simulated_call,) = simulated
         assert simulated_call[1] == sample
         assert simulated_call[2] == {
@@ -1005,6 +1020,55 @@ class TestProbe:
                 "income_tax": 3.0,
             },
         }
+
+    def test__given_us_file_in_core_layout__then_loads_it_whole(
+        self, tmp_path, monkeypatch
+    ):
+        source = tmp_path / "source.h5"
+        with h5py.File(source, "w") as file:
+            file["person_id/2024"] = [1, 2, 3]
+            file["household_id/2024"] = [10, 20, 30]
+        created = []
+
+        def create_datasets(datasets, years, data_folder, allow_unmanaged):
+            created.extend(datasets)
+            return {
+                "source_2024": SimpleNamespace(
+                    data=SimpleNamespace(
+                        household=pd.DataFrame({"household_id": [10, 20, 30]})
+                    )
+                )
+            }
+
+        monkeypatch.setattr(
+            compatibility_probe,
+            "installed_version",
+            lambda package: {
+                "policyengine-us": "2.2.3",
+                "policyengine-core": CORE_VERSION,
+                "policyengine": "6.20.5",
+            }[package],
+        )
+        result = run_probe(
+            {
+                "country": "us",
+                "model_package": "policyengine-us",
+                "model_version": "2.2.3",
+                "core_version": CORE_VERSION,
+                "headline_variables": [],
+                "sample_size": 2,
+                "artifacts": {"us_2024": {"path": str(source), "year": 2024}},
+                "data_folder": str(tmp_path / "datasets"),
+                "result_path": str(tmp_path / "result.json"),
+            },
+            load_country=lambda country: (create_datasets, None),
+            model_surface=lambda version, package: ([], [], {}),
+            simulate=lambda *args: None,
+        )
+
+        assert created == [str(source)]
+        assert result["artifacts"]["us_2024"]["households"] == 3
+        assert result["artifacts"]["us_2024"]["sample_households"] == 2
 
     def test__given_another_core_installed__then_refuses(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
