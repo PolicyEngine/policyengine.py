@@ -50,23 +50,54 @@ _ISA_INCOME_CONTRACT_FILE_KEYS = {
 }
 
 
+#: Weight of a firm when its table gives none: policyengine-uk's default for
+#: ``firm_weight``.
+DEFAULT_FIRM_WEIGHT = 1.0
+
+
 class UKYearData(YearData):
-    """Entity-level data for a single year."""
+    """Entity-level data for a single year.
+
+    ``firm`` is the optional table of policyengine-uk's firm entity, a root
+    entity: a population of its own, with no members, one row per firm,
+    weighted by ``firm_weight``. A dataset of households alone has none.
+    """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     person: MicroDataFrame
     benunit: MicroDataFrame
     household: MicroDataFrame
+    firm: Optional[MicroDataFrame] = None
 
     @property
     def entity_data(self) -> dict[str, MicroDataFrame]:
-        """Return a dictionary of entity names to their data."""
-        return {
+        """Return a dictionary of entity names to their data.
+
+        Includes ``firm`` only when the year has a firm table.
+        """
+        data = {
             "person": self.person,
             "benunit": self.benunit,
             "household": self.household,
         }
+        if self.firm is not None:
+            data["firm"] = self.firm
+        return data
+
+
+def firm_table(frame: Optional[pd.DataFrame]) -> Optional[MicroDataFrame]:
+    """A firm table weighted by ``firm_weight``, or None for no firms.
+
+    A table without ``firm_weight`` gives each firm policyengine-uk's default
+    weight (``DEFAULT_FIRM_WEIGHT``).
+    """
+    if frame is None:
+        return None
+    frame = pd.DataFrame(frame).copy()
+    if "firm_weight" not in frame.columns:
+        frame["firm_weight"] = DEFAULT_FIRM_WEIGHT
+    return MicroDataFrame(frame, weights="firm_weight")
 
 
 class PolicyEngineUKDataset(Dataset):
@@ -232,7 +263,8 @@ class PolicyEngineUKDataset(Dataset):
             n_people = len(self.data.person)
             n_benunits = len(self.data.benunit)
             n_households = len(self.data.household)
-            return f"<PolicyEngineUKDataset id={self.id} year={self.year} data_year={self.data_year} filepath={self.filepath} people={n_people} benunits={n_benunits} households={n_households}>"
+            firms = "" if self.data.firm is None else f" firms={len(self.data.firm)}"
+            return f"<PolicyEngineUKDataset id={self.id} year={self.year} data_year={self.data_year} filepath={self.filepath} people={n_people} benunits={n_benunits} households={n_households}{firms}>"
 
 
 def _put_year_data(store: pd.HDFStore, data: UKYearData, prefix: str = "") -> None:
@@ -250,13 +282,18 @@ def _put_year_data(store: pd.HDFStore, data: UKYearData, prefix: str = "") -> No
 
 
 def _read_year_data(store: pd.HDFStore, prefix: str = "") -> UKYearData:
-    """Read one year's entity tables from an open HDF5 store."""
+    """Read one year's entity tables from an open HDF5 store.
+
+    The firm table is read when the store has one.
+    """
+    firm_key = f"/{prefix}firm"
     return UKYearData(
         person=MicroDataFrame(store[f"{prefix}person"], weights="person_weight"),
         benunit=MicroDataFrame(store[f"{prefix}benunit"], weights="benunit_weight"),
         household=MicroDataFrame(
             store[f"{prefix}household"], weights="household_weight"
         ),
+        firm=firm_table(store[firm_key]) if firm_key in store.keys() else None,
     )
 
 
@@ -264,7 +301,8 @@ def _year_data_with_weights(year_dataset) -> UKYearData:
     """Return a policyengine-uk year's tables with person and benunit weights.
 
     policyengine-uk stores household weights only; each person and benefit
-    unit takes its household's weight.
+    unit takes its household's weight. A year with a firm table (a
+    policyengine-uk with firms) keeps it, weighted by its own ``firm_weight``.
     """
     # Convert to pandas DataFrames and add weight columns
     person_df = pd.DataFrame(year_dataset.person)
@@ -310,6 +348,7 @@ def _year_data_with_weights(year_dataset) -> UKYearData:
         person=MicroDataFrame(person_df, weights="person_weight"),
         benunit=MicroDataFrame(benunit_df, weights="benunit_weight"),
         household=MicroDataFrame(household_df, weights="household_weight"),
+        firm=firm_table(getattr(year_dataset, "firm", None)),
     )
 
 

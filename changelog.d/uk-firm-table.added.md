@@ -1,0 +1,1 @@
+Let a UK dataset carry a firm table and `calculate_household` take `firms`, for a policyengine-uk whose `firm` is a root entity. A run outputs a weighted firm table when its dataset has firms; regional scoping refuses a dataset with firms.
