@@ -92,10 +92,6 @@ TEN_PERCENT_BENEFIT_REDUCTION = {
     "gov.contrib.ssa.benefit_levers.across_the_board.rate": {REFORM_PERIOD: -0.1},
     "gov.contrib.ssa.benefit_levers.across_the_board.start_year": {REFORM_PERIOD: YEAR},
 }
-#: Inputs policyengine-us's ``Microsimulation.__init__`` adds to a
-#: simulation's ``input_variables`` beyond the dataset's columns: it copies the
-#: stored Social Security retirement benefit to its reported-amount input.
-POLICYENGINE_US_ADDED_INPUTS = {"social_security_retirement_reported"}
 
 
 def _one_adult_dataset(person_inputs: dict[str, float]) -> PolicyEngineUSDataset:
@@ -212,8 +208,6 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
 
     baseline, reform = built_simulations
     assert baseline is reform.baseline
-    # Recording the dataset's columns keeps what the list already held.
-    assert POLICYENGINE_US_ADDED_INPUTS <= set(reform.input_variables)
     for country_simulation in (baseline, reform):
         variables = country_simulation.tax_benefit_system.variables
         stored_columns = {
@@ -232,7 +226,13 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
             "state_fips",
             "county_fips",
         } <= stored_columns
-        missing = stored_columns - set(country_simulation.input_variables)
+        # policyengine-us lists a stored Social Security benefit as a reported
+        # amount, which a benefit reform can change.
+        stored_inputs = {
+            f"{column}_reported" if column in SOCIAL_SECURITY_BENEFITS else column
+            for column in stored_columns
+        }
+        missing = stored_inputs - set(country_simulation.input_variables)
         assert not missing, (
             f"{country_simulation.branch_name}: stored dataset columns missing "
             f"from input_variables: {sorted(missing)}"
