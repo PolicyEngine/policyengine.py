@@ -1,3 +1,11 @@
+## [6.28.5] - 2026-12-18
+
+### Changed
+
+- Certify the US populace data release `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z` (microcosm_us_2024, policyengine-us 2.145.3) into the PolicyEngine bundle manifest. Build O's SPM independence list stays loadable as `dataset_overlays.us.source_spm_person_independence`, and the new local-area build is registered for the ACS household-population SPM scope.
+- US flat files follow policyengine-us 2.145.3. Preparation checks the new parent ID inputs as person IDs and writes Social Security worker IDs as text that matches the model's person IDs. State assignment keeps supplied Social Security benefits, which the model stores as reported amounts, and ignores a supplied `social_security` total. The state-assignment audit keeps ten new fixed observations and drops five that no longer qualify.
+
+
 ## [6.28.4] - 2026-12-18
 
 ### Changed
