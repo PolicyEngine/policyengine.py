@@ -80,8 +80,10 @@ def test__given_us_file__then_every_table_holds_only_the_sampled_households(
             )
 
 
+# Nine rows a read ends exactly at the end of both tables, so the last is empty.
+@pytest.mark.parametrize("rows_per_read", [4, HOUSEHOLDS])
 def test__given_table_longer_than_one_read__then_never_reads_it_whole(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, rows_per_read
 ):
     source = _write_us_source(tmp_path / "source.h5")
     rows_read = []
@@ -92,17 +94,19 @@ def test__given_table_longer_than_one_read__then_never_reads_it_whole(
         rows_read.append(len(rows))
         return rows
 
-    monkeypatch.setattr(compatibility_sample, "ROWS_PER_READ", 4)
+    monkeypatch.setattr(compatibility_sample, "ROWS_PER_READ", rows_per_read)
     monkeypatch.setattr(pd.HDFStore, "select", recording_select)
 
     sample = write_household_sample(
         source, tmp_path / "sample.h5", US_ENTITIES, SAMPLE_SIZE
     )
 
-    assert max(rows_read) == 4
+    assert max(rows_read) == rows_per_read
+    people = _us_tables()["person"]
+    expected = people[people["person_household_id"].isin(sample.household_ids)]
     with pd.HDFStore(sample.path, mode="r") as store:
-        assert len(store["household"]) == SAMPLE_SIZE
-        assert len(store["person"]) == 2 * SAMPLE_SIZE
+        assert store["household"]["household_id"].tolist() == sample.household_ids
+        pd.testing.assert_frame_equal(store["person"], expected.reset_index(drop=True))
 
 
 def test__given_file_metadata__then_the_sample_keeps_it(tmp_path):
