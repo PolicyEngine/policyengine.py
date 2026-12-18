@@ -435,8 +435,9 @@ reformed.current_law_values_supply  # supplied=True, or the check that failed
   and isn't part of the run's `storage_id`.
 - **The checks.** In order: `source_is_current_law` (the source has no policy
   and no dynamic), `values_saved` (its file exists, policyengine-core reads
-  it, and it holds .py's record), `same_dataset_and_year` (dataset name, year
-  and scoping strategy), `same_model_version`, `same_country_settings`, then
+  it, it holds .py's record, and it doesn't change while it is read),
+  `same_dataset_and_year` (dataset name, year and scoping strategy),
+  `same_model_version`, `same_country_settings`, then
   policyengine-core's own: `population_matches` (every entity's IDs, element
   by element, and each array's length and Enum members) and `supply_accepted`
   (core refuses values on a branch, or once it has built the current-law
@@ -445,7 +446,8 @@ reformed.current_law_values_supply  # supplied=True, or the check that failed
   simulation compares with current law, which a US policy with no parameter
   values doesn't. "Same dataset" compares the dataset's name, year and
   scoping, not its tables: two different files with the same name, year and
-  IDs pass.
+  IDs pass. "Same model version" compares version numbers, not code: a
+  package installed from edited source passes when its version is unchanged.
 - **When a check fails.** The run goes on without the values, calculating
   them as a run with no source does, and logs one warning on the logger
   `policyengine.tax_benefit_models.common.current_law_values` naming the
