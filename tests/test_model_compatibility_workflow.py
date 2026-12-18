@@ -112,6 +112,12 @@ def workflow():
     return yaml.safe_load(WORKFLOW_PATH.read_text())
 
 
+# main's newest commit, or the commit of another branch that the plan read.
+PLANNED_REF = (
+    "${{ github.ref == 'refs/heads/main' && github.ref || needs.plan.outputs.commit }}"
+)
+
+
 def triggers(document):
     # PyYAML reads the bare key ``on`` as the boolean True.
     return document.get("on", document.get(True))
@@ -952,7 +958,14 @@ def test_the_plan_job_passes_the_inputs_to_the_plan_command():
     assert '--core-version "$CORE_VERSION"' in step["run"]
     assert '--github-output "$GITHUB_OUTPUT"' in step["run"]
     assert '--ref "$GITHUB_REF"' in step["run"]
-    assert set(plan["outputs"]) == {"matrix", "any", "core_entry", "core_any"}
+    assert '--ref-protected "$GITHUB_REF_PROTECTED"' in step["run"]
+    assert set(plan["outputs"]) == {
+        "matrix",
+        "any",
+        "core_entry",
+        "core_any",
+        "commit",
+    }
     assert plan["outputs"]["core_entry"] == "${{ steps.plan.outputs.core_entry }}"
     assert plan["outputs"]["core_any"] == "${{ steps.plan.outputs.core_any }}"
 
@@ -1125,7 +1138,7 @@ def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
     assert app_token["uses"].startswith("actions/create-github-app-token@")
     assert app_token["with"]["app-id"] == "${{ secrets.APP_ID }}"
     assert app_token["with"]["private-key"] == "${{ secrets.APP_PRIVATE_KEY }}"
-    assert checkout["with"]["ref"] == "${{ github.ref }}"
+    assert checkout["with"]["ref"] == PLANNED_REF
     assert pull_request["env"]["GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
     assert pull_request["env"]["BRANCH"] == "${{ matrix.branch }}"
     assert (
@@ -1203,12 +1216,21 @@ FAKE_COMMAND = """#!/bin/sh
 if [ '{name}' = gh ] && [ "$1" = pr ] && [ "$2" = create ]; then
   echo https://github.com/PolicyEngine/policyengine.py/pull/901
 fi
+if [ '{name}' = git ] && [ "$1" = ls-remote ] && [ -n "$BRANCH_IS_GONE" ]; then
+  exit 2
+fi
 """
 US_BRANCH = "certify/us/populace-us-2024-spm-20260915/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/policyengine-us-2.150.0"
 
 
 def run_pull_request_step(
-    tmp_path, *, bodies=1, changed_lists=1, branch=US_BRANCH, opens_pull_request=True
+    tmp_path,
+    *,
+    bodies=1,
+    changed_lists=1,
+    branch=US_BRANCH,
+    opens_pull_request=True,
+    branch_is_gone=False,
 ):
     """Run the pull request step's script as GitHub runs it, with stand-in
     ``git`` and ``gh`` commands that log their arguments."""
@@ -1240,6 +1262,7 @@ def run_pull_request_step(
         "BRANCH": branch,
         # GitHub writes a boolean into env as true or false.
         "OPENS_PULL_REQUEST": json.dumps(opens_pull_request),
+        "BRANCH_IS_GONE": "1" if branch_is_gone else "",
         "COUNTRY": "us",
         "MODEL_PACKAGE": "policyengine-us",
         "MODEL_VERSION": "2.150.0",
@@ -1970,7 +1993,7 @@ def test_the_core_job_certifies_both_countries_in_one_checkout_before_any_token(
 
     # The checkout keeps no token while the checks run.
     assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"]["ref"] == "${{ github.ref }}"
+    assert checkout["with"]["ref"] == PLANNED_REF
     assert checkout["with"].get("persist-credentials") is False
     assert "token" not in checkout["with"]
     # The US check, its commit, then the UK check on top of it, and only then
@@ -2297,6 +2320,10 @@ def test_every_core_run_reports_its_result(monkeypatch):
 # ── Runs on a branch other than main ──────────────────────────────────────
 
 PULL_REQUEST_BRANCH = "firm-entity-is-person"
+LOOK_UP_BRANCH = (
+    "git [ls-remote] [--exit-code] [--heads] [origin] "
+    f"[refs/heads/{PULL_REQUEST_BRANCH}]"
+)
 
 
 @pytest.mark.parametrize(
@@ -2453,20 +2480,98 @@ def test_a_run_on_a_branch_leaves_the_failure_issues_alone(
     assert issues.calls == []
 
 
-def test_every_job_checks_out_the_runs_branch():
-    """Scheduled runs use the default branch, main. The full ref name never
-    matches a tag, and the checkout is the branch's newest commit, so the push
-    that follows the check adds to it."""
+def test_a_run_on_a_branch_checks_the_commit_it_planned():
+    """The plan reads the branch's pins and the check certifies them, so both
+    use one commit: a push in between is then refused at the end, like any
+    other push during the check. Runs on main take its newest commit, as a
+    failed job started again after a fix needs."""
 
-    for job_name, job in workflow()["jobs"].items():
-        checkouts = [
-            step
-            for step in steps_of(job)
-            if step.get("uses", "").startswith("actions/checkout@")
+    jobs = workflow()["jobs"]
+    checkouts = {
+        job_name: step
+        for job_name, job in jobs.items()
+        for step in steps_of(job)
+        if step.get("uses", "").startswith("actions/checkout@")
+    }
+
+    assert {name: step["with"]["ref"] for name, step in checkouts.items()} == {
+        # The full ref name never matches a tag.
+        "plan": "${{ github.ref }}",
+        "check": PLANNED_REF,
+        "check-core": PLANNED_REF,
+    }
+    assert checkouts["plan"]["id"] == "checkout"
+    assert jobs["plan"]["outputs"]["commit"] == "${{ steps.checkout.outputs.commit }}"
+
+
+def test_a_run_cannot_start_from_a_protected_branch(tmp_path, monkeypatch, capsys):
+    """The App may push past a ruleset that asks for a reviewed pull request,
+    as a release branch's does."""
+
+    exit_code, outputs = run_plan_command(
+        load_script(),
+        tmp_path,
+        monkeypatch,
+        [
+            "--ref",
+            "refs/heads/release/uk-autumn-budget-2026",
+            "--ref-protected",
+            "true",
+            "--check",
+            "core",
+        ],
+        newest=newest_versions(**{"policyengine-core": "3.47.0"}),
+    )
+
+    assert exit_code == 2
+    assert outputs == {}
+    assert "protected" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("ref", "protected"),
+    [("refs/heads/main", "true"), (f"refs/heads/{PULL_REQUEST_BRANCH}", "false")],
+)
+def test_main_and_unprotected_branches_are_planned(
+    tmp_path, monkeypatch, ref, protected
+):
+    _, outputs = run_plan_command(
+        load_script(),
+        tmp_path,
+        monkeypatch,
+        ["--ref", ref, "--ref-protected", protected, "--check", "core"],
+        newest=newest_versions(**{"policyengine-core": "3.47.0"}),
+    )
+
+    assert outputs["core_any"] == "true"
+
+
+def test_a_job_planned_before_branch_runs_existed_still_reports(monkeypatch):
+    """Running a failed job again reuses the old plan's entry, with the
+    script now on main."""
+
+    script = load_script()
+    entry = make_entry(script)
+    del entry["opens_pull_request"]
+    issues = FakeIssues()
+    monkeypatch.setattr(script, "GitHubIssues", lambda: issues)
+
+    exit_code = script.main(
+        [
+            "report",
+            "--entry",
+            json.dumps(entry),
+            "--outcome",
+            "failed",
+            "--run-url",
+            RUN_URL,
+            "--repository",
+            REPOSITORY,
         ]
-        assert [step["with"]["ref"] for step in checkouts] == ["${{ github.ref }}"], (
-            job_name
-        )
+    )
+
+    assert exit_code == 0
+    assert [call[0] for call in issues.calls] == ["list", "create"]
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -2484,6 +2589,7 @@ def test_a_model_check_on_a_branch_pushes_its_commit_without_a_pull_request(tmp_
         "[commit] [-q] [-m] [Certify Microcosm US build "
         "populace-us-2024-spm-20260915 for policyengine-us 2.150.0]",
         "gh [auth] [setup-git]",
+        LOOK_UP_BRANCH,
         f"git [push] [origin] [HEAD:refs/heads/{PULL_REQUEST_BRANCH}]",
     ]
     # certify-build's results and its list of what is left to a person.
@@ -2506,6 +2612,7 @@ def test_a_core_check_on_a_branch_pushes_both_commits_without_a_pull_request(tmp
     assert result.returncode == 0, result.stderr
     assert calls == [
         "gh [auth] [setup-git]",
+        LOOK_UP_BRANCH,
         f"git [push] [origin] [HEAD:refs/heads/{PULL_REQUEST_BRANCH}]",
     ]
     summary = (tmp_path / "step_summary.md").read_text()
@@ -2513,3 +2620,35 @@ def test_a_core_check_on_a_branch_pushes_both_commits_without_a_pull_request(tmp
     assert "US certification body" in summary
     assert "UK certification body" in summary
     assert outputs == ""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_model_check_does_not_bring_back_a_branch_deleted_during_it(tmp_path):
+    result, calls, _ = run_pull_request_step(
+        tmp_path,
+        branch=PULL_REQUEST_BRANCH,
+        opens_pull_request=False,
+        branch_is_gone=True,
+    )
+
+    assert result.returncode == 1
+    assert calls[-1] == LOOK_UP_BRANCH
+    assert PULL_REQUEST_BRANCH in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_core_check_does_not_bring_back_a_branch_deleted_during_it(tmp_path):
+    _, environment = core_pull_request_environment(
+        load_script(), tmp_path, target_branch=PULL_REQUEST_BRANCH
+    )
+
+    result, calls, _ = run_job_step(
+        tmp_path,
+        step_with_id(core_job(), "pull-request"),
+        {**environment, "BRANCH_IS_GONE": "1"},
+        cwd=REPO_ROOT,
+    )
+
+    assert result.returncode == 1
+    assert calls[-1] == LOOK_UP_BRANCH
+    assert PULL_REQUEST_BRANCH in result.stdout
