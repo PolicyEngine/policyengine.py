@@ -854,6 +854,8 @@ def test_dated_medicaid_claimant_ids_have_to_fit_the_model(year, reference):
         ("taxsim_taxsimid", 2**32 + 101),
         ("parent_1_id", 501.5),
         ("parent_2_id", "501"),
+        ("ct_ui_in_loco_parentis_claimant_id", 101.5),
+        ("ct_ui_in_loco_parentis_claimant_id", 2**32 + 101),
     ],
 )
 def test_other_entity_id_references_also_have_to_fit_the_model(name, reference):
