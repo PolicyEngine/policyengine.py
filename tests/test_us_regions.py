@@ -16,7 +16,7 @@ from policyengine.provenance.manifest import CountryReleaseManifest
 US_LOCAL_AREA_DATASET_URI = (
     "hf://policyengine/populace-us/releases/microcosm-us-2024-local/"
     "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z/"
-    "populace_us_2024_acs_local.h5@931efd6c3015bc8a5b24480608fde9c47ce5d003"
+    "microcosm_us_2024_acs_local.h5@931efd6c3015bc8a5b24480608fde9c47ce5d003"
 )
 
 
@@ -119,7 +119,7 @@ class TestUSRegionRegistry:
         assert national.region_type == "national"
         assert national.dataset_path == (
             "hf://policyengine/populace-us/releases/microcosm-us-2024-national/"
-            "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/populace_us_2024.h5"
+            "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5"
             "@2155df16b8cae2c30b30000355835a3a2d2c2a19"
         )
 

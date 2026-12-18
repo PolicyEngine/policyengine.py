@@ -78,8 +78,8 @@ LEGACY = "would_claim_wic"
 LIVE = "takes_up_wic_if_eligible"
 REVISION = YEAR_FILE_STAMP_REVISION
 # A bundled source lets the cache compare a pinned hash offline.
-SOURCE = "populace_us_2024"
-STEM = "populace_us_2024"
+SOURCE = "microcosm_us_2024"
+STEM = "microcosm_us_2024"
 GROUPS = ("household", "tax_unit", "spm_unit", "family", "marital_unit")
 
 #: A small alphabet, so generated registers often share names and disagree

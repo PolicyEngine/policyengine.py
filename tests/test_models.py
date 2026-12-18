@@ -142,7 +142,7 @@ class TestUSModel:
         assert (
             us_latest.default_dataset_uri
             == "hf://policyengine/populace-us/releases/microcosm-us-2024-national/"
-            "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/populace_us_2024.h5"
+            "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5"
             "@2155df16b8cae2c30b30000355835a3a2d2c2a19"
         )
 
