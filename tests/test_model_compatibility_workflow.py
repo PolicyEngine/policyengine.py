@@ -2591,5 +2591,5 @@ def test_the_core_texts_say_which_packages_keep_their_pinned_version():
     assert body.startswith(
         "Moves policyengine-us from 2.2.2 to 2.150.0 for both countries' pinned "
         "Microcosm builds; policyengine-core stays at 3.47.0 and policyengine-uk "
-        "at 2.179.2. The check-model-compatibility "
+        "stays at 2.179.2. The check-model-compatibility "
     )

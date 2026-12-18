@@ -35,6 +35,12 @@
 # pull request moving the core pin, which a person merges. A core run opens,
 # comments on or closes the "policyengine-core compatibility check failed"
 # issue, which names the country and step that failed.
+#
+# A run started by hand with check core can also name the policyengine-us or
+# policyengine-uk version to move to, or both (us_model_version and
+# uk_model_version), for a country release that needs another core version.
+# The check-core job then certifies that country for the named version instead
+# of the pinned one, and its pull request moves every pin together.
 
 name: Check model compatibility
 
@@ -59,6 +65,12 @@ on:
         default: all
       core_version:
         description: policyengine-core version to check against both countries (default the newest on PyPI); needs check core
+        required: false
+      us_model_version:
+        description: policyengine-us version to move to together with the core version (default the pinned one); needs check core
+        required: false
+      uk_model_version:
+        description: policyengine-uk version to move to together with the core version (default the pinned one); needs check core
         required: false
 
 permissions:
@@ -107,12 +119,16 @@ jobs:
           COUNTRY: ${{ inputs.country || 'both' }}
           MODEL_VERSION: ${{ inputs.model_version }}
           CORE_VERSION: ${{ inputs.core_version }}
+          US_MODEL_VERSION: ${{ inputs.us_model_version }}
+          UK_MODEL_VERSION: ${{ inputs.uk_model_version }}
         run: |
           python scripts/compatibility_workflow.py plan \
             --check "$CHECK" \
             --country "$COUNTRY" \
             --model-version "$MODEL_VERSION" \
             --core-version "$CORE_VERSION" \
+            --us-model-version "$US_MODEL_VERSION" \
+            --uk-model-version "$UK_MODEL_VERSION" \
             --repository "$GITHUB_REPOSITORY" \
             --github-output "$GITHUB_OUTPUT"
       # After the outputs are written, so the other checks still run.
@@ -259,12 +275,13 @@ jobs:
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --repository "$GITHUB_REPOSITORY"
 
-  # One core version against both countries' pinned builds and model
-  # versions, in one checkout: one core pin serves both countries, and each
-  # certify-build run rewrites the lock file, so the UK run starts from the
-  # US commit. When the UK certificate names the previous core, the US run's
-  # strict check leaves that comparison to the UK run, whose strict check
-  # covers both countries. It runs beside the model checks, not after them.
+  # One core version against both countries' pinned builds and model versions
+  # (or the model versions named by hand), in one checkout: one core pin serves
+  # both countries, and each certify-build run rewrites the lock file, so the
+  # UK run starts from the US commit. When the UK certificate names the
+  # previous core, the US run's strict check leaves that comparison to the UK
+  # run, whose strict check covers both countries. It runs beside the model
+  # checks, not after them.
   check-core:
     needs: plan
     # Also when the plan job failed for a country.
@@ -418,7 +435,6 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ENTRY: ${{ needs.plan.outputs.core_entry }}
           BRANCH: ${{ fromJSON(needs.plan.outputs.core_entry).branch }}
-          CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
           US_OUTPUT_DIR: ${{ runner.temp }}/certification-us
           UK_OUTPUT_DIR: ${{ runner.temp }}/certification-uk
         run: |
@@ -435,11 +451,12 @@ jobs:
             --body "${us_bodies[0]}" \
             --body "${uk_bodies[0]}" \
             --out "$body"
+          title=$(python3 scripts/compatibility_workflow.py core-title --entry "$ENTRY")
           # git asks gh for credentials, and gh gives it GH_TOKEN.
           gh auth setup-git
           git push origin "HEAD:refs/heads/$BRANCH"
           url=$(gh pr create --draft --base main --head "$BRANCH" \
-            --title "Move policyengine-core to $CORE_VERSION for both countries' pinned builds" \
+            --title "$title" \
             --body-file "$body")
           echo "url=$url" >> "$GITHUB_OUTPUT"
       # python3, not python: the runner has it even when setup-python failed.

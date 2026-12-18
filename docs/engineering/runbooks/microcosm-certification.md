@@ -198,10 +198,27 @@ Tuesdays and Fridays, and by hand (`workflow_dispatch`). A hand run sets
 `check` to `all` (the default, as in scheduled runs), `models` or `core`;
 `country` to `both`, `us` or `uk`, which chooses the model checks only (the
 core check always covers both countries); an optional `model_version`, which needs
-`check: models` and a single country; and an optional `core_version`, which
-needs `check: core`. Each run checks each country's newest model release
+`check: models` and a single country; and an optional `core_version`,
+`us_model_version` and `uk_model_version`, which need `check: core`. Each run
+checks each country's newest model release
 against that country's pinned builds, and the newest `policyengine-core`
 release against both countries' pinned builds and model versions.
+
+Use `us_model_version` and `uk_model_version` when a country release needs
+another core version: one run then moves the core pin and the country pins
+together. For example, this run certifies both countries' pinned builds for
+three new versions and opens one pull request:
+
+```bash
+gh workflow run check-model-compatibility.yaml --repo PolicyEngine/policyengine.py \
+  -f check=core \
+  -f core_version=<policyengine-core version> \
+  -f us_model_version=<policyengine-us version> \
+  -f uk_model_version=<policyengine-uk version>
+```
+
+A country that is not named keeps its pinned version. To move one country's
+version on the pinned core, use `check: models` with `model_version` instead.
 
 - A planning job picks, for each country, the newest `policyengine-us` or
   `policyengine-uk` release on PyPI (or the version given by hand). It leaves
@@ -220,7 +237,10 @@ release against both countries' pinned builds and model versions.
   `certify/core/policyengine-core-<version>/<digest>`, where the digest is
   the first 12 hexadecimal characters of the SHA-256 of both countries'
   national build, local-area build and model version. So a core version is
-  checked again once any of those six pins changes. A core version that
+  checked again once any of those six pins changes. A country version named by
+  hand takes the place of that country's pinned one, in the digest too, and
+  the core version is then left out as already pinned only when neither
+  country's version moves. A core version that
   can't be planned fails the run, but the model checks still run.
 - For each remaining country, a job runs `scripts/bundle.py certify-build
   --in-place` on the national and local-area builds the bundle pins, with
@@ -233,15 +253,16 @@ release against both countries' pinned builds and model versions.
   any version that passed can still be chosen.
 - For the core version, one job runs beside the model checks, in one
   checkout. It runs `certify-build --in-place --core-version <version>` for
-  the US with the US model version and builds the bundle pins, and commits
-  the result in the checkout without pushing it. It then does the same for
-  the UK on top of that commit, so the second run starts from a checkout
+  the US with the US model version (or the one named by hand) and builds the
+  bundle pins, and commits the result in the checkout without pushing it. It
+  then does the same for the UK on top of that commit, so the second run starts from a checkout
   with no changes. When the UK certificate names the previous core, the US
   run leaves that comparison to the UK run, whose strict check covers both
   countries (see the notes under Options). Only when both countries pass does it push the branch
   and open one draft pull request, titled "Move policyengine-core to
   <version> for both countries' pinned builds", whose body holds both
-  countries' `certify-build` bodies. A person reviews and merges it as in
+  countries' `certify-build` bodies. The title and the body also name each
+  country version that moves. A person reviews and merges it as in
   Step 3, for each country.
 - A failure opens or comments on the issue "Model compatibility check
   failed: US" (or UK); the next pass closes it, and a cancelled run leaves
