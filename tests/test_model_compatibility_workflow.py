@@ -9,7 +9,8 @@ policyengine-core release against both countries' pinned builds and model
 versions: a pass of both countries opens one draft pull request that moves
 the core pin, and a failure opens or updates one issue for both countries. A
 run started by hand from another branch checks that branch and commits its
-result there, with no pull request and no issue.
+result there, with no pull request and no issue. Each data build is checked in
+a job of its own, and one more job per certification commits the results.
 ``scripts/compatibility_workflow.py`` holds the steps that are more than one
 command. No test here calls GitHub or PyPI.
 """
@@ -678,6 +679,21 @@ def test_outcome_of_a_run_from_its_steps_and_the_job(
     assert script.outcome_of(certify, pull_request, job_status) == expected
 
 
+def test_outcome_names_the_builds_whose_checks_did_not_pass():
+    script = load_script()
+    failed = "US local-area build"
+
+    assert script.outcome_of("skipped", "skipped", "failure", failed) == (
+        "failed",
+        "compatibility check of the US local-area build",
+    )
+    # A cancelled run says nothing about the version.
+    assert script.outcome_of("skipped", "skipped", "cancelled", failed) == (
+        "cancelled",
+        None,
+    )
+
+
 # ── The failure issue ─────────────────────────────────────────────────────
 
 
@@ -986,9 +1002,10 @@ def test_the_plan_job_fails_after_its_outputs_when_a_country_was_not_planned():
 def test_the_check_job_runs_once_per_planned_country():
     check = workflow()["jobs"]["check"]
 
-    assert check["needs"] == "plan"
+    assert check["needs"] == ["plan", "check-build"]
     # Runs for the countries planned even when the plan job failed for
-    # another country.
+    # another country, or a build's check failed or lost its runner, so that
+    # the failure issue is opened.
     assert check["if"] == "${{ !cancelled() && needs.plan.outputs.any == 'true' }}"
     assert check["strategy"]["fail-fast"] is False
     assert check["strategy"]["matrix"] == {
@@ -1069,6 +1086,7 @@ def test_certify_build_accepts_the_options_the_workflow_passes(
         "$LOCAL_AREA_BUILD": entry["local_area_build"],
         "$MODEL_VERSION": entry["model_version"],
         "$OUTPUT_DIR": str(tmp_path / "certification"),
+        "$RESULTS_DIR/$COUNTRY": str(tmp_path / "results" / country),
         "$FOOTER": "Opened by the check-model-compatibility workflow.",
     }
     words = shlex.split(step["run"].replace("\\\n", " "))
@@ -1088,6 +1106,7 @@ def test_certify_build_accepts_the_options_the_workflow_passes(
     assert args.model_version == entry["model_version"]
     assert args.in_place is True
     assert args.output_dir == (tmp_path / "certification").resolve()
+    assert args.check_results == (tmp_path / "results" / country).resolve()
     assert args.pr_body_footer == values["$FOOTER"]
 
 
@@ -1167,10 +1186,11 @@ def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
 
 
 def test_a_github_hosted_runner_frees_disk_space_before_installing():
-    """The US check downloads about 11 GB and certify-build wants 5 GB more
-    free; a GitHub-hosted runner starts with about 14 GB."""
+    """A build's file can be over 13 GB and certify-build wants 5 GB more
+    free; a GitHub-hosted runner starts with about 14 GB. The other jobs
+    download no build."""
 
-    check = workflow()["jobs"]["check"]
+    check = workflow()["jobs"]["check-build"]
     steps = steps_of(check)
     free = step_named(check, "Free disk space on a GitHub-hosted runner")
     install = step_running(check, "uv sync")
@@ -1183,8 +1203,8 @@ def test_a_github_hosted_runner_frees_disk_space_before_installing():
 
 
 def test_the_app_token_is_made_after_certification_for_the_push_only():
-    """App tokens last an hour and the check can take several, so the token is
-    made when the check has passed. Until then the checkout keeps no token."""
+    """App tokens last an hour, so the token is made when the certification
+    has passed. Until then the checkout keeps no token."""
 
     check = workflow()["jobs"]["check"]
     steps = steps_of(check)
@@ -1335,6 +1355,11 @@ def test_every_run_reports_its_result():
     # A cancelled job counts as cancelled, whichever step it stopped.
     assert report["env"].get("JOB_STATUS") == "${{ job.status }}"
     assert '--job-status "$JOB_STATUS"' in report["run"]
+    assert (
+        report["env"].get("FAILED_BUILD_CHECKS")
+        == "${{ steps.build-checks.outputs.failed }}"
+    )
+    assert '--failed-build-checks "$FAILED_BUILD_CHECKS"' in report["run"]
     # The runner's own Python, in case the setup-python step failed.
     assert "python3 scripts/compatibility_workflow.py" in report["run"]
 
@@ -1964,7 +1989,7 @@ def planned_value(expression, entry):
 def test_the_core_job_runs_beside_the_model_checks_when_the_plan_chose_a_core_version():
     job = core_job()
 
-    assert job["needs"] == "plan"
+    assert job["needs"] == ["plan", "check-build"]
     assert job["if"] == "${{ !cancelled() && needs.plan.outputs.core_any == 'true' }}"
     assert "strategy" not in job
     assert job["permissions"] == {"contents": "read", "issues": "write"}
@@ -2014,9 +2039,13 @@ def test_the_core_job_certifies_both_countries_in_one_checkout_before_any_token(
         step["env"]["OUTPUT_DIR"] == f"${{{{ runner.temp }}}}/certification-{country}"
     )
     assert "actions/runs/${{ github.run_id }}" in step["env"]["FOOTER"]
-    values = {"$OUTPUT_DIR": str(output_dir), "$FOOTER": "Opened by the workflow."}
+    values = {
+        "$OUTPUT_DIR": str(output_dir),
+        "$FOOTER": "Opened by the workflow.",
+        f"$RESULTS_DIR/{country}": str(tmp_path / "results" / country),
+    }
     for name, expression in step["env"].items():
-        if name not in ("HUGGING_FACE_TOKEN", "OUTPUT_DIR", "FOOTER"):
+        if name not in ("HUGGING_FACE_TOKEN", "OUTPUT_DIR", "FOOTER", "RESULTS_DIR"):
             values[f"${name}"] = str(planned_value(expression, entry))
     words = shlex.split(step["run"].replace("\\\n", " "))
     assert words[: words.index("certify-build")] == [
@@ -2044,6 +2073,7 @@ def test_the_core_job_certifies_both_countries_in_one_checkout_before_any_token(
     assert args.local_area_build == pinned["local_area_build"]
     assert args.in_place is True
     assert args.output_dir == output_dir.resolve()
+    assert args.check_results == (tmp_path / "results" / country).resolve()
     assert args.pr_body_footer == "Opened by the workflow."
     assert isinstance(step.get("timeout-minutes"), int)
 
@@ -2099,14 +2129,10 @@ def run_job_step(tmp_path, step, environment, *, cwd=None):
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize(("country", "label"), [("us", "US"), ("uk", "UK")])
-def test_each_core_commit_stays_in_the_checkout_and_frees_the_checks_downloads(
-    tmp_path, country, label
-):
+def test_each_core_commit_stays_in_the_checkout(tmp_path, country, label):
     step = step_with_id(core_job(), f"commit-{country}")
     output_dir = tmp_path / f"certification-{country}"
-    downloads = output_dir / "policyengine.py.compatibility"
-    downloads.mkdir(parents=True)
-    (downloads / "national.h5").write_text("data")
+    output_dir.mkdir()
     changed = output_dir / "policyengine.py.changed-paths.txt"
     changed.write_text("uv.lock\n")
     (output_dir / "policyengine.py.pr-body.md").write_text("Body\n")
@@ -2126,7 +2152,6 @@ def test_each_core_commit_stays_in_the_checkout_and_frees_the_checks_downloads(
         f"[commit] [-q] [-m] [Certify the Microcosm {label} builds for "
         "policyengine-core 3.47.0]",
     ]
-    assert not downloads.exists()
     # The pull request step still needs the body.
     assert (output_dir / "policyengine.py.pr-body.md").exists()
 
@@ -2252,19 +2277,6 @@ def test_the_core_pull_request_needs_one_body_from_each_country(tmp_path, bodies
     assert outputs == ""
 
 
-def test_the_core_job_frees_disk_space_before_installing():
-    job = core_job()
-    steps = steps_of(job)
-    free = step_named(job, "Free disk space on a GitHub-hosted runner")
-    install = step_running(job, "uv sync")
-
-    assert free == step_named(
-        workflow()["jobs"]["check"], "Free disk space on a GitHub-hosted runner"
-    )
-    assert steps.index(free) < steps.index(install)
-    assert "--frozen" in install["run"]
-
-
 def test_every_core_run_reports_its_result(monkeypatch):
     script = load_script()
     job = core_job()
@@ -2280,6 +2292,7 @@ def test_every_core_run_reports_its_result(monkeypatch):
         "UK_COMMIT_OUTCOME": "${{ steps.commit-uk.outcome }}",
         "PULL_REQUEST_OUTCOME": "${{ steps.pull-request.outcome }}",
         "JOB_STATUS": "${{ job.status }}",
+        "FAILED_BUILD_CHECKS": "${{ steps.build-checks.outputs.failed }}",
         "PULL_REQUEST": "${{ steps.pull-request.outputs.url }}",
     }
     for name, expression in expected_outcomes.items():
@@ -2296,6 +2309,7 @@ def test_every_core_run_reports_its_result(monkeypatch):
         "$UK_COMMIT_OUTCOME": "skipped",
         "$PULL_REQUEST_OUTCOME": "skipped",
         "$JOB_STATUS": "failure",
+        "$FAILED_BUILD_CHECKS": "",
         "$PULL_REQUEST": "",
         "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}": RUN_URL,
         "$GITHUB_REPOSITORY": REPOSITORY,
@@ -2497,6 +2511,7 @@ def test_a_run_on_a_branch_checks_the_commit_it_planned():
     assert {name: step["with"]["ref"] for name, step in checkouts.items()} == {
         # The full ref name never matches a tag.
         "plan": "${{ github.ref }}",
+        "check-build": PLANNED_REF,
         "check": PLANNED_REF,
         "check-core": PLANNED_REF,
     }
@@ -2652,3 +2667,327 @@ def test_a_core_check_does_not_bring_back_a_branch_deleted_during_it(tmp_path):
     assert result.returncode == 1
     assert calls[-1] == LOOK_UP_BRANCH
     assert PULL_REQUEST_BRANCH in result.stdout
+
+
+# ── One job per data build ────────────────────────────────────────────────
+
+BUILD_CHECK_OUTPUTS = [
+    f"{prefix}{country}_{kind}"
+    for prefix in ("", "core_")
+    for country in ("us", "uk")
+    for kind in ("national", "local_area")
+]
+
+
+def planned_build_checks(tmp_path, monkeypatch, *arguments, **options):
+    _, outputs = run_plan_command(
+        load_script(),
+        tmp_path,
+        monkeypatch,
+        list(arguments),
+        newest=newest_versions(
+            **{
+                "policyengine-us": "2.150.0",
+                "policyengine-uk": "2.180.0",
+                "policyengine-core": "3.47.0",
+            }
+        ),
+        **options,
+    )
+    return outputs, json.loads(outputs["build_checks"])
+
+
+def test_every_planned_check_lists_each_build_once(tmp_path, monkeypatch):
+    outputs, checks = planned_build_checks(tmp_path, monkeypatch)
+
+    assert [check["result"] for check in checks] == BUILD_CHECK_OUTPUTS
+    us_national, us_local_area = checks[:2]
+    entry = json.loads(outputs["matrix"])[0]
+    for check, build in ((us_national, "national"), (us_local_area, "local-area")):
+        assert check["build"] == build
+        assert check["core_version"] == ""
+        for field in (
+            "country",
+            "model_version",
+            "national_release",
+            "national_build",
+            "local_area_release",
+            "local_area_build",
+        ):
+            assert check[field] == entry[field], field
+    core = json.loads(outputs["core_entry"])
+    core_uk_local_area = checks[-1]
+    assert core_uk_local_area["core_version"] == "3.47.0"
+    assert (
+        core_uk_local_area["model_version"] == core["countries"]["uk"]["model_version"]
+    )
+    assert (
+        core_uk_local_area["local_area_build"]
+        == core["countries"]["uk"]["local_area_build"]
+    )
+    assert us_local_area["label"] == "US local-area build, policyengine-us 2.150.0"
+    assert core_uk_local_area["label"] == (
+        "UK local-area build, policyengine-core 3.47.0"
+    )
+
+
+def test_only_the_us_local_area_build_needs_the_larger_runner(tmp_path, monkeypatch):
+    _, checks = planned_build_checks(tmp_path, monkeypatch)
+
+    assert [check["result"] for check in checks if check["larger_runner"]] == [
+        "us_local_area",
+        "core_us_local_area",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (["--check", "models", "--country", "uk"], ["uk_national", "uk_local_area"]),
+        (["--check", "core"], BUILD_CHECK_OUTPUTS[4:]),
+    ],
+)
+def test_a_run_checks_only_the_builds_it_certifies(
+    tmp_path, monkeypatch, arguments, expected
+):
+    _, checks = planned_build_checks(tmp_path, monkeypatch, *arguments)
+
+    assert [check["result"] for check in checks] == expected
+
+
+def test_a_version_that_is_left_out_has_no_build_checks(tmp_path, monkeypatch):
+    bundle = make_bundle(us_version="2.150.0", core_version="3.47.0")
+
+    _, checks = planned_build_checks(tmp_path, monkeypatch, bundle=bundle)
+
+    assert [check["result"] for check in checks] == ["uk_national", "uk_local_area"]
+
+
+def build_job():
+    return workflow()["jobs"]["check-build"]
+
+
+def test_each_build_is_checked_in_a_job_of_its_own():
+    job = build_job()
+
+    assert job["needs"] == "plan"
+    assert job["if"] == (
+        "${{ !cancelled() && (needs.plan.outputs.any == 'true' || "
+        "needs.plan.outputs.core_any == 'true') }}"
+    )
+    assert job["strategy"] == {
+        # One build's failure must not stop another's check.
+        "fail-fast": False,
+        "matrix": {"include": "${{ fromJSON(needs.plan.outputs.build_checks) }}"},
+    }
+    assert workflow()["jobs"]["plan"]["outputs"]["build_checks"] == (
+        "${{ steps.plan.outputs.build_checks }}"
+    )
+
+
+def test_the_job_on_the_larger_runner_holds_no_token_that_can_write():
+    job = build_job()
+
+    assert job["permissions"] == {"contents": "read"}
+    assert "APP_PRIVATE_KEY" not in json.dumps(job)
+    checkout = steps_of(job)[0]
+    assert checkout["with"].get("persist-credentials") is False
+
+
+def test_a_build_check_that_runs_too_long_fails_its_step_before_the_job_limit():
+    job = build_job()
+    check = step_running(job, "scripts/bundle.py certify-build")
+
+    assert isinstance(check.get("timeout-minutes"), int)
+    assert check["timeout-minutes"] <= job["timeout-minutes"] - 20
+
+
+BUILD_CHECK_OPTIONS = {
+    "COUNTRY": "country",
+    "BUILD": "build",
+    "CORE_VERSION": "core_version",
+    "MODEL_VERSION": "model_version",
+    "NATIONAL_RELEASE": "national_release",
+    "NATIONAL_BUILD": "national_build",
+    "LOCAL_AREA_RELEASE": "local_area_release",
+    "LOCAL_AREA_BUILD": "local_area_build",
+    "RESULT": "result",
+}
+FAKE_UV = """#!/bin/sh
+for argument in "$@"; do printf '%s\\n' "$argument"; done > "$UV_ARGUMENTS"
+mkdir -p "$OUTPUT_DIR"
+printf '%s\\n' '{"manifest_uri": "hf://x", "record": {"artifacts": {}}}' \\
+  > "$OUTPUT_DIR/$BUILD.json"
+"""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("result", BUILD_CHECK_OUTPUTS)
+def test_a_build_check_runs_certify_build_and_passes_its_result_on(
+    tmp_path, monkeypatch, result
+):
+    """The step as GitHub runs it, with a stand-in ``uv``."""
+
+    _, checks = planned_build_checks(tmp_path, monkeypatch)
+    (planned,) = [check for check in checks if check["result"] == result]
+    step = step_with_id(build_job(), "check")
+    for variable, field in BUILD_CHECK_OPTIONS.items():
+        assert step["env"][variable] == f"${{{{ matrix.{field} }}}}", variable
+    assert step["env"]["HUGGING_FACE_TOKEN"] == "${{ secrets.HUGGING_FACE_TOKEN }}"
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    (commands / "uv").write_text(FAKE_UV)
+    (commands / "uv").chmod(0o755)
+    output_dir = tmp_path / "check"
+
+    run, _, outputs = run_job_step(
+        tmp_path,
+        step,
+        {
+            **{name: planned[field] for name, field in BUILD_CHECK_OPTIONS.items()},
+            "HUGGING_FACE_TOKEN": "token-for-test",
+            "OUTPUT_DIR": str(output_dir),
+            "UV_ARGUMENTS": str(tmp_path / "uv_arguments"),
+        },
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert outputs == (
+        f'{result}={{"manifest_uri": "hf://x", "record": {{"artifacts": {{}}}}}}\n'
+    )
+    words = (tmp_path / "uv_arguments").read_text().splitlines()
+    args = load_certify_build().parse(words[words.index("certify-build") + 1 :])
+    assert args.country == planned["country"]
+    assert args.check_only == planned["build"]
+    assert args.core_version == (planned["core_version"] or None)
+    assert args.model_version == planned["model_version"]
+    assert args.national_build == planned["national_build"]
+    assert args.local_area_build == planned["local_area_build"]
+    assert args.in_place is True
+    assert args.output_dir == output_dir.resolve()
+
+
+def test_the_build_job_passes_on_one_result_per_build():
+    """Every matrix job sets only its own output, so none replaces another's."""
+
+    assert build_job()["outputs"] == {
+        name: f"${{{{ steps.check.outputs.{name} }}}}" for name in BUILD_CHECK_OUTPUTS
+    }
+
+
+def read_build_checks(tmp_path, job_name, results):
+    step = step_with_id(workflow()["jobs"][job_name], "build-checks")
+    environment = {"RESULTS_DIR": str(tmp_path / "results"), "COUNTRY": "us"}
+    environment |= {name: "" for name in step["env"] if name not in environment}
+    environment |= results
+    run, _, outputs = run_job_step(tmp_path, step, environment, cwd=REPO_ROOT)
+    return run, outputs
+
+
+PASSED_CHECK = '{"manifest_uri": "hf://x", "record": null}'
+
+
+def test_the_check_job_reads_its_own_countrys_results(tmp_path):
+    job = workflow()["jobs"]["check"]
+    step = step_with_id(job, "build-checks")
+    steps = steps_of(job)
+
+    assert step["env"] == {
+        "COUNTRY": "${{ matrix.country }}",
+        "RESULTS_DIR": "${{ runner.temp }}/build-checks",
+        "NATIONAL": "${{ needs.check-build.outputs[format('{0}_national', matrix.country)] }}",
+        "LOCAL_AREA": "${{ needs.check-build.outputs[format('{0}_local_area', matrix.country)] }}",
+    }
+    certify = step_with_id(job, "certify")
+    assert certify["env"]["RESULTS_DIR"] == step["env"]["RESULTS_DIR"]
+    # Before the installation, so a failed check is reported at once.
+    assert steps.index(step) == 1
+    if shutil.which("bash") is None:
+        return
+
+    run, outputs = read_build_checks(
+        tmp_path, "check", {"NATIONAL": PASSED_CHECK, "LOCAL_AREA": PASSED_CHECK}
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert outputs == ""
+    for kind in ("national", "local-area"):
+        result = tmp_path / "results" / "us" / f"{kind}.json"
+        assert json.loads(result.read_text()) == json.loads(PASSED_CHECK)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_build_check_without_a_result_stops_the_certification(tmp_path):
+    """A failed check, and one that lost its runner, leave no result."""
+
+    run, outputs = read_build_checks(tmp_path, "check", {"NATIONAL": PASSED_CHECK})
+
+    assert run.returncode == 1
+    assert outputs == "failed=US local-area build\n"
+    assert "::error::" in run.stdout
+    assert "US local-area build" in run.stdout
+
+
+def test_the_core_job_reads_both_countries_results(tmp_path):
+    job = core_job()
+    step = step_with_id(job, "build-checks")
+
+    assert step["env"] == {
+        "RESULTS_DIR": "${{ runner.temp }}/build-checks",
+        **{
+            name.removeprefix("core_").upper(): (
+                f"${{{{ needs.check-build.outputs.{name} }}}}"
+            )
+            for name in BUILD_CHECK_OUTPUTS[4:]
+        },
+    }
+    assert steps_of(job).index(step) == 1
+    for country in ("us", "uk"):
+        certify = step_with_id(job, f"certify-{country}")
+        assert certify["env"]["RESULTS_DIR"] == step["env"]["RESULTS_DIR"]
+    if shutil.which("bash") is None:
+        return
+
+    run, outputs = read_build_checks(
+        tmp_path,
+        "check-core",
+        {"US_NATIONAL": PASSED_CHECK, "UK_NATIONAL": PASSED_CHECK},
+    )
+
+    assert run.returncode == 1
+    assert outputs == "failed=US local-area build, UK local-area build\n"
+
+
+@pytest.mark.parametrize("make_planned_entry", [make_entry, make_core_entry])
+def test_a_failed_build_check_is_named_in_the_failure_issue(
+    monkeypatch, make_planned_entry
+):
+    script = load_script()
+    issues = FakeIssues()
+    monkeypatch.setattr(script, "GitHubIssues", lambda: issues)
+
+    exit_code = script.main(
+        [
+            "report",
+            "--entry",
+            json.dumps(make_planned_entry(script)),
+            "--certify-outcome",
+            "skipped",
+            "--us-certify-outcome",
+            "skipped",
+            "--pull-request-outcome",
+            "skipped",
+            "--job-status",
+            "failure",
+            "--failed-build-checks",
+            "US local-area build",
+            "--run-url",
+            RUN_URL,
+            "--repository",
+            REPOSITORY,
+        ]
+    )
+
+    assert exit_code == 0
+    body = issues.calls[-1][-1]
+    assert "Failed step: compatibility check of the US local-area build" in body

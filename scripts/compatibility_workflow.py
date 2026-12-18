@@ -5,7 +5,7 @@
 Fridays, and by hand for a named model or core version. It checks each
 country's newest model release (the model check) and the newest
 ``policyengine-core`` release against both countries' pinned builds and model
-versions (the core check). It uses three commands:
+versions (the core check). It uses four commands:
 
 ``plan``
     For each country, choose the model version to check: the newest
@@ -27,6 +27,13 @@ versions (the core check). It uses three commands:
     A run started by hand from a branch other than main (``--ref``) plans one
     check, of that branch's pins, and names that branch, so a pass is
     committed there and opens no pull request.
+    The ``build_checks`` output lists every build those checks need, one job
+    each, and says which need a larger runner.
+
+``build-checks``
+    Write the results those jobs passed on to files, for ``certify-build
+    --check-results``. A job that failed, or lost its runner, passed on
+    nothing: name its build in the ``failed`` output and fail.
 
 ``report``
     Keep one open issue per country while its model check fails, and one for
@@ -68,6 +75,10 @@ CHECKS = ("all", "models", "core")
 #: Each country's pins the core check names in its branch, in this order.
 CORE_BRANCH_PINS = ("national_build", "local_area_build", "model_version")
 OUTCOMES = ("passed", "failed", "cancelled")
+#: Each country's builds, as certify-build --check-only names them.
+BUILD_KINDS = ("national", "local-area")
+#: The builds whose file does not fit in ubuntu-latest's 16 GB of memory.
+LARGER_RUNNER_BUILDS = {("us", "local-area")}
 PYPI_TIMEOUT_SECONDS = 60
 
 _VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
@@ -393,6 +404,55 @@ def _plan_core(
     }
 
 
+def build_label(country: str, kind: str) -> str:
+    return f"{COUNTRY_LABELS[country]} {kind} build"
+
+
+def plan_build_checks(
+    entries: Iterable[Mapping[str, Any]], core: Optional[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The builds to check, one per job: both of each planned country's for its
+    model version, and both countries' for a planned core version.
+
+    ``result`` names the job output that passes the check's result on.
+    """
+
+    planned = [(entry["country"], entry, "") for entry in entries]
+    if core is not None and core["action"] == "check":
+        planned += [
+            (country, core["countries"][country], core["core_version"])
+            for country in COUNTRIES
+        ]
+    return [
+        {
+            "country": country,
+            "build": kind,
+            **{
+                name: pins[name]
+                for name in (
+                    "model_version",
+                    "national_release",
+                    "national_build",
+                    "local_area_release",
+                    "local_area_build",
+                )
+            },
+            "core_version": core_version,
+            "label": f"{build_label(country, kind)}, "
+            + (
+                f"{CORE_PACKAGE} {core_version}"
+                if core_version
+                else f"{pins['model_package']} {pins['model_version']}"
+            ),
+            "larger_runner": (country, kind) in LARGER_RUNNER_BUILDS,
+            "result": ("core_" if core_version else "")
+            + f"{country}_{kind.replace('-', '_')}",
+        }
+        for country, pins, core_version in planned
+        for kind in BUILD_KINDS
+    ]
+
+
 def newest_pypi_version(package: str) -> str:
     """The newest release of ``package`` on PyPI."""
 
@@ -451,7 +511,10 @@ def remote_branch_exists(branch: str) -> bool:
 
 
 def outcome_of(
-    certify_outcome: str, pull_request_outcome: str, job_status: str = ""
+    certify_outcome: str,
+    pull_request_outcome: str,
+    job_status: str = "",
+    failed_build_checks: str = "",
 ) -> tuple[str, Optional[str]]:
     """``passed``, ``failed`` or ``cancelled``, and the step that failed.
 
@@ -459,13 +522,16 @@ def outcome_of(
     the job's status is ``success``, ``failure`` or ``cancelled``. A skipped
     certification step means an earlier step (setup) failed, or the job was
     cancelled before certification began. A skipped pull request step after
-    a passing check means the App token step failed.
+    a passing check means the App token step failed. ``failed_build_checks``
+    names the builds whose own jobs passed on no result.
     """
 
     if certify_outcome == "success" and pull_request_outcome == "success":
         return "passed", None
     if "cancelled" in (certify_outcome, pull_request_outcome, job_status):
         return "cancelled", None
+    if failed_build_checks:
+        return "failed", f"compatibility check of the {failed_build_checks}"
     if certify_outcome == "failure":
         return "failed", "certification"
     if certify_outcome != "success":
@@ -481,14 +547,17 @@ def core_outcome_of(
     uk_commit: str,
     pull_request: str,
     job_status: str = "",
+    failed_build_checks: str = "",
 ) -> tuple[str, Optional[str], Optional[str]]:
     """``passed``, ``failed`` or ``cancelled`` for a core check, and the step
     and country that failed.
 
-    The core job checks and commits the US, then the UK on top of it, then
+    The core job certifies and commits the US, then the UK on top of it, then
     opens the pull request. The first step that did not succeed failed; a
-    skipped first check means setup failed, and a skipped pull request step
-    after both commits means the App token step failed.
+    skipped first certification means setup failed, and a skipped pull request
+    step after both commits means the App token step failed.
+    ``failed_build_checks`` names the builds whose own jobs passed on no
+    result, which can be both countries'.
     """
 
     stages: list[tuple[Optional[str], str, str]] = [
@@ -502,6 +571,9 @@ def core_outcome_of(
         return "passed", None, None
     if "cancelled" in (*(outcome for _, _, outcome in stages), job_status):
         return "cancelled", None, None
+    if failed_build_checks:
+        step = f"compatibility check of the {failed_build_checks}"
+        return "failed", step, None
     for index, (country, step, outcome) in enumerate(stages):
         if outcome == "success":
             continue
@@ -863,6 +935,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             "core_any": (
                 "true" if core is not None and core["action"] == "check" else "false"
             ),
+            "build_checks": json.dumps(
+                plan_build_checks(to_check, core), separators=(",", ":"), sort_keys=True
+            ),
             "unplanned": ",".join(unplanned),
         },
     )
@@ -877,6 +952,32 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_build_checks(args: argparse.Namespace) -> int:
+    failed = []
+    for given in args.result:
+        name, _, result = given.partition("=")
+        country, _, kind = name.partition("/")
+        if country not in COUNTRIES or kind not in BUILD_KINDS:
+            raise ValueError(f"{name!r} is not a country's build, such as us/national.")
+        try:
+            json.loads(result)
+        except ValueError:
+            failed.append(build_label(country, kind))
+            continue
+        path = Path(args.results_dir) / country / f"{kind}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(result + "\n")
+    if not failed:
+        return 0
+    names = ", ".join(failed)
+    _write_outputs(args.github_output, {"failed": names})
+    print(
+        f"::error::No passing compatibility check of the {names}. "
+        "Its own job in this run says why."
+    )
+    return 1
+
+
 def _outcome(args: argparse.Namespace) -> tuple[str, Optional[str]]:
     if args.outcome is not None:
         return args.outcome, args.failed_step
@@ -884,6 +985,7 @@ def _outcome(args: argparse.Namespace) -> tuple[str, Optional[str]]:
         args.certify_outcome or "",
         args.pull_request_outcome or "",
         args.job_status or "",
+        args.failed_build_checks or "",
     )
 
 
@@ -897,6 +999,7 @@ def _core_outcome(args: argparse.Namespace) -> tuple[str, Optional[str], Optiona
         uk_commit=args.uk_commit_outcome or "",
         pull_request=args.pull_request_outcome or "",
         job_status=args.job_status or "",
+        failed_build_checks=args.failed_build_checks or "",
     )
 
 
@@ -971,6 +1074,10 @@ def _add_outcome_options(parser: argparse.ArgumentParser) -> None:
         "--job-status",
         help="The job's status (success, failure or cancelled), with the steps' outcomes",
     )
+    parser.add_argument(
+        "--failed-build-checks",
+        help="The builds whose own check jobs did not pass, with the steps' outcomes",
+    )
     parser.add_argument("--pull-request", help="The certification pull request's URL")
     parser.add_argument("--run-url", required=True)
     # The core check's steps, in the order the core job runs them.
@@ -1027,6 +1134,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     plan.add_argument("--repository", required=True, help="owner/name")
     plan.add_argument("--github-output", help="Append the outputs to this file")
     plan.set_defaults(handler=_cmd_plan)
+
+    build_checks = commands.add_parser(
+        "build-checks", help="Write the build checks' results for certify-build"
+    )
+    build_checks.add_argument(
+        "--result",
+        action="append",
+        required=True,
+        metavar="COUNTRY/BUILD=RESULT",
+        help="What one build's job passed on, empty when it did not pass: "
+        "us/national=<JSON>",
+    )
+    build_checks.add_argument("--results-dir", required=True)
+    build_checks.add_argument("--github-output", help="Append the outputs to this file")
+    build_checks.set_defaults(handler=_cmd_build_checks)
 
     report_command = commands.add_parser(
         "report", help="Open, update or close the country's failure issue"

@@ -13,10 +13,12 @@ to them:
    whole name: "pull_request" never matches "pull_request_target".
 4. Every job that CI_RUNNER_X64 can move has a GITHUB_TOKEN that can only
    read: the organisation's default token can write, and a moved job takes
-   its token to the other runner. The compatibility workflow's check job
-   keeps the GitHub App key and a token that can write issues, so it has its
-   own variable, for GitHub-hosted larger runners only. Its core check job
-   keeps the same key and token, so it uses the same variable.
+   its token to the other runner.
+5. The compatibility workflow checks each data build in a job of its own.
+   Only a build too large for ubuntu-latest uses a larger runner:
+   "larger-runner" unless CERTIFY_RUNNER_X64 names another, for every event.
+   That job's token can only read too. The jobs that hold the GitHub App key
+   and a token that can write issues never move.
 """
 
 from itertools import product
@@ -40,9 +42,9 @@ COVERED = {
     ("pr_docs_changes.yaml", "Test"): "CI_RUNNER_X64",
     ("push.yaml", "Lint"): "CI_RUNNER_X64",
     ("push.yaml", "Test"): "CI_RUNNER_X64",
-    ("check-model-compatibility.yaml", "check"): "CERTIFY_RUNNER_X64",
-    ("check-model-compatibility.yaml", "check-core"): "CERTIFY_RUNNER_X64",
 }
+
+BUILD_CHECK = ("check-model-compatibility.yaml", "check-build")
 
 NEVER_MOVED = {
     ("push.yaml", "Docs"),
@@ -50,6 +52,8 @@ NEVER_MOVED = {
     ("push.yaml", "Publish"),
     ("push.yaml", "NotifyConsumers"),
     ("check-model-compatibility.yaml", "plan"),
+    ("check-model-compatibility.yaml", "check"),
+    ("check-model-compatibility.yaml", "check-core"),
 }
 
 
@@ -90,7 +94,7 @@ def test_every_other_job_keeps_a_github_hosted_label():
     found = dict(jobs())
     assert NEVER_MOVED <= set(found)
     for key, runs_on in found.items():
-        if key in COVERED:
+        if key in COVERED or key == BUILD_CHECK:
             continue
         assert runs_on == X64, (key, runs_on)
 
@@ -161,3 +165,18 @@ def test_ci_runner_jobs_hold_a_read_only_token():
                 scope,
                 level,
             )
+
+
+# Invariant 5.
+
+
+def test_only_a_build_too_large_for_the_standard_runner_uses_a_larger_one():
+    # As GitHub evaluates it: a false matrix value gives ubuntu-latest, and an
+    # unset variable gives larger-runner.
+    assert dict(jobs())[BUILD_CHECK] == (
+        "${{ matrix.larger_runner && (vars.CERTIFY_RUNNER_X64 || 'larger-runner') "
+        "|| 'ubuntu-latest' }}"
+    )
+    workflow, job_name = BUILD_CHECK
+    job = dict(documents())[workflow]["jobs"][job_name]
+    assert job["permissions"] == {"contents": "read"}

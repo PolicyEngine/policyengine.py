@@ -192,16 +192,19 @@ Tuesdays and Fridays, and by hand for one or both countries, with an
 optional model version for a single country. For
 each country whose newest `policyengine-us` or `policyengine-uk` release the
 bundle doesn't pin yet, and whose certification branch has never had a pull
-request and doesn't exist, it runs `certify-build --in-place` on the builds
-the bundle pins with that
-version. A pass opens a draft pull request from branch
+request and doesn't exist, it checks each build the bundle pins with that
+version in a job of its own (`certify-build --check-only`), then certifies
+them on those results (`certify-build --in-place --check-results`). Only the
+US local-area build's check runs on a larger GitHub runner, which is billed by
+the minute. A pass opens a draft pull request from branch
 `certify/<country>/<national build>/<local-area build>/<model package>-<version>`; a failure
 opens or comments on the country's "Model compatibility check failed" issue.
 A person reviews and merges the pull request; earlier ones stay open.
 
 The same runs check the newest `policyengine-core` release (or a version
-given by hand with `check: core`) when the bundle doesn't pin it yet. One
-job runs `certify-build --in-place --core-version <version>` for the US
+given by hand with `check: core`) when the bundle doesn't pin it yet. Each of
+both countries' builds is checked in a job of its own. One job then runs
+`certify-build --in-place --check-results --core-version <version>` for the US
 with its pinned model version and builds, commits the result in its
 checkout, and then does the same for the UK on top of that commit; the UK
 run's strict check covers both countries. Only

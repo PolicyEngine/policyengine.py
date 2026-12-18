@@ -35,6 +35,14 @@ writes the paths it changed, one per line, to
 ``<output dir>/<checkout name>.changed-paths.txt`` beside the pull request
 body, for ``git add --pathspec-from-file``.
 
+Step 3 can run on other machines, one build on each. ``--check-only national``
+or ``--check-only local-area`` runs that build's check alone, changes nothing
+in the checkout, and writes its result to ``<output dir>/national.json`` or
+``<output dir>/local-area.json``: the build's manifest address, and its record
+or null when the build needs no check. ``--check-results DIR`` then certifies
+on both builds' results and runs no check. A result that is missing, or that
+is for another build, is refused.
+
 The model version defaults to the one the national build was made with, and
 the core to the bundle's pin (``--core-version`` names another and moves the
 pin). The core pin is shared: when another country's certificate names the
@@ -149,6 +157,8 @@ HF_TOKEN_ENVIRONMENT = frozenset(
         "HUGGING_FACE_HUB_TOKEN",
     }
 )
+#: The builds ``--check-only`` names, which name the result files too.
+NATIONAL, LOCAL_AREA = "national", "local-area"
 #: A commit trailer's co-author: one line, ``Name <email>``.
 CO_AUTHOR_PATTERN = re.compile(r"^[^<>\n]+ <[^<>\s@]+@[^<>\s]+>$")
 
@@ -1004,6 +1014,15 @@ def pr_body(context: Mapping[str, Any]) -> str:
         "",
         "## How it was made",
         "",
+        *(
+            [
+                "The compatibility checks ran separately, with `certify-build "
+                "--check-only` for each build. This run certified on their results:",
+                "",
+            ]
+            if context.get("checked_separately")
+            else []
+        ),
         "```bash",
         *context["commands"],
         "```",
@@ -1176,6 +1195,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="where the log, the pull request body and, with --in-place, the "
         "list of changed paths go (default: beside the checkout being certified)",
     )
+    separate_checks = parser.add_mutually_exclusive_group()
+    separate_checks.add_argument(
+        "--check-only",
+        choices=(NATIONAL, LOCAL_AREA),
+        help="with --in-place: run this build's compatibility check, write its "
+        "result to the output directory and stop, for a later --check-results",
+    )
+    separate_checks.add_argument(
+        "--check-results",
+        type=Path,
+        metavar="DIR",
+        help="certify on the results --check-only wrote for each build, and run "
+        "no compatibility check",
+    )
     parser.add_argument("--skip-writer-check", metavar="WHY")
     parser.add_argument("--push", action="store_true", help="push the branch")
     parser.add_argument(
@@ -1216,6 +1249,10 @@ def validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 parser.error(
                     f"{flag} does not go with --in-place, which commits nothing."
                 )
+    if args.check_only and not args.in_place:
+        parser.error("--check-only needs --in-place: it makes no branch.")
+    if args.check_only == LOCAL_AREA and args.drop_regional_release:
+        parser.error("--check-only local-area needs a local-area build.")
     for author in args.co_author:
         if not CO_AUTHOR_PATTERN.match(author):
             parser.error(f"--co-author must be one line, 'Name <email>': {author!r}")
@@ -1254,6 +1291,8 @@ def parse(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         args.worktree = args.worktree.resolve()
     if args.output_dir is not None:
         args.output_dir = args.output_dir.resolve()
+    if args.check_results is not None:
+        args.check_results = args.check_results.resolve()
     return args
 
 
@@ -1297,6 +1336,94 @@ def compatibility_check_argv(
         "--work-dir", str(work_dir),
         "--output", str(record),
     ]  # fmt: skip
+
+
+def run_check(
+    run: Any,
+    python: str,
+    country: str,
+    build: PublishedBuild,
+    model_version: str,
+    core_version: str,
+    work_dir: Path,
+) -> dict[str, Any]:
+    """Run one build's compatibility check and return the record of its pass."""
+
+    record_path = check_record_path(work_dir, build)
+    # An earlier run's record must not stand in for this check.
+    record_path.unlink(missing_ok=True)
+    run(
+        compatibility_check_argv(
+            python, country, build, model_version, core_version, work_dir, record_path
+        ),
+        step=f"compatibility check of {build.build}",
+    )
+    try:
+        return json.loads(record_path.read_text())
+    except (OSError, ValueError) as error:
+        raise CertifyError(
+            f"the compatibility check of {build.build} wrote no readable "
+            f"record at {record_path}."
+        ) from error
+
+
+def check_record_path(work_dir: Path, build: PublishedBuild) -> Path:
+    return work_dir / f"{build.build}.record.json"
+
+
+def write_check_result(
+    directory: Path,
+    kind: str,
+    build: PublishedBuild,
+    record: Optional[Mapping[str, Any]],
+) -> Path:
+    """Write what ``--check-results`` reads for one build, as one text line.
+
+    ``record`` is null for a build that needs no check."""
+
+    path = directory / f"{kind}.json"
+    directory.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"manifest_uri": build.manifest_uri, "record": record}) + "\n"
+    )
+    return path
+
+
+def read_check_result(
+    directory: Path, kind: str, build: PublishedBuild, *, needs_check: bool
+) -> Optional[dict[str, Any]]:
+    """The record a ``--check-only`` run wrote for ``build``, or null when the
+    build needs no check.
+
+    A result that does not fit is refused, never replaced by a check here:
+    this machine may be too small for it. certify-data compares the record's
+    own build, model and core with the certificate's."""
+
+    path = directory / f"{kind}.json"
+    try:
+        result = json.loads(path.read_text())
+        checked_uri, record = result["manifest_uri"], result["record"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise CertifyError(
+            f"no readable result of the {kind} build's check at {path}. Run "
+            f"certify-build --check-only {kind} with the same builds and versions."
+        ) from error
+    if checked_uri != build.manifest_uri:
+        raise CertifyError(
+            f"the {kind} build was checked at {checked_uri}, and this run "
+            f"certifies {build.manifest_uri}."
+        )
+    if needs_check and record is None:
+        raise CertifyError(
+            f"build {build.build} needs a compatibility check for these versions, "
+            f"and {path} holds no record of one."
+        )
+    if record is not None and not needs_check:
+        raise CertifyError(
+            f"build {build.build} needs no compatibility check for these versions, "
+            f"and {path} holds the record of one."
+        )
+    return record
 
 
 #: The most names of each kind a check summary lists.
@@ -1617,8 +1744,19 @@ def _certify(
                 + ". Work on that pull request instead of opening a second one."
             )
 
-    # Only the builds the compatibility check runs on are downloaded.
-    needed = sum(build.folder_bytes for build in recorded) + DISK_MARGIN_BYTES
+    builds = {NATIONAL: national}
+    if local_area is not None:
+        builds[LOCAL_AREA] = local_area
+    # Only the builds this run checks are downloaded.
+    if args.check_results is not None:
+        checked_here = []
+    elif args.check_only:
+        checked_here = [
+            build for build in (builds[args.check_only],) if build in recorded
+        ]
+    else:
+        checked_here = recorded
+    needed = sum(build.folder_bytes for build in checked_here) + DISK_MARGIN_BYTES
     free = check_free_disk(work_dir, needed)
 
     plan = {
@@ -1638,6 +1776,16 @@ def _certify(
     print(json.dumps(plan, indent=2))
     if args.dry_run:
         return 0
+    finished_records = (
+        {}
+        if args.check_results is None
+        else {
+            kind: read_check_result(
+                args.check_results, kind, build, needs_check=build in recorded
+            )
+            for kind, build in builds.items()
+        }
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if not args.in_place:
@@ -1657,6 +1805,22 @@ def _certify(
     python = str(checkout / ".venv/bin/python")
     sync = ["uv", "sync", "--frozen", "--extra", country, "--extra", "dev",
             "--python", PEPY_PYTHON]  # fmt: skip
+    if args.check_only:
+        build = builds[args.check_only]
+        checked_record = None
+        if build in checked_here:
+            run(sync, step="sync", credentials=False)
+            checked_record = run_check(
+                run, python, country, build, model, core, work_dir
+            )
+            outcome = check_summary(checked_record)
+        else:
+            outcome = f"made with {model_label}, so it needs no compatibility check."
+        result_path = write_check_result(
+            output_dir, args.check_only, build, checked_record
+        )
+        print(f"{build.build}: {outcome}\nresult: {result_path}")
+        return 0
     run(sync, step="sync", credentials=False)
 
     # The check runs on each build in `recorded`, which is certified on its
@@ -1664,10 +1828,11 @@ def _certify(
     # certify-data refuses a record for it: it is certified on that basis.
     checks = []
     record_flags: list[str] = []
-    for build, flag in (
-        (national, "--compatibility-record"),
-        (local_area, "--regional-compatibility-record"),
+    for kind, flag in (
+        (NATIONAL, "--compatibility-record"),
+        (LOCAL_AREA, "--regional-compatibility-record"),
     ):
+        build = builds.get(kind)
         if build is None:
             continue
         if build not in recorded:
@@ -1679,22 +1844,16 @@ def _certify(
                 }
             )
             continue
-        record_path = work_dir / f"{build.build}.record.json"
-        # An earlier run's record must not stand in for this check.
-        record_path.unlink(missing_ok=True)
-        run(
-            compatibility_check_argv(
-                python, country, build, model, core, work_dir, record_path
-            ),
-            step=f"compatibility check of {build.build}",
-        )
-        try:
-            record_document = json.loads(record_path.read_text())
-        except (OSError, ValueError) as error:
-            raise CertifyError(
-                f"the compatibility check of {build.build} wrote no readable "
-                f"record at {record_path}."
-            ) from error
+        record_path = check_record_path(work_dir, build)
+        finished_record = finished_records.get(kind)
+        if finished_record is None:
+            record_document = run_check(
+                run, python, country, build, model, core, work_dir
+            )
+        else:
+            record_document = finished_record
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(json.dumps(record_document))
         checks.append({"build": build.build, "summary": check_summary(record_document)})
         record_flags += [flag, str(record_path)]
 
@@ -1791,6 +1950,7 @@ def _certify(
         "basis": (new_record.get("certification") or {}).get("compatibility_basis"),
         "base_commit": base_commit,
         "checks": checks,
+        "checked_separately": args.check_results is not None,
         "commands": run.public_commands(),
         "constants": ", ".join(constants),
         "shared_old_commit": shared_old_commit,
