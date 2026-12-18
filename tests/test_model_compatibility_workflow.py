@@ -2283,6 +2283,31 @@ def test_a_core_commit_needs_one_list_of_changed_files(tmp_path):
     assert calls == []
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("country", ["us", "uk"])
+def test_a_core_commit_step_passes_without_a_commit_when_no_file_changed(
+    tmp_path, country
+):
+    """A core run on the pinned core that moves one country certifies the
+    other again at its pins, which can leave every file as it was."""
+
+    step = step_with_id(core_job(), f"commit-{country}")
+    output_dir = tmp_path / f"certification-{country}"
+    downloads = output_dir / "policyengine.py.compatibility"
+    downloads.mkdir(parents=True)
+    (output_dir / "policyengine.py.changed-paths.txt").write_text("")
+
+    result, calls, _ = run_job_step(
+        tmp_path,
+        step,
+        {"COUNTRY": country, "CORE_VERSION": "3.47.0", "OUTPUT_DIR": str(output_dir)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert calls == []
+    assert not downloads.exists()
+
+
 def core_pull_request_environment(script, tmp_path, *, bodies=(1, 1)):
     entry = make_core_entry(script)
     for country, count in zip(("us", "uk"), bodies):
@@ -2296,7 +2321,6 @@ def core_pull_request_environment(script, tmp_path, *, bodies=(1, 1)):
         "GH_TOKEN": "app-token-for-test",
         "ENTRY": json.dumps(entry),
         "BRANCH": entry["branch"],
-        "CORE_VERSION": entry["core_version"],
         "US_OUTPUT_DIR": str(tmp_path / "certification-us"),
         "UK_OUTPUT_DIR": str(tmp_path / "certification-uk"),
     }
@@ -2557,6 +2581,29 @@ def test_the_core_pull_request_is_titled_with_the_country_versions_it_moves(tmp_
     ) in calls[-1]
     body = (tmp_path / "core-pull-request-body.md").read_text()
     assert "policyengine-us from 2.2.2 to 2.150.0" in body
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_core_run_pushes_nothing_when_its_title_cannot_be_written(tmp_path):
+    """A pushed branch without a pull request holds its versions back."""
+
+    script = load_script()
+    pull_request = step_with_id(core_job(), "pull-request")
+    _, environment = core_pull_request_environment(script, tmp_path)
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    python = commands / "python3"
+    python.write_text(
+        '#!/bin/sh\n[ "$2" = core-title ] && exit 1\n'
+        f'exec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    python.chmod(0o755)
+
+    result, calls, _ = run_job_step(tmp_path, pull_request, environment, cwd=REPO_ROOT)
+
+    assert result.returncode == 1
+    assert (tmp_path / "core-pull-request-body.md").exists()
+    assert calls == []
 
 
 def test_the_core_texts_name_the_country_versions_that_move_with_the_pinned_ones():
