@@ -153,8 +153,15 @@ def test_populate_entities_publishes_a_real_core_root_entity():
 
 def test_populate_entities_refuses_a_real_core_firm_declared_as_a_plain_entity():
     # Any policyengine-core: a plain Entity is a person entity, so a firm
-    # declared that way makes two persons and is refused.
-    system = _real_core_system(_real_core_entities(firm_is_root=False))
+    # declared that way makes two persons and is refused. policyengine-core
+    # with root entities (PolicyEngine/policyengine-core#786) refuses such a
+    # system itself; an older core builds it, and policyengine.py refuses it.
+    entities = _real_core_entities(firm_is_root=False)
+    try:
+        system = _real_core_system(entities)
+    except ValueError as error:
+        assert "exactly one person entity" in str(error)
+        return
     assert [entity.key for entity in system.entities if entity.is_person] == [
         "person",
         "firm",
