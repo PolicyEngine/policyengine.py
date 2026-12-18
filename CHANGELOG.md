@@ -1,3 +1,10 @@
+## [6.28.4] - 2026-12-18
+
+### Changed
+
+- The US budgetary impact (`calculate_budgetary_impact`, and `budgetary_impact` in `economic_impact_analysis`) now counts the change in federal employer payroll tax (employer Social Security, Medicare and federal unemployment tax) in `total` and `federal`, so `unattributed` is unchanged. Figures differ from earlier versions for reforms that change that tax, directly or through earnings, for example under a labour supply response. `configure_budgetary_impact_variables` asks for the three taxes as person-level outputs. State and local employer payroll taxes are still not counted.
+
+
 ## [6.28.3] - 2026-12-15
 
 ### Fixed
