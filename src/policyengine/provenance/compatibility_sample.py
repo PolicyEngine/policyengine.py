@@ -23,7 +23,8 @@ import pandas as pd
 from policyengine.provenance.compatibility_probe import sample_household_ids
 from policyengine.utils.entity_utils import _resolve_id_column
 
-#: The most rows of a table held in memory at once.
+#: The rows read at a time. This bounds the memory numeric columns need; pandas
+#: decodes the whole of a "fixed" table's text column for each slice of it.
 ROWS_PER_READ = 250_000
 
 

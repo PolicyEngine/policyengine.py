@@ -42,9 +42,9 @@ def _us_tables() -> dict[str, pd.DataFrame]:
     return tables
 
 
-def _write_us_source(path, *, table_format: str = "fixed"):
+def _write_us_source(path, *, table_format: str = "fixed", tables=None):
     with pd.HDFStore(path, mode="w") as store:
-        for entity, table in _us_tables().items():
+        for entity, table in (tables or _us_tables()).items():
             store.put(entity, table, format=table_format)
         store.put("_time_period", pd.Series([2024]), format="table")
     return path
@@ -78,6 +78,78 @@ def test__given_us_file__then_every_table_holds_only_the_sampled_households(
             pd.testing.assert_frame_equal(
                 store[entity], expected.reset_index(drop=True)
             )
+
+
+@pytest.mark.parametrize("table_format", ["fixed", "table"])
+def test__given_small_types_and_missing_text__then_the_sample_keeps_them(
+    tmp_path, table_format
+):
+    tables = _us_tables()
+    people = tables["person"].assign(
+        age=np.arange(2 * HOUSEHOLDS, dtype="int8"),
+        is_disabled=np.arange(2 * HOUSEHOLDS) % 2 == 0,
+        hourly_wage=np.arange(2 * HOUSEHOLDS, dtype="float32") / 3,
+    )
+    people.loc[::2, "occupation"] = np.nan
+    tables["person"] = people
+    source = _write_us_source(
+        tmp_path / "source.h5", table_format=table_format, tables=tables
+    )
+
+    sample = write_household_sample(
+        source, tmp_path / "sample.h5", US_ENTITIES, SAMPLE_SIZE
+    )
+
+    with (
+        pd.HDFStore(source, mode="r") as stored,
+        pd.HDFStore(sample.path, mode="r") as sampled,
+    ):
+        original = stored["person"]
+        kept = original["person_household_id"].isin(sample.household_ids)
+        pd.testing.assert_frame_equal(
+            sampled["person"], original[kept].reset_index(drop=True)
+        )
+
+
+def test__given_table_format_with_queryable_columns__then_the_sample_keeps_both(
+    tmp_path,
+):
+    source = _write_us_source(tmp_path / "source.h5", table_format="table")
+    with pd.HDFStore(source, mode="a") as store:
+        store.put(
+            "household",
+            _us_tables()["household"],
+            format="table",
+            data_columns=["household_weight"],
+        )
+
+    sample = write_household_sample(
+        source, tmp_path / "sample.h5", US_ENTITIES, SAMPLE_SIZE
+    )
+
+    with pd.HDFStore(sample.path, mode="r") as store:
+        storer = store.get_storer("household")
+        assert storer.is_table
+        assert storer.data_columns == ["household_weight"]
+
+
+def test__given_sampled_household_with_nobody_in_it__then_keeps_the_household(
+    tmp_path,
+):
+    empty_household = sample_household_ids(range(1, HOUSEHOLDS + 1), SAMPLE_SIZE)[0]
+    tables = _us_tables()
+    people = tables["person"]
+    tables["person"] = people[people["person_household_id"] != empty_household]
+    source = _write_us_source(tmp_path / "source.h5", tables=tables)
+
+    sample = write_household_sample(
+        source, tmp_path / "sample.h5", US_ENTITIES, SAMPLE_SIZE
+    )
+
+    with pd.HDFStore(sample.path, mode="r") as store:
+        assert store["household"]["household_id"].tolist() == sample.household_ids
+        assert empty_household in sample.household_ids
+        assert empty_household not in set(store["person"]["person_household_id"])
 
 
 # Nine rows a read ends exactly at the end of both tables, so the last is empty.
@@ -157,3 +229,30 @@ def test__given_uk_tables_by_year__then_samples_the_same_households_each_year(
                 table = store[f"{entity}/{year}"]
                 assert table[f"{entity}_id"].tolist() == sample.household_ids
             assert set(store[f"person/{year}"]["age"]) == {float(year)}
+
+
+def test__given_years_with_different_households__then_draws_from_the_first_year(
+    tmp_path,
+):
+    source = tmp_path / "source.h5"
+    households_by_year = {2024: HOUSEHOLDS, 2025: 10 * HOUSEHOLDS}
+    with pd.HDFStore(source, mode="w") as store:
+        for year, households in households_by_year.items():
+            ids = list(range(1, households + 1))
+            store[f"household/{year}"] = pd.DataFrame({"household_id": ids})
+            store[f"benunit/{year}"] = pd.DataFrame({"benunit_id": ids})
+            store[f"person/{year}"] = pd.DataFrame(
+                {"person_id": ids, "person_benunit_id": ids, "person_household_id": ids}
+            )
+
+    sample = write_household_sample(
+        source, tmp_path / "sample.h5", UK_ENTITIES, SAMPLE_SIZE
+    )
+
+    first_year, later_year = (
+        sample_household_ids(range(1, households + 1), SAMPLE_SIZE)
+        for households in households_by_year.values()
+    )
+    assert first_year != later_year
+    assert sample.households == HOUSEHOLDS
+    assert sample.household_ids == first_year
