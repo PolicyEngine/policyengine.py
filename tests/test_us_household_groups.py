@@ -731,7 +731,9 @@ class TestCalculateWithGroups:
         )
         assert [person.is_tax_unit_head for person in result.person] == [1, 0]
 
-    def test__own_marital_unit__then_child_earnings_leave_parents_ssi(self):
+    def test__own_or_shared_marital_unit__then_child_earnings_leave_parents_ssi(
+        self,
+    ):
         def adult_ssi(child_earnings, marital_unit):
             people = [
                 {"age": 68},
@@ -749,10 +751,10 @@ class TestCalculateWithGroups:
         with_earnings = adult_ssi(6_000, own_units)
         assert with_earnings[0] > 0
         assert with_earnings == adult_ssi(0, own_units)
-        # One marital unit for all three adds the child's earnings to the
-        # couple's income, as the docs warn.
+        # With one marital unit for all three, the model still takes the joint
+        # tax unit's head and spouse as the couple and leaves the child out.
         shared = [{"members": [0, 1, 2]}]
-        assert sum(adult_ssi(6_000, shared)) < sum(adult_ssi(0, shared))
+        assert adult_ssi(6_000, shared) == adult_ssi(0, shared) == with_earnings
 
     def test__single_parent_own_unit__then_individual_medicaid_limit(self):
         parent = {"age": 63, "is_blind": True, "social_security_retirement": 12_000}
@@ -774,7 +776,7 @@ class TestCalculateWithGroups:
         assert with_child.person[0][variable] > 0
         assert with_child.person[0][variable] == alone.person[0][variable]
 
-    def test__couple_sharing_a_unit_with_their_child__then_individual_limit(self):
+    def test__couple_sharing_a_unit_with_their_child__then_couple_limit(self):
         variable = "medicaid_optional_senior_or_disabled_income_limit"
 
         def parent_limits(marital_unit):
@@ -795,7 +797,9 @@ class TestCalculateWithGroups:
         ).person[0][variable]
         couple = parent_limits([{"members": [0, 1]}, {"members": [2]}])
         assert couple[0] > alone > 0
-        assert parent_limits([{"members": [0, 1, 2]}]) == [alone, alone]
+        # The model takes the joint tax unit's head and spouse as the couple
+        # even when their child shares their marital unit.
+        assert parent_limits([{"members": [0, 1, 2]}]) == couple
 
     def test__list_form_with_axes__then_each_group_gets_its_own_series(self):
         people = [
