@@ -424,19 +424,20 @@ reformed.current_law_values_supply  # supplied=True, or the check that failed
   the country, year, dataset name, scoping strategy, the versions of .py,
   policyengine-core, the country package (and spm-calculator for the US),
   and the country settings (the US SPM selection; none for the UK).
-- **`current_law_source`.** A run with a policy, given the source run, reads
-  its file and gives the values to its country simulation, which reads them
-  instead of calculating them. Pairing is explicit: .py's own analysis
-  functions pair no runs. The reform run never runs, loads or saves its
-  source, and the field is left out of dumps and isn't part of the run's
-  `storage_id`.
+- **`current_law_source`.** A run given a source run reads its file and
+  gives the values to its country simulation, which reads them instead of
+  calculating them. It is meant for a run with a policy or a dynamic.
+  Pairing is explicit: .py's own analysis functions pair no runs. The run
+  never runs, loads or saves its source, and the field is left out of dumps
+  and isn't part of the run's `storage_id`.
 - **The checks.** In order: `source_is_current_law` (the source has no policy
   and no dynamic), `values_saved` (its file exists, policyengine-core reads
   it, and it holds .py's record), `same_dataset_and_year` (dataset name, year
   and scoping strategy), `same_model_version`, `same_country_settings`, then
   policyengine-core's own: `population_matches` (every entity's IDs, element
-  by element) and `supply_accepted` (core refuses values on a branch, or once
-  it has built the current-law simulation itself). Last,
+  by element, and each array's length and Enum members) and `supply_accepted`
+  (core refuses values on a branch, or once it has built the current-law
+  simulation itself). Last,
   `run_compares_with_current_law`: core uses the values only while the
   simulation compares with current law, which a US policy with no parameter
   values doesn't. "Same dataset" compares the dataset's name, year and
@@ -449,7 +450,8 @@ reformed.current_law_values_supply  # supplied=True, or the check that failed
 - **`current_law_values_supply`.** A `CurrentLawValuesSupply` with the
   source's storage ID, `supplied`, and for a failure `failed_check` and
   `detail`. It is `None` for a run with no source, and after a load, which
-  runs nothing. A cache hit in `ensure()` keeps it; the cached copy doesn't
+  runs nothing. A cache hit in `ensure()` keeps it when the cached run used
+  the same source, and leaves it `None` otherwise; the cached copy doesn't
   keep the source run.
 
 ## Outputs

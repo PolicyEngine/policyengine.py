@@ -39,6 +39,7 @@ from .model_version import output_dataset_filepath
 
 if TYPE_CHECKING:
     from policyengine_core.simulations import CurrentLawValues
+    from policyengine_core.simulations import Simulation as CountrySimulation
 
     from policyengine.core.simulation import Simulation
 
@@ -156,7 +157,9 @@ def current_law_values_record(simulation: Simulation) -> dict[str, Any]:
     )
 
 
-def export_current_law_run_values(simulation: Simulation, country_simulation) -> None:
+def export_current_law_run_values(
+    simulation: Simulation, country_simulation: CountrySimulation
+) -> None:
     """Export a current-law run's values, when it is asked to store them.
 
     Called once a run has calculated its outputs. Keeps the values in
@@ -249,9 +252,14 @@ def _read_saved_values(source: Simulation) -> tuple[CurrentLawValues, dict]:
         with h5py.File(path, "r") as file:
             raw_record = file.attrs.get(RECORD_ATTRIBUTE)
         record = json.loads(raw_record) if raw_record is not None else None
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except Exception as error:
+        # Core raises whatever reading a damaged or foreign file raises, such
+        # as AttributeError for a manifest that is not an object. None of it
+        # may stop the reform run, which can calculate the values itself.
         raise _CheckFailed(
-            "values_saved", f"the values file at {path} could not be read: {error}"
+            "values_saved",
+            f"the values file at {path} could not be read: "
+            f"{type(error).__name__}: {error}",
         ) from error
     if not isinstance(record, dict):
         raise _CheckFailed(
@@ -319,14 +327,18 @@ def values_for_reform_run(simulation: Simulation) -> Optional[CurrentLawValues]:
         return None
 
 
-def supply_current_law_run_values(simulation: Simulation, country_simulation) -> None:
+def supply_current_law_run_values(
+    simulation: Simulation, country_simulation: CountrySimulation
+) -> None:
     """Give a paired reform run's country simulation its source's values.
 
     Called once the country simulation holds every input core compares the
-    values with. Core refuses values whose entity IDs differ
-    (``population_matches``) and values given to a branch or once it has
-    built the current-law copy itself (``supply_accepted``), leaving the
-    simulation as it was. A run with no source is left as it is.
+    values with. Core refuses values that do not fit the population
+    (``population_matches``: entity IDs that differ, an array of another
+    length, or Enum members the variable does not have) and values given to a
+    branch or once it has built the current-law copy itself
+    (``supply_accepted``), leaving the simulation as it was. A run with no
+    source is left as it is.
     """
     source = simulation.current_law_source
     if source is None:
@@ -351,7 +363,9 @@ def supply_current_law_run_values(simulation: Simulation, country_simulation) ->
     )
 
 
-def confirm_current_law_values_used(simulation: Simulation, country_simulation) -> None:
+def confirm_current_law_values_used(
+    simulation: Simulation, country_simulation: CountrySimulation
+) -> None:
     """Record values supplied to a simulation that did not compare with current law.
 
     Core uses supplied values only while the simulation compares with current

@@ -140,11 +140,11 @@ class Simulation(BaseModel):
         exclude=True,
         description=(
             "A run with no policy and no dynamic over the same dataset that "
-            "saved its current-law values (``store_current_law_values``). A "
-            "run with a policy gives them to its country simulation, after "
-            "checks, instead of calculating them; it never runs, loads or "
-            "saves this run. Left out of dumps, and not part of "
-            "``storage_id`` or any output identity."
+            "saved its current-law values (``store_current_law_values``). "
+            "This run gives them to its country simulation, after checks, "
+            "instead of calculating them; it never runs, loads or saves its "
+            "source. Left out of dumps, and not part of ``storage_id`` or "
+            "any output identity."
         ),
     )
     store_current_law_values: bool = Field(
@@ -161,7 +161,8 @@ class Simulation(BaseModel):
         description=(
             "Set by a run with a ``current_law_source``: whether its source's "
             "current-law values were supplied, or which check failed. None "
-            "for any other run, and after a load."
+            "for any other run, after a load, and after a cache hit on a run "
+            "that used another source."
         ),
     )
 
@@ -279,9 +280,15 @@ class Simulation(BaseModel):
                 if cached_result.spm_receipt is not None
                 else None
             )
+            # The source is not part of the cache key, so the cached run may
+            # have used another source, or this run may name none: only a
+            # record of this run's own source is restored.
+            supply = cached_result.current_law_values_supply
             self.current_law_values_supply = (
-                cached_result.current_law_values_supply.model_copy(deep=True)
-                if cached_result.current_law_values_supply is not None
+                supply.model_copy(deep=True)
+                if supply is not None
+                and self.current_law_source is not None
+                and supply.source_run_id == self.current_law_source.storage_id
                 else None
             )
             return
