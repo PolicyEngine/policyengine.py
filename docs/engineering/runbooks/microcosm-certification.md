@@ -194,7 +194,10 @@ Follow [github-prs](../skills/github-prs.md) for the tracking issue and the
 ## The scheduled workflow
 
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
-Tuesdays and Fridays, and by hand (`workflow_dispatch`). A hand run sets
+Tuesdays and Fridays, and by hand (`workflow_dispatch`). This section
+describes runs on `main`; a hand run can also
+[work on a pull request's branch](#running-it-on-a-pull-requests-branch). A
+hand run sets
 `check` to `all` (the default, as in scheduled runs), `models` or `core`;
 `country` to `both`, `us` or `uk`, which chooses the model checks only (the
 core check always covers both countries); an optional `model_version`, which needs
@@ -254,6 +257,43 @@ release against both countries' pinned builds and model versions.
   certification step that runs longer than 150 minutes fails and counts as
   a failure.
 - One run goes at a time; later runs wait in a queue.
+
+### Running it on a pull request's branch
+
+When a pull request needs a new core or model version, the workflow can make
+the certification on that pull request's branch. Start it from the branch,
+with **Run workflow > Use workflow from** on GitHub or with `--ref`:
+
+```bash
+gh workflow run check-model-compatibility.yaml --repo PolicyEngine/policyengine.py \
+  --ref <branch> -f check=core -f core_version=<version>
+```
+
+Scheduled runs, and runs started from `main`, work on `main` as described
+above. A run started from any other branch differs in these ways:
+
+- It checks out the branch, so the check uses the branch's code and the builds
+  and versions the branch pins.
+- It makes one certification: `check: core`, or `check: models` with a single
+  `country`. Anything else fails the planning job, because jobs that run side
+  by side can't both push to one branch. For both countries' models, run it
+  twice.
+- It leaves a version out only when the branch already pins it. A
+  `certify/...` branch or pull request for the same version doesn't hold it
+  back.
+- A pass commits to the branch, as the GitHub App, so the pull request's own
+  workflows run. It opens no pull request. `certify-build`'s pull request body,
+  with its list of what is left to a person, is in the run's summary.
+- It leaves the failure issues alone. A failure shows in the run only.
+
+A run can't start from a tag, or from a protected branch other than `main`,
+such as a release branch. The GitHub App can push past a protected branch's
+required review, so use a pull request's branch instead.
+
+Merge `main` into the branch first: the run uses the branch's own copy of the
+workflow, and a copy from before #846 checks `main` whichever branch it
+starts from. Don't push to the branch or delete it while the run is in
+progress, or nothing is pushed at the end and the check has to run again.
 
 ## Running the steps by hand
 
