@@ -156,7 +156,11 @@ year. Rebuilding either artifact replaces the shared files for the requested
 years. A `create_datasets` or `ensure_datasets` batch requesting both uses one
 result key per year for that stem. `load_datasets` checks each request against the
 cached year file's stamp and raises on a mismatch. Requests with the same stem
-share a result key.
+share a result key. Annual families (`dataset_years`) write no year files: each
+loader, `load_datasets` included, materializes the family's pinned files and
+fetches any not yet cached, and results are keyed by the family's bundle key and
+year for every selector of the family, as in the
+[data certification guide](engineering/skills/data-certification.md).
 
 List datasets already known to the country:
 
@@ -471,7 +475,8 @@ with `allow_unmanaged=True`. A missing absolute local path raises
 `FileNotFoundError` before bundled-data certification. The standalone
 `load_long_term_datasets()` checks local files for self-contained HDF5 storage
 and validates their metadata. `load_managed_long_term_datasets()` checks
-bundled-data certification. Year files record the source and runtime that
+bundled-data certification and refuses an annual family member, which loads
+through its family. Year files record the source and runtime that
 produced them. Cached US simulation outputs bind the calculation inputs,
 resolved legacy SPM profile, policy and dynamic reforms, effective scope,
 requested output columns and runtime. `ensure_datasets()` and

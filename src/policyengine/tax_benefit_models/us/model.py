@@ -1,8 +1,10 @@
 import datetime
 import hashlib
 import json
+from contextvars import ContextVar
+from copy import deepcopy
 from importlib import metadata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, ClassVar, Optional
 
 import pandas as pd
@@ -11,9 +13,11 @@ from microdf import MicroDataFrame
 from policyengine.core import TaxBenefitModel
 from policyengine.core.scoping_strategy import RowFilterStrategy
 from policyengine.provenance.dataset_materialization import (
+    ANNUAL_SOURCE_CACHE_DIR,
+    DEFAULT_DATA_DIR,
     materialize_dataset,
 )
-from policyengine.provenance.manifest import get_release_manifest
+from policyengine.provenance.manifest import _dataset_years, get_release_manifest
 from policyengine.tax_benefit_models.common import MicrosimulationModelVersion
 from policyengine.tax_benefit_models.common.model_version import (
     build_runtime_dataset_provenance,
@@ -21,13 +25,22 @@ from policyengine.tax_benefit_models.common.model_version import (
 from policyengine.tax_benefit_models.common.model_version import (
     output_dataset_filepath as _output_dataset_filepath,
 )
+from policyengine.utils.entity_utils import filter_dataset_by_household_ids
+from policyengine.utils.hashing import sha256_file
 
 from .datasets import (
     US_ENTITY_ID_COLUMNS,
     US_PERSON_ENTITY_ID_COLUMNS,
     PolicyEngineUSDataset,
     USYearData,
+    _annual_dataset,
+    _annual_history_problem,
+    _annual_input_sources,
+    _require_annual_pin,
     _require_self_contained_hdf5,
+    _validate_annual_file_year,
+    _validate_annual_materialization,
+    _validate_annual_tables,
     _validate_entity_ids,
 )
 from .legacy_inputs import (
@@ -351,6 +364,9 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
     ) -> bool:
         if cached.output_dataset is None:
             return False
+        # A fresh run would refuse these inputs, so no cached output serves them.
+        if _annual_history_problem(simulation.dataset) is not None:
+            return False
         identity = cached.output_dataset.metadata.get("output_identity")
         return identity == self._output_cache_identity(simulation, identity)
 
@@ -372,12 +388,29 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
 
         runtime_packages = _us_runtime_versions()
         dataset = simulation.dataset
+        annual_family = dataset.metadata.get("annual_dataset_family")
+        if (
+            annual_family
+            and simulation.scoping_strategy is not None
+            and simulation.scoping_strategy.strategy_type == "weight_replacement"
+        ):
+            raise ValueError(
+                "Annual national datasets require row filters; positional weight replacement lacks certified year and ID alignment"
+            )
+        annual_problem = _annual_history_problem(dataset)
+        if annual_problem is not None:
+            raise ValueError(annual_problem)
         scoped_data = self._scoped_input_tables(simulation)
+        source_dataset = dataset
 
         # BACKWARD COMPATIBILITY (#597, #598): a legacy certified source
         # carries no SPM declarations. A year file cut from one stores them;
         # a run straight over one derives them now (see ``legacy_spm``).
         legacy_spm = legacy_spm_for_run(dataset)
+        if annual_family and legacy_spm is not None:
+            raise ValueError(
+                "Annual dataset families do not support legacy SPM declarations."
+            )
 
         if simulation.scoping_strategy is not None:
             dataset = PolicyEngineUSDataset(
@@ -411,12 +444,24 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             # default would load another population before we build this one.
             default_dataset = None
 
-        microsim = InputMicrosimulation(
-            situation={},
-            reform=reform_dict,
-            spm=simulation.spm_config,
-            default_input_period=dataset.year,
-        )
+        if annual_family:
+            annual_inputs = _ordinary_annual_inputs(source_dataset, dataset)
+            microsim = Microsimulation(
+                dataset=annual_inputs,
+                reform=reform_dict,
+                spm=simulation.spm_config,
+                default_input_period=dataset.year,
+            )
+            microsim.default_calculation_period = dataset.year
+            if microsim.baseline is not None:
+                microsim.baseline.default_calculation_period = dataset.year
+        else:
+            microsim = InputMicrosimulation(
+                situation={},
+                reform=reform_dict,
+                spm=simulation.spm_config,
+                default_input_period=dataset.year,
+            )
         legacy_spm_mode = None
         if legacy_spm is not None:
             # BACKWARD COMPATIBILITY (#597, #598): after construction, so every
@@ -437,19 +482,26 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         legacy_input_renames: dict[str, str] = dict(
             simulation.dataset.metadata.get(RENAMES_RECORD_KEY) or {}
         )
-        if microsim.baseline is not None:
+        if annual_family:
+            # The country loader built the populations from every annual input
+            # year. Map renamed stored inputs as managed_microsimulation does.
+            legacy_input_renames.update(
+                apply_legacy_input_renames_to_microsimulation(microsim)
+            )
+        else:
+            if microsim.baseline is not None:
+                legacy_input_renames.update(
+                    self._build_simulation_from_dataset(
+                        microsim.baseline,
+                        dataset,
+                        microsim.baseline.tax_benefit_system,
+                    )
+                )
             legacy_input_renames.update(
                 self._build_simulation_from_dataset(
-                    microsim.baseline,
-                    dataset,
-                    microsim.baseline.tax_benefit_system,
+                    microsim, dataset, microsim.tax_benefit_system
                 )
             )
-        legacy_input_renames.update(
-            self._build_simulation_from_dataset(
-                microsim, dataset, microsim.tax_benefit_system
-            )
-        )
         if legacy_spm is not None and legacy_spm.in_memory is not None:
             # BACKWARD COMPATIBILITY (#597, #598): declarations derived from a
             # raw legacy source are set on the simulation and its baseline.
@@ -550,6 +602,10 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             "spm_config": dict(microsim.spm_config),
             RENAMES_RECORD_KEY: dict(sorted(legacy_input_renames.items())),
         }
+        if annual_family:
+            output_metadata["annual_input_sources"] = deepcopy(
+                source_dataset.metadata["annual_input_sources"]
+            )
         if legacy_spm is not None:
             output_metadata[LEGACY_SPM_RECORD_KEY] = legacy_spm.record.model_copy(
                 update={"model_mode": legacy_spm_mode}
@@ -817,9 +873,299 @@ def _native_local_dataset(source, native_input_period):
     return descriptor
 
 
+def _annual_data_dir(filepath, manifest, dataset_name: str) -> Path:
+    """The data folder an annual year file was materialized into.
+
+    A bundle key's file lives at ``<data folder>/.annual-sources/<key>/<release
+    path>``, so the data folder is what precedes that entry in the file's
+    path. The entry has a fixed length, so a folder of the cache's name inside
+    the release path cannot move it. The key hashes source fields that the
+    recorded pins leave out (repository type, metadata digest), so any cache
+    key is accepted; the release path must match. Earlier years are fetched
+    into, and reused from, that folder. A file found elsewhere fetches them
+    into the default data folder instead, and so does the entry spelled
+    another way (in another letter case on a case-insensitive volume, say).
+    A respelled entry arises only from a file path the caller supplies, such
+    as an edited description, a ``load_long_term_datasets`` folder or
+    template, or a file path set by hand: the certified annual loaders record
+    the entry's own spelling. Falling back costs at most a fetch, never other
+    bytes, since each fetched year is checked against its pins. Either way,
+    offline, the run fails unless the default folder already holds those
+    years at their current cache entries.
+    """
+    if not filepath or dataset_name not in manifest.datasets:
+        return DEFAULT_DATA_DIR
+    release = PurePosixPath(manifest.datasets[dataset_name].path).parts
+    parts = Path(filepath).parts
+    start = len(parts) - len(release) - 2
+    if (
+        start < 0
+        or parts[start] != ANNUAL_SOURCE_CACHE_DIR
+        or not _is_annual_cache_key(parts[start + 1])
+        or parts[start + 2 :] != release
+    ):
+        return DEFAULT_DATA_DIR
+    return Path(*parts[:start]) if start else Path(".")
+
+
+def _is_annual_cache_key(name: str) -> bool:
+    """Whether a folder name is an annual cache key (a SHA-256 hex digest)."""
+    return len(name) == 64 and all(c in "0123456789abcdef" for c in name)
+
+
+def _ordinary_annual_inputs(source_dataset, scoped_dataset):
+    """Use the country's loader and response normalization for every input year."""
+    from policyengine_us.data import USMultiYearDataset, USSingleYearDataset
+
+    references = source_dataset.metadata.get("annual_input_sources")
+    if not references or str(source_dataset.year) not in references:
+        raise ValueError("Annual simulation requires recorded source and history pins")
+    manifest = get_release_manifest("us")
+    selected = references[str(source_dataset.year)]["dataset"]
+    if references != _annual_input_sources(manifest, selected, source_dataset.year):
+        raise ValueError("Annual input history differs from the certified family pins")
+    data_dir = _annual_data_dir(source_dataset.filepath, manifest, selected)
+    _validate_entity_ids(scoped_dataset.data.entity_data)
+    keep_ids = scoped_dataset.data.household["household_id"]
+    singles = []
+    for year_text, reference in sorted(
+        references.items(), key=lambda item: int(item[0])
+    ):
+        year = int(year_text)
+        if year > source_dataset.year:
+            raise ValueError("Annual history cannot include future input years")
+        if year == source_dataset.year:
+            frames = scoped_dataset.data.entity_data
+        else:
+            # By the recorded key, in the selected year's data folder; the
+            # URI and SHA-256 are checked against the record below.
+            source = materialize_dataset(
+                "us",
+                reference["dataset"],
+                year=year,
+                data_dir=data_dir,
+            )
+            digest = (
+                source.bundle_dataset.sha256
+                if source.bundle_dataset is not None
+                else sha256_file(Path(source.path))
+            )
+            if source.source_uri != reference["uri"] or digest != reference["sha256"]:
+                raise ValueError(
+                    f"Annual {year} input no longer matches recorded history pins"
+                )
+            earlier = _annual_dataset(
+                source,
+                reference["dataset"],
+                year,
+                base_year=min(int(input_year) for input_year in references),
+            )
+            _validate_annual_tables(
+                source_dataset.data.entity_data, earlier.data.entity_data, year
+            )
+            frames = filter_dataset_by_household_ids(
+                earlier.data.entity_data, US_GROUP_ENTITIES, keep_ids
+            )
+        # Country datasets require native membership names to distinguish
+        # person links from each group's own ID column when flattening tables.
+        native = {
+            entity: pd.DataFrame(frame).copy(deep=False)
+            for entity, frame in frames.items()
+        }
+        person = native["person"]
+        for entity in US_GROUP_ENTITIES:
+            bare, link = f"{entity}_id", f"person_{entity}_id"
+            if bare in person:
+                person = (
+                    person.drop(columns=[bare])
+                    if link in person
+                    else person.rename(columns={bare: link})
+                )
+        native["person"] = person
+        singles.append(USSingleYearDataset(**native, time_period=year))
+    return USMultiYearDataset(datasets=singles)
+
+
+_annual_calculation_active = ContextVar("annual_calculation_active", default=False)
+
+
+def _validate_annual_period(period, years):
+    # Use the engine's period parser so monthly and multi-year requests obey
+    # exactly the same syntax as the country API. This does not calculate policy.
+    from policyengine_core.periods import period as parse_period
+
+    parsed = parse_period(period)
+    if parsed.unit == "eternity":
+        return
+    if any(
+        year not in years for year in range(parsed.start.year, parsed.stop.year + 1)
+    ):
+        raise ValueError(
+            f"Requested period {period!r} is outside annual dataset coverage: {list(years)}"
+        )
+
+
+class _AnnualDatasetCoverage:
+    """Guard external requests, preserving formula lookbacks and monthly calls."""
+
+    def _with_annual_coverage(self, method, variable, period, *args, **kwargs):
+        if _annual_calculation_active.get():
+            return method(variable, period, *args, **kwargs)
+        _validate_annual_period(
+            self.default_calculation_period if period is None else period,
+            self._annual_years,
+        )
+        token = _annual_calculation_active.set(True)
+        try:
+            return method(variable, period, *args, **kwargs)
+        finally:
+            _annual_calculation_active.reset(token)
+
+    def calculate(self, variable_name, period=None, *args, **kwargs):
+        return self._with_annual_coverage(
+            super().calculate, variable_name, period, *args, **kwargs
+        )
+
+    def calculate_add(self, variable_name, period=None, *args, **kwargs):
+        return self._with_annual_coverage(
+            super().calculate_add, variable_name, period, *args, **kwargs
+        )
+
+    def calculate_divide(self, variable_name, period=None, *args, **kwargs):
+        return self._with_annual_coverage(
+            super().calculate_divide, variable_name, period, *args, **kwargs
+        )
+
+    def calculate_dataframe(self, variable_names, period=None, *args, **kwargs):
+        return self._with_annual_coverage(
+            super().calculate_dataframe, variable_names, period, *args, **kwargs
+        )
+
+
+def _annual_managed_microsimulation(
+    *,
+    dataset: Optional[str],
+    years: Optional[list[int]],
+    allow_unmanaged: bool,
+    selection,
+    annual_years: dict[int, str],
+    manifest,
+    kwargs: dict,
+):
+    """Construct a managed microsimulation over a certified annual family."""
+    from policyengine_core.periods import period as parse_period
+    from policyengine_us import Microsimulation
+    from policyengine_us.data import USMultiYearDataset, USSingleYearDataset
+
+    default_period = kwargs.get("default_calculation_period")
+    if years is None:
+        default_period = (
+            datetime.date.today().year if default_period is None else default_period
+        )
+        parsed = parse_period(default_period)
+        if parsed.unit == "eternity":
+            raise ValueError("Select annual calculation years for an eternity default")
+        selected_years = list(range(parsed.start.year, parsed.stop.year + 1))
+    else:
+        if not years or any(type(year) is not int or year < 1 for year in years):
+            raise ValueError("years must contain positive integer calculation years")
+        selected_years = sorted(set(years))
+        if default_period is None:
+            default_period = min(selected_years)
+    for year in selected_years:
+        _validate_annual_period(year, annual_years)
+    _validate_annual_period(default_period, selected_years)
+    input_years = {
+        year: artifact
+        for year, artifact in _dataset_years(
+            manifest, dataset, include_history=True
+        ).items()
+        if year <= max(selected_years)
+    }
+    singles = []
+    sources = {}
+    materialized_for = {}
+    pins = _annual_input_sources(manifest, dataset, max(input_years))
+    for year in sorted(input_years):
+        source = materialize_dataset(
+            "us", input_years[year], year=year, allow_unmanaged=allow_unmanaged
+        )
+        _require_annual_pin(source, pins.get(str(year)), year)
+        if source.bundle_dataset is not None and (
+            legacy_spm_source(source.bundle_dataset.sha256) is not None
+        ):
+            raise ValueError(
+                "Annual dataset families do not support legacy SPM declarations."
+            )
+        _validate_annual_file_year(source.path, year)
+        record = _validate_annual_materialization(source.path, year, min(input_years))
+        if record is not None:
+            materialized_for[str(year)] = record["engine"]["version"]
+        single = USSingleYearDataset(file_path=source.path, time_period=year)
+        if singles:
+            _validate_annual_tables(
+                {
+                    entity: getattr(singles[0], entity)
+                    for entity in singles[0].table_names
+                },
+                {entity: getattr(single, entity) for entity in single.table_names},
+                year,
+            )
+        singles.append(single)
+        sources[year] = source
+
+    class AnnualMicrosimulation(_AnnualDatasetCoverage, Microsimulation):
+        _annual_years = tuple(selected_years)
+
+    token = _annual_calculation_active.set(True)
+    try:
+        microsim = AnnualMicrosimulation(
+            dataset=USMultiYearDataset(datasets=singles), spm=selection, **kwargs
+        )
+        legacy_input_renames = apply_legacy_input_renames_to_microsimulation(microsim)
+    finally:
+        _annual_calculation_active.reset(token)
+    # Core initializes this from the earliest dataset, overriding kwargs.
+    microsim.default_calculation_period = default_period
+    if getattr(microsim, "baseline", None) is not None:
+        microsim.baseline.default_calculation_period = default_period
+    microsim.policyengine_bundle = dict(us_latest.release_bundle)
+    microsim.policyengine_bundle["annual_datasets"] = {
+        str(year): build_runtime_dataset_provenance(
+            source.source_uri,
+            source.path,
+            source.bundle_dataset,
+            logical_name=input_years[year],
+        )
+        for year, source in sources.items()
+    }
+    # The policyengine-us version each projected year was materialized for;
+    # its series were checked against the installed engine's before loading.
+    microsim.policyengine_bundle["annual_materialized_for"] = materialized_for
+    microsim.policyengine_bundle["annual_selected_years"] = selected_years
+    microsim.policyengine_bundle["annual_loaded_years"] = sorted(sources)
+    bytes_by_year = {
+        str(year): Path(source.path).stat().st_size for year, source in sources.items()
+    }
+    microsim.policyengine_bundle["annual_input_bytes_by_year"] = bytes_by_year
+    microsim.policyengine_bundle["annual_input_bytes"] = sum(bytes_by_year.values())
+    source = sources[min(sources)]
+    microsim.policyengine_bundle.update(
+        build_runtime_dataset_provenance(
+            source.source_uri, source.path, source.bundle_dataset
+        )
+    )
+    microsim.policyengine_bundle["spm"] = dict(microsim.spm_config)
+    microsim.policyengine_bundle[RENAMES_RECORD_KEY] = dict(
+        sorted(legacy_input_renames.items())
+    )
+    return microsim
+
+
 def managed_microsimulation(
     *,
     dataset: Optional[str] = None,
+    years: Optional[list[int]] = None,
     allow_unmanaged: bool = False,
     spm: Optional[SPMSelection] = None,
     scoping_strategy: Optional[RowFilterStrategy] = None,
@@ -831,6 +1177,16 @@ def managed_microsimulation(
     By default this enforces the dataset selection from the bundled
     ``policyengine.py`` release manifest. Arbitrary dataset URIs require
     ``allow_unmanaged=True``.
+
+    For an advertised annual family, ``years`` selects external calculation
+    coverage. Its default follows ``default_calculation_period`` or the
+    current calendar year. Load those years and every earlier advertised input
+    year for formula lookbacks, without extending annual inputs or loading
+    future years. External calculations outside the selected years raise
+    ``ValueError``. Downloads and memory scale with this history prefix; use
+    ``ensure_datasets(years=[...])`` to materialize only selected annual files.
+    Annual families do not yet accept ``scoping_strategy`` or
+    ``native_input_period``.
 
     Stored inputs the engine has since renamed are mapped onto their live
     inputs (see ``legacy_inputs.LEGACY_INPUT_RENAMES``), and the renames
@@ -855,6 +1211,26 @@ def managed_microsimulation(
             "Pass `dataset=` directly to managed_microsimulation, not through "
             "**kwargs, so policyengine.py can enforce the release bundle."
         )
+
+    manifest = get_release_manifest("us")
+    annual_years = _dataset_years(manifest, dataset)
+    if annual_years:
+        if scoping_strategy is not None or native_input_period is not None:
+            raise ValueError(
+                "Annual dataset families do not yet support scoping_strategy "
+                "or native_input_period."
+            )
+        return _annual_managed_microsimulation(
+            dataset=dataset,
+            years=years,
+            allow_unmanaged=allow_unmanaged,
+            selection=resolve_spm_selection(spm),
+            annual_years=annual_years,
+            manifest=manifest,
+            kwargs=kwargs,
+        )
+    if years is not None:
+        raise ValueError("years requires a certified annual dataset family")
 
     if native_input_period is not None:
         if (
