@@ -3,7 +3,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
@@ -15,6 +15,9 @@ from .policy import Policy
 from .scoping_strategy import ScopingStrategy
 from .spm import SPMProvenance, SPMSelection
 from .tax_benefit_model_version import StaleOutputError, TaxBenefitModelVersion
+
+if TYPE_CHECKING:
+    from policyengine_core.simulations import CurrentLawValues
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +171,10 @@ class Simulation(BaseModel):
 
     # The ``CurrentLawValues`` a current-law run exported, until ``save()``
     # writes them.
-    _current_law_values: Any = PrivateAttr(default=None)
+    _current_law_values: Optional["CurrentLawValues"] = PrivateAttr(default=None)
+    # Whether this output comes from a run that has not been saved, so that a
+    # values file already saved under its ``storage_id`` is another run's.
+    _replaces_saved_current_law_values: bool = PrivateAttr(default=False)
 
     @property
     def spm_config(self) -> Optional[dict[str, Any]]:

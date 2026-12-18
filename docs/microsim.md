@@ -385,7 +385,7 @@ A reform run calculates some values under current law as well as under its
 policy, on a second, current-law simulation of the same population: the
 variables policyengine-us and policyengine-uk declare with
 `current_law_read = True`. A run with no policy and no dynamic over the same
-dataset has already calculated them, and can save them for reform runs to use:
+dataset gives the same values, and can save them for reform runs to use:
 
 ```python
 baseline = Simulation(
@@ -414,7 +414,10 @@ reformed.current_law_values_supply  # supplied=True, or the check that failed
   values a second time, on the copy of itself that policyengine-uk gives a
   simulation built without a reform (policyengine-core refuses to export from
   a simulation that compares with current law). A run asked to store its
-  values whose output was saved without them runs again in `ensure()`.
+  values whose output was saved without them, or with a file that reform runs
+  would refuse (saved by other package versions, or damaged), runs again in
+  `ensure()`. Saving a new run's output removes the values an earlier run
+  saved under the same storage ID.
 - **Where.** In `<storage id>.current-law-values.h5`, beside the output file
   (`current_law_values_filepath(simulation)` in
   `policyengine.tax_benefit_models.common.current_law_values`): the input
@@ -447,6 +450,10 @@ reformed.current_law_values_supply  # supplied=True, or the check that failed
   them as a run with no source does, and logs one warning on the logger
   `policyengine.tax_benefit_models.common.current_law_values` naming the
   check and both runs' storage IDs. Outputs are the same either way.
+- **Don't pair a run whose modifier changes current law.** A UK
+  `simulation_modifier` can set inputs on `sim.baseline`, the run's
+  current-law simulation. Supplied values don't reflect that, and no check
+  finds it.
 - **`current_law_values_supply`.** A `CurrentLawValuesSupply` with the
   source's storage ID, `supplied`, and for a failure `failed_check` and
   `detail`. It is `None` for a run with no source, and after a load, which

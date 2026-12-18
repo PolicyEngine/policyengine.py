@@ -259,7 +259,10 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
         # A reform run paired with a current-law run uses that run's saved
         # values. Supplied before any modifier step: policyengine-uk builds
         # the current-law simulation from the dataset alone in its
-        # constructor, so a modifier's inputs never reach current law.
+        # constructor, so the inputs a modifier sets on ``microsim`` never
+        # reach current law. (A modifier that sets inputs on
+        # ``microsim.baseline`` itself changes current law, which supplied
+        # values don't reflect; see docs/microsim.md.)
         supply_current_law_run_values(simulation, microsim)
 
         # Each step on the built simulation ends by dropping the values it

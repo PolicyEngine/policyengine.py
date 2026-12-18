@@ -3,7 +3,7 @@
 A reform simulation calculates current-law values for some of its formulas
 on a current-law simulation of the same population: the variables the
 country package declares with ``current_law_read = True``. A run with no
-policy and no dynamic over the same dataset has calculated the same values.
+policy and no dynamic over the same dataset gives the same values.
 
 A run with no policy and no dynamic, asked to with
 ``Simulation.store_current_law_values``, exports those values with
@@ -51,18 +51,6 @@ RECORD_ATTRIBUTE = "policyengine_current_law_values"
 RECORD_FORMAT_VERSION = 1
 """The version of the record this .py writes, and the only one it reads."""
 
-CHECKS = (
-    "source_is_current_law",
-    "values_saved",
-    "same_dataset_and_year",
-    "same_model_version",
-    "same_country_settings",
-    "population_matches",
-    "supply_accepted",
-    "run_compares_with_current_law",
-)
-"""The names of the checks a paired reform run makes, in the order it makes them."""
-
 _UK_RUNTIME_PACKAGES = ("policyengine", "policyengine-uk", "policyengine-core")
 
 
@@ -86,15 +74,20 @@ def _saves_current_law_values(simulation: Simulation) -> bool:
 
 
 def current_law_values_missing(simulation: Simulation) -> bool:
-    """Whether a run asked to store its current-law values has no file of them.
+    """Whether a run asked to store its current-law values has no usable file of them.
 
-    Only a run with no policy and no dynamic saves them; for any other run
-    this is ``False``.
+    That is no file, one that cannot be read, or one whose record differs
+    from this run's (saved by other package versions, for example): every
+    reform run would refuse such a file. Only a run with no policy and no
+    dynamic saves values; for any other run this is ``False``.
     """
-    return (
-        _saves_current_law_values(simulation)
-        and not current_law_values_filepath(simulation).exists()
-    )
+    if not _saves_current_law_values(simulation):
+        return False
+    try:
+        _, record = _read_saved_values(simulation)
+    except _CheckFailed:
+        return True
+    return record != current_law_values_record(simulation)
 
 
 def _runtime_packages(simulation: Simulation) -> dict[str, str]:
@@ -165,7 +158,8 @@ def export_current_law_run_values(
     Called once a run has calculated its outputs. Keeps the values in
     ``simulation._current_law_values`` until ``save()`` writes them, and
     clears what an earlier run kept. A run with a policy or a dynamic exports
-    nothing.
+    nothing. Either way, ``save()`` then removes a values file an earlier run
+    saved under the same ``storage_id``.
 
     Core refuses to export from a simulation that compares with current law,
     so the values come from ``country_simulation.current_law_simulation()``:
@@ -175,6 +169,7 @@ def export_current_law_run_values(
     calculates the values a second time). Core's errors propagate.
     """
     simulation._current_law_values = None
+    simulation._replaces_saved_current_law_values = True
     if not _saves_current_law_values(simulation):
         return
     from policyengine_core.simulations import export_current_law_values
@@ -184,6 +179,18 @@ def export_current_law_run_values(
         period=simulation.dataset.year,
         source_run_id=simulation.storage_id,
     )
+
+
+def remove_replaced_current_law_values(simulation: Simulation) -> None:
+    """Remove an earlier run's values file before a new run's output is saved.
+
+    Called before the output file is written, so an output never has another
+    run's values beside it, even if saving stops part way. Saving the same
+    run again, or a loaded output, removes nothing.
+    """
+    if simulation._replaces_saved_current_law_values:
+        current_law_values_filepath(simulation).unlink(missing_ok=True)
+        simulation._replaces_saved_current_law_values = False
 
 
 def save_current_law_values(simulation: Simulation) -> None:
@@ -197,7 +204,9 @@ def save_current_law_values(simulation: Simulation) -> None:
         return
     destination = current_law_values_filepath(simulation)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}.partial")
+    # Not named after the destination, whose name may already be as long as the
+    # file system allows.
+    partial = destination.with_name(f"current-law-values.{uuid.uuid4().hex}.partial")
     try:
         values.save(partial)
         with h5py.File(partial, "a") as file:
