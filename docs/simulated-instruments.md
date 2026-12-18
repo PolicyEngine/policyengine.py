@@ -57,7 +57,7 @@ for column in ["tax_unit_id", "spm_unit_id", "family_id", "marital_unit_id"]:
     people[column] = people.groupby(["household_id", column], sort=False).ngroup() + 1
 ```
 
-Keep a mapping to the original IDs if you use them to join results. Update any input that references a renumbered ID, such as `medicaid_claiming_tax_unit_id` when you renumber tax units. Give a claimable tax unit a positive ID. Use `0` for a person with no known claiming tax unit.
+Keep a mapping to the original IDs if you use them to join results. Update any input that references a renumbered ID, such as `medicaid_claiming_tax_unit_id` when you renumber tax units. Give a claimable tax unit a positive ID. Use `0` for a person with no known claiming tax unit. `parent_1_id` and `parent_2_id` hold a parent's `person_id`, with `0` for an unknown parent, so give people nonzero IDs when you link parents. The four `social_security_*_worker_id` inputs hold the worker's `person_id` as text. Leave them blank for no link.
 
 Household subsampling can remove a linked claiming tax unit and change Medicaid household construction. Keep linked households together when those relationships matter to your analysis.
 
@@ -100,7 +100,9 @@ After structural reforms, the helper checks both the run and baseline policies. 
 
 When you assign a state, the helper also warns which retained columns come from the model's `gov` modules. These can include take-up flags and the audited child-care provider rate areas. The provider areas describe the provider's location even when the model uses household geography as their default. Pure inputs can stay fixed across runs, including take-up flags and employer-specific rate overrides.
 
-State assignment keeps reported totals for `social_security`, `pension_income`, `interest_income`, `dividend_income` and `retirement_distributions` when your survey omits their components. SNAP reads those totals as unearned income. It also keeps `ordinary_dividend_income` and the taxable and tax-exempt subtotals `taxable_pension_income`, `tax_exempt_pension_income`, `taxable_retirement_distributions` and `tax_exempt_retirement_distributions`.
+State assignment keeps reported totals for `pension_income`, `interest_income`, `dividend_income` and `retirement_distributions` when your survey omits their components. SNAP reads those totals as unearned income. It also keeps `ordinary_dividend_income` and the taxable and tax-exempt subtotals `taxable_pension_income`, `tax_exempt_pension_income`, `taxable_retirement_distributions` and `tax_exempt_retirement_distributions`.
+
+For Social Security, supply the benefits `social_security_retirement`, `social_security_disability`, `social_security_survivors` and `social_security_dependents`. The model stores each as its reported amount and recalculates the benefit under the active policy, so state assignment keeps them. It ignores a supplied `social_security` total, which would hold fixed a sum the model now recalculates from those benefits.
 
 Other retained observations include `is_tanf_enrolled`, `ne_dhhs_has_special_needs`, `able_contributions`, `public_pension_income`, `care_expenses`, `phone_expense`, `current_pregnancies`, `spm_unit_cash_assets` and `spm_unit_non_premium_medical_out_of_pocket_expenses`. Their bundled formulas use fixed terms that ultimately come from pure inputs. Program calculations that select components through policy parameters recalculate under the active policy.
 

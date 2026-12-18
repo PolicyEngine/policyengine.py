@@ -371,7 +371,7 @@ class TestDatasetInclusion:
             include_dataset=True,
             dataset_fetcher=lambda url: payload,
         )
-        assert fake_session.uploads["populace_us_2024.h5"] == payload
+        assert fake_session.uploads["microcosm_us_2024.h5"] == payload
         assert hashlib.sha256(payload).hexdigest() in {
             mirror.sha256 for mirror in deposit.mirrors
         }

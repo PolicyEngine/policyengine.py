@@ -141,135 +141,183 @@
       "version": "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8"
     },
     "us": {
-      "build_id": "populace-us-2024-spm-20260915",
+      "build_id": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z",
       "bundle_id": "us-6.28.4",
       "certification": {
-        "built_with_model_version": "2.2.1",
+        "built_with_model_version": "2.145.3",
         "certified_by": "policyengine.py bundle certification",
         "certified_for_core_version": "3.43.0",
-        "certified_for_model_version": "2.2.3",
+        "certified_for_model_version": "2.145.3",
         "compatibility_basis": "compatibility_checked_exact_pair",
         "core_binding": "certified",
-        "data_build_id": "populace-us-2024-spm-20260915"
+        "data_build_id": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z"
       },
       "certified_data_artifact": {
-        "build_id": "populace-us-2024-spm-20260915",
+        "build_id": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z",
         "data_package": {
           "name": "microcosm-data",
           "version": "0.1.0"
         },
-        "dataset": "populace_us_2024",
-        "sha256": "6496cc4393d4d3c6574f76eca231de5898c803b9067645591fd5c4d3e65aee84",
-        "uri": "hf://policyengine/populace-us/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/populace_us_2024.h5@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3"
+        "dataset": "microcosm_us_2024",
+        "sha256": "23f749c812fca2c4674a51ec82d9e03c223816d26f72f3617f3856d602647f08",
+        "uri": "hf://policyengine/populace-us/releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5@2155df16b8cae2c30b30000355835a3a2d2c2a19"
       },
       "country_id": "us",
       "data_package": {
         "name": "microcosm-data",
-        "release_manifest_path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/release_manifest.json",
-        "release_manifest_revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
+        "release_manifest_path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/release_manifest.json",
+        "release_manifest_revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
         "repo_id": "policyengine/populace-us",
         "repo_type": "dataset",
         "version": "0.1.0"
       },
       "data_producer": "populace",
       "datasets": {
-        "build_manifest": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/build_manifest.json",
-          "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "7c47b117a6588b8832ead82e1198705db4e18cad310df00a9da61f259b4d1a15"
-        },
         "calibration_diagnostics": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/calibration_diagnostics.json",
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/calibration_diagnostics.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "870449b44e86b13b25bcea1a57f0e7af37f4d4db18be815eea3acdf9fe6eb40e"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "f46704fce4c71002679c569e849960dbfe91acab2895420c114677673e764af8"
         },
-        "parent_build_manifest": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/parent_build_manifest.json",
+        "demographics": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/demographics.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "1990e8fd37ce66f499b8e6600c5896701bb07015be132a12de64e321a2edc67e"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "55b44c6d6e9dae1ba44d50210ec591bf60507d330fd3c7862181e035e7f03960"
         },
-        "parent_release_manifest": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/parent_release_manifest.json",
+        "esi_premiums": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/esi_premiums.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "dd949ba3c4c7a56aff8442c6db5a031d2c84c3da59f5d14832f468c358604506"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "8ead48b2f593317fb5fec2809a85687561306999aebe5c15d266e9ff5e199716"
         },
-        "populace_us_2024": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/populace_us_2024.h5",
+        "input_coverage": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/input_coverage.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "6496cc4393d4d3c6574f76eca231de5898c803b9067645591fd5c4d3e65aee84"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "e1cf56a0168bf6b9958b1efb84c73a864016cc726b71b8d1b1f2b9a2eb459f22"
         },
-        "populace_us_2024_acs_local": {
-          "path": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/populace_us_2024_acs_local.h5",
+        "input_mass_parity": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/input_mass_parity.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "24affb8e20a944ece6aad03e4e76455854393f5f81a938dd5bb8b66641f9a966"
+        },
+        "microcosm_us_2024": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "23f749c812fca2c4674a51ec82d9e03c223816d26f72f3617f3856d602647f08"
+        },
+        "microcosm_us_2024_acs_local": {
+          "path": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z/microcosm_us_2024_acs_local.h5",
           "repo_id": "policyengine/populace-us",
           "repo_type": "dataset",
-          "revision": "28f355b8931d14fd9705ebe818554f578f1719d6",
-          "sha256": "3ce781c440a7f933b1d952ff4e9d9f65f4698c64b94d2fad165af0c662838d6c"
+          "revision": "931efd6c3015bc8a5b24480608fde9c47ce5d003",
+          "sha256": "c5c2f642e63c8e77ad958f60b8d6915401a396cd6d53c4d3e4f13c36ea243cc9"
         },
-        "source_enrichment": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/source_enrichment.json",
+        "microcosm_us_2024_calibration": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024_calibration.npz",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "85329907b2b9c4299855b0970b1f24ede5819d3b16c312eb7400b4203bd71203"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "8084ac9aa9d54140c6691a796644cc90257184ec98fee198cb660b8cc3949aa5"
         },
-        "source_enrichment_compatibility": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/source_enrichment_compatibility.json",
+        "qrf_tail_concentration": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/qrf_tail_concentration.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "63109acffd486453c99c476dece6b0154cc5388e5a430830a30744a2249444d1"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "355ffb1f321ef78dcdaf26a378bdffa0883668df2cd0ca25f7add5fb20f52710"
         },
-        "source_spm_independence_provenance": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/source_spm_independence_provenance.json",
+        "reform_coverage_smoke": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/reform_coverage_smoke.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "265e844178ed3856d68c1638820f3089e0e1e1363aa4677e33bebb37cbd5bff3"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "b2c00851da4b350cf868f1a7638136b08756b237690f495fe1f59589ed50f55c"
         },
-        "source_spm_person_independence": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/source_spm_person_independence.csv",
+        "reform_validation": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/reform_validation.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "22b5968d90fecfeef7614583e493fe10cc16bda8b5be82e6f49a5bc2102d3ce5"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "b75ff575ce94106c5c4977c468e7c50c69c13bf5622e455962ea0116a6790c50"
+        },
+        "stored_inputs": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/stored_inputs.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "6b80b9aa7234a8bc41239a23ed960f684962ca7a9c3611daafbe4f730b0425f7"
+        },
+        "us_medicare_irmaa_holdout": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/us_medicare_irmaa_holdout.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "4f5d09b59495cd9fc5411057a19dd4106fb49d8197e2712e8f270d76bc0a5b91"
+        },
+        "us_population_structure_holdout": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/us_population_structure_holdout.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "93831bfa82ffaa0a49ab4d4b38311fe5b5f96c9737b82a85c45bf5952e33e719"
+        },
+        "us_scf_education_debt_calibrated_fit": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/us_scf_education_debt_calibrated_fit.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "0227b6aff1d1a96c6321a13fd37cd612d4984ecdcf44521238dcf1354a7f130c"
+        },
+        "us_scf_education_debt_fit": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/us_scf_education_debt_fit.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "41932127b589637762a64fde23834bafe7d1b98540c5d178f865511f6d6008b2"
         },
         "us_source_coverage": {
-          "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/us_source_coverage.json",
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/us_source_coverage.json",
           "repo_id": "policyengine/populace-us",
-          "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
-          "sha256": "6406c8686c292015a5bc7265a42402f89935f9395a8b63510efdd4d9562e7ff5"
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "01b8f0d7b165cc3ba8ab15ace3fcf2612d3b44f5a48572a24dd8ee91cca1e228"
+        },
+        "us_ssi_social_security_holdout": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/us_ssi_social_security_holdout.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "55aa9b2c88347b99bf0560efcc69aa0f49afd69c2115c00450a72320d3735fca"
+        },
+        "us_ssi_take_up": {
+          "path": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/us_ssi_take_up.json",
+          "repo_id": "policyengine/populace-us",
+          "revision": "2155df16b8cae2c30b30000355835a3a2d2c2a19",
+          "sha256": "e284f5d21962dc890f1bb4aa6616cf22756f9eeee000817ebbd44b50466b3b90"
         }
       },
-      "default_dataset": "populace_us_2024",
-      "default_dataset_uri": "hf://policyengine/populace-us/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/populace_us_2024.h5@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
+      "default_dataset": "microcosm_us_2024",
+      "default_dataset_uri": "hf://policyengine/populace-us/releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5@2155df16b8cae2c30b30000355835a3a2d2c2a19",
       "model_package": {
         "name": "policyengine-us",
-        "sha256": "5ad424c82535f7bdc03f615e673035bb839f1eb2ecdf55dd2eaee68f9198d35a",
-        "version": "2.2.3",
-        "wheel_url": "https://files.pythonhosted.org/packages/b2/d6/1dc660c43ab27c602eed5a8340ecbb7d474ebc7376018445aac05e00da4b/policyengine_us-2.2.3-py3-none-any.whl"
+        "sha256": "096c47579da737f03ceb855298cf6077b1c25fc79f587f682bbf3e036f2dab65",
+        "version": "2.145.3",
+        "wheel_url": "https://files.pythonhosted.org/packages/8a/fc/314db6595e3c7f49482102f807138c2904aa64c5b9faa1891a23541c5448/policyengine_us-2.145.3-py3-none-any.whl"
       },
       "policyengine_version": "6.28.4",
       "region_datasets": {
         "congressional_district": {
-          "path_template": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/populace_us_2024_acs_local.h5"
+          "path_template": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z/microcosm_us_2024_acs_local.h5"
         },
         "national": {
-          "path_template": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/populace_us_2024.h5"
+          "path_template": "releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5"
         },
         "state": {
-          "path_template": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/populace_us_2024_acs_local.h5"
+          "path_template": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z/microcosm_us_2024_acs_local.h5"
         }
       },
       "regional_compatibility_basis": "compatibility_checked_exact_pair",
       "regional_release_kind": "local_area",
-      "regional_release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-us/resolve/28f355b8931d14fd9705ebe818554f578f1719d6/releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/release_manifest.json",
-      "regional_source_manifest_sha256": "5768d36b7d7e444bca3cedb0fcec4e395e59c14e1e5751cd773fe43b857de1d8",
-      "regional_source_manifest_uri": "hf://dataset/policyengine/populace-us@28f355b8931d14fd9705ebe818554f578f1719d6/releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/release_manifest.json",
-      "release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-us/resolve/0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/release_manifest.json",
+      "regional_release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-us/resolve/931efd6c3015bc8a5b24480608fde9c47ce5d003/releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z/release_manifest.json",
+      "regional_source_manifest_sha256": "3cbee458484faa6f5d5656b4c4032364b8277b78101e7d2f7f99a1bcb88d5009",
+      "regional_source_manifest_uri": "hf://dataset/policyengine/populace-us@931efd6c3015bc8a5b24480608fde9c47ce5d003/releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z/release_manifest.json",
+      "release_manifest_uri": "https://huggingface.co/datasets/policyengine/populace-us/resolve/2155df16b8cae2c30b30000355835a3a2d2c2a19/releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/release_manifest.json",
       "schema_version": 1,
-      "source_manifest_uri": "hf://dataset/policyengine/populace-us@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/release_manifest.json",
-      "version": "populace-us-2024-spm-20260915"
+      "source_manifest_uri": "hf://dataset/policyengine/populace-us@2155df16b8cae2c30b30000355835a3a2d2c2a19/releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/release_manifest.json",
+      "version": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z"
     }
   },
   "dataset_overlays": {
@@ -330,6 +378,14 @@
         "revision": "populace-uk-2023-dd68c73-4aa4b14-20260619T023711Z",
         "sha256": "f17306ccb2aad7ff0130be3589b560afb2e2a12a943570911cd0c77f07934833"
       }
+    },
+    "us": {
+      "source_spm_person_independence": {
+        "path": "releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/source_spm_person_independence.csv",
+        "repo_id": "policyengine/populace-us",
+        "revision": "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
+        "sha256": "22b5968d90fecfeef7614583e493fe10cc16bda8b5be82e6f49a5bc2102d3ce5"
+      }
     }
   },
   "extras": {
@@ -385,10 +441,10 @@
     "policyengine-us": {
       "country": "us",
       "import_name": "policyengine_us",
-      "install_requirement": "policyengine-us==2.2.3",
+      "install_requirement": "policyengine-us==2.145.3",
       "name": "policyengine-us",
       "role": "country_model",
-      "version": "2.2.3"
+      "version": "2.145.3"
     },
     "spm-calculator": {
       "country": "us",
