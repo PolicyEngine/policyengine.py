@@ -24,8 +24,8 @@ from policyengine.provenance.manifest import CountryReleaseManifest
 # release its constituency and local-authority regions are routed to.
 UK_CERTIFIED_NATIONAL_URI = (
     "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/"
-    "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/microcosm_uk_2024_25.h5"
-    "@18b2cf65b66df5c19ffe23e9b081eeeaf37f837b"
+    "uk-frs-calibration-attempt-20261215T173124Z-7007b4f8/microcosm_uk_2024_25.h5"
+    "@e6aa96dcf81d4cfa4470d3135ab97bc8344868b0"
 )
 UK_CERTIFIED_LOCAL_AREA_URI = (
     "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-dense/"
