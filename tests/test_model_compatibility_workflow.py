@@ -124,6 +124,14 @@ def triggers(document):
     return document.get("on", document.get(True))
 
 
+#: Every run reports, but one that finds its pull request open, or the pins
+#: changed, says nothing about the version.
+REPORT_CONDITION = (
+    "${{ always() && steps.build-checks.outputs.certified != 'true' "
+    "&& steps.build-checks.outputs.changed_pins == '' }}"
+)
+
+
 def steps_of(job):
     return job["steps"]
 
@@ -981,6 +989,7 @@ def test_the_plan_job_passes_the_inputs_to_the_plan_command():
         "any",
         "core_entry",
         "core_any",
+        "build_checks",
         "commit",
     }
     assert plan["outputs"]["core_entry"] == "${{ steps.plan.outputs.core_entry }}"
@@ -1355,7 +1364,7 @@ def test_every_run_reports_its_result():
     check = workflow()["jobs"]["check"]
     report = step_running(check, "scripts/compatibility_workflow.py report")
 
-    assert report["if"] == "always()"
+    assert report["if"] == REPORT_CONDITION
     assert report["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert report["env"]["ENTRY"] == "${{ toJSON(matrix) }}"
     assert "steps.certify.outcome" in report["env"]["CERTIFY_OUTCOME"]
@@ -2304,7 +2313,7 @@ def test_every_core_run_reports_its_result(monkeypatch):
     job = core_job()
     report = step_running(job, "scripts/compatibility_workflow.py report")
 
-    assert report["if"] == "always()"
+    assert report["if"] == REPORT_CONDITION
     assert report["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert report["env"]["ENTRY"] == "${{ needs.plan.outputs.core_entry }}"
     expected_outcomes = {
@@ -3128,10 +3137,7 @@ def test_nothing_is_certified_once_main_pins_something_else(
     report = step_named(
         workflow()["jobs"][job_name], "Open, update or close the failure issue"
     )
-    assert report["if"] == (
-        "${{ always() && steps.build-checks.outputs.certified != 'true' "
-        "&& steps.build-checks.outputs.changed_pins == '' }}"
-    )
+    assert report["if"] == REPORT_CONDITION
 
 
 @pytest.mark.parametrize("make_planned_entry", [make_entry, make_core_entry])
