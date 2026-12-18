@@ -1,11 +1,14 @@
 from enum import Enum
 from typing import Any, Optional
 
-from policyengine.core import Output, Simulation
+from policyengine.core import Output, Simulation, map_to_entity
 from policyengine.outputs.aggregate import (
     get_aggregate_variable,
     get_output_entity_data,
+    number_rows,
+    numbered_entity_data,
     require_output_column,
+    split_to_entity,
 )
 
 
@@ -16,6 +19,18 @@ class ChangeAggregateType(str, Enum):
 
 
 class ChangeAggregate(Output):
+    """A weighted sum, mean or count of a variable's reform-minus-baseline change.
+
+    The change maps to ``entity`` as in ``Aggregate``. The absolute and
+    relative change thresholds test the full change of each unit's group:
+    at a person entity, ``change_geq=500`` selects the people whose
+    household gains at least 500. ``filter_variable`` tests the baseline
+    simulation's values, with each unit taking its group's full value. SUM
+    then adds the selected units' equal shares of their groups' changes, so
+    a household's change counts once; MEAN and COUNT use the full changes.
+    As in ``Aggregate``, ``run`` numbers each table's rows from 0 first.
+    """
+
     baseline_simulation: Simulation
     reform_simulation: Simulation
     variable: str
@@ -70,16 +85,24 @@ class ChangeAggregate(Output):
 
         # Get the target entity data
         target_entity = self.entity or var_obj.entity
-        baseline_data = get_output_entity_data(
-            self.baseline_simulation,
-            target_entity,
-            "ChangeAggregate.baseline_entity",
+        baseline_data = number_rows(
+            get_output_entity_data(
+                self.baseline_simulation,
+                target_entity,
+                "ChangeAggregate.baseline_entity",
+            )
         )
-        reform_data = get_output_entity_data(
-            self.reform_simulation,
-            target_entity,
-            "ChangeAggregate.reform_entity",
+        reform_data = number_rows(
+            get_output_entity_data(
+                self.reform_simulation,
+                target_entity,
+                "ChangeAggregate.reform_entity",
+            )
         )
+        baseline_output = self.baseline_simulation.output_dataset.data
+        reform_output = self.reform_simulation.output_dataset.data
+        baseline_entity_data = numbered_entity_data(baseline_output.entity_data)
+        reform_entity_data = numbered_entity_data(reform_output.entity_data)
 
         # Map variable to target entity if needed
         if var_obj.entity != target_entity:
@@ -107,17 +130,20 @@ class ChangeAggregate(Output):
                 self.reform_simulation,
                 "ChangeAggregate.variable",
             )
-            baseline_mapped = (
-                self.baseline_simulation.output_dataset.data.map_to_entity(
-                    var_obj.entity, target_entity, columns=[self.variable]
-                )
-            )
-            baseline_series = baseline_mapped[self.variable]
-
-            reform_mapped = self.reform_simulation.output_dataset.data.map_to_entity(
-                var_obj.entity, target_entity, columns=[self.variable]
-            )
-            reform_series = reform_mapped[self.variable]
+            baseline_series = map_to_entity(
+                baseline_entity_data,
+                var_obj.entity,
+                target_entity,
+                person_entity=baseline_output.person_entity,
+                columns=[self.variable],
+            )[self.variable]
+            reform_series = map_to_entity(
+                reform_entity_data,
+                var_obj.entity,
+                target_entity,
+                person_entity=reform_output.person_entity,
+                columns=[self.variable],
+            )[self.variable]
         else:
             require_output_column(
                 baseline_data,
@@ -138,6 +164,28 @@ class ChangeAggregate(Output):
 
         # Calculate change (reform - baseline)
         change_series = reform_series - baseline_series
+
+        # SUM adds each unit's share of its group's change; the filters below
+        # still test the full change.
+        summed_change = change_series
+        if (
+            self.aggregate_type == ChangeAggregateType.SUM
+            and var_obj.entity != target_entity
+        ):
+            shares = [
+                split_to_entity(
+                    entity_data,
+                    var_obj.entity,
+                    target_entity,
+                    source_data[self.variable],
+                    person_entity=output.person_entity,
+                )
+                for entity_data, source_data, output in (
+                    (baseline_entity_data, baseline_source_data, baseline_output),
+                    (reform_entity_data, reform_source_data, reform_output),
+                )
+            ]
+            summed_change = shares[1] - shares[0]
 
         # Calculate relative change (handling division by zero)
         # Where baseline is 0, relative change is undefined; we'll mask these out if relative filters are used
@@ -189,14 +237,13 @@ class ChangeAggregate(Output):
                     self.baseline_simulation,
                     "ChangeAggregate.filter_variable",
                 )
-                filter_mapped = (
-                    self.baseline_simulation.output_dataset.data.map_to_entity(
-                        filter_var_obj.entity,
-                        target_entity,
-                        columns=[self.filter_variable],
-                    )
-                )
-                filter_series = filter_mapped[self.filter_variable]
+                filter_series = map_to_entity(
+                    baseline_entity_data,
+                    filter_var_obj.entity,
+                    target_entity,
+                    person_entity=baseline_output.person_entity,
+                    columns=[self.filter_variable],
+                )[self.filter_variable]
             else:
                 require_output_column(
                     baseline_data,
@@ -232,7 +279,7 @@ class ChangeAggregate(Output):
         if self.aggregate_type == ChangeAggregateType.COUNT:
             self.result = filtered_change.count()
         elif self.aggregate_type == ChangeAggregateType.SUM:
-            self.result = filtered_change.sum()
+            self.result = summed_change[mask].sum()
         elif self.aggregate_type == ChangeAggregateType.MEAN:
             self.result = filtered_change.mean()
 
