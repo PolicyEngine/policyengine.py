@@ -24,12 +24,15 @@ versions (the core check). It uses three commands:
     ``certify/core/policyengine-core-<version>/<digest of those six pins>``.
     A failed core lookup is named ``core`` in ``unplanned``, and the model
     checks still run. ``--check models`` or ``--check core`` plans one kind.
+    A run started by hand from a branch other than main (``--ref``) plans one
+    check, of that branch's pins, and names that branch, so a pass is
+    committed there and opens no pull request.
 
 ``report``
     Keep one open issue per country while its model check fails, and one for
     the core check: open it on the first failure, comment on it at each
     later failure, and close it when a run passes. A cancelled run changes
-    nothing.
+    nothing, and neither does a run on a branch other than main.
 
 ``core-body``
     Write the core check's pull request body: the core versions and the six
@@ -57,6 +60,7 @@ BUNDLE_PATH = REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest
 COUNTRIES = ("us", "uk")
 COUNTRY_LABELS = {"us": "US", "uk": "UK"}
 BRANCH_PREFIX = "certify"
+MAIN_BRANCH = "main"
 ISSUE_TITLE = "Model compatibility check failed: {label}"
 CORE_PACKAGE = "policyengine-core"
 CORE_ISSUE_TITLE = "policyengine-core compatibility check failed"
@@ -83,6 +87,22 @@ def _check_name(kind: str, value: str) -> str:
     if not _NAME.fullmatch(value) or ".." in value:
         raise ValueError(f"The {kind} {value!r} is not a plain name.")
     return value
+
+
+def target_branch_of(ref: str) -> Optional[str]:
+    """The branch a run started from ``ref`` commits its result to.
+
+    ``None`` for main: each result gets its own branch and pull request. Any
+    other branch takes the result itself. ``ref`` is the full name GitHub
+    gives a run (``GITHUB_REF``); a tag or a pull request's merge commit has
+    no branch to commit to and is refused.
+    """
+
+    prefix = "refs/heads/"
+    branch = ref.removeprefix(prefix)
+    if not ref.startswith(prefix) or not branch:
+        raise ValueError(f"Start the run from a branch, not {ref!r}.")
+    return None if branch == MAIN_BRANCH else branch
 
 
 def release_and_build(manifest_uri: str) -> tuple[str, str]:
@@ -124,6 +144,7 @@ def plan_countries(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]] = None,
+    target_branch: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """One entry per country: what to check, or why the country is left out.
 
@@ -138,6 +159,8 @@ def plan_countries(
     ``branch_exists`` says the branch was pushed without one (a run whose
     pull request step failed after the push): the push would fail, so the
     version waits until someone opens that pull request or deletes the branch.
+    Neither holds back a run with a ``target_branch``: it commits to that
+    branch and makes no other, so only a version the branch pins is left out.
     """
 
     unknown = [country for country in countries if country not in COUNTRIES]
@@ -161,6 +184,7 @@ def plan_countries(
                     newest_version=newest_version,
                     pull_request_exists=pull_request_exists,
                     branch_exists=branch_exists,
+                    target_branch=target_branch,
                 )
             )
         except Exception as error:
@@ -208,6 +232,7 @@ def _plan_country(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]],
+    target_branch: Optional[str],
 ) -> dict[str, Any]:
     model_package = _check_name(
         "model package", bundle["countries"][country]["model_package"]
@@ -221,12 +246,14 @@ def _plan_country(
     national_build = builds["national_build"]
     local_area_release = builds["local_area_release"]
     local_area_build = builds["local_area_build"]
-    branch = certification_branch(
+    branch = target_branch or certification_branch(
         country, national_build, local_area_build, model_package, version
     )
 
     if version == pinned_version:
         action, reason = "skip", "already_pinned"
+    elif target_branch is not None:
+        action, reason = "check", None
     elif pull_request_exists(branch):
         action, reason = "skip", "pull_request_exists"
     elif branch_exists is not None and branch_exists(branch):
@@ -244,6 +271,7 @@ def _plan_country(
         "local_area_release": local_area_release,
         "local_area_build": local_area_build,
         "branch": branch,
+        "opens_pull_request": target_branch is None,
         "action": action,
         "reason": reason,
     }
@@ -277,6 +305,7 @@ def plan_core(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]] = None,
+    target_branch: Optional[str] = None,
 ) -> dict[str, Any]:
     """The core check's entry: what to check, or why it is left out.
 
@@ -284,9 +313,11 @@ def plan_core(
     check takes ``newest_version("policyengine-core")``. Both countries keep
     their pinned model versions and builds. The version is left out when the
     bundle pins it, its branch already has a pull request, or
-    ``branch_exists`` says the branch was pushed without one. A failed lookup
-    gives the action ``error`` with the error as its reason; a named version
-    that is not a plain release number is refused.
+    ``branch_exists`` says the branch was pushed without one. With a
+    ``target_branch``, as for a model version, only a version that branch
+    pins is left out. A failed lookup gives the action ``error`` with the
+    error as its reason; a named version that is not a plain release number
+    is refused.
     """
 
     if core_version is not None:
@@ -298,6 +329,7 @@ def plan_core(
             newest_version=newest_version,
             pull_request_exists=pull_request_exists,
             branch_exists=branch_exists,
+            target_branch=target_branch,
         )
     except Exception as error:
         # As for a country: the model checks still run, and the plan job
@@ -316,6 +348,7 @@ def _plan_core(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]],
+    target_branch: Optional[str],
 ) -> dict[str, Any]:
     pinned_core = _check_version(bundle["packages"][CORE_PACKAGE]["version"], "core")
     version = _check_version(
@@ -334,10 +367,12 @@ def _plan_core(
             ),
             **_pinned_builds(bundle, country),
         }
-    branch = core_certification_branch(version, countries)
+    branch = target_branch or core_certification_branch(version, countries)
 
     if version == pinned_core:
         action, reason = "skip", "already_pinned"
+    elif target_branch is not None:
+        action, reason = "check", None
     elif pull_request_exists(branch):
         action, reason = "skip", "pull_request_exists"
     elif branch_exists is not None and branch_exists(branch):
@@ -352,6 +387,7 @@ def _plan_core(
         "pinned_core_version": pinned_core,
         "countries": countries,
         "branch": branch,
+        "opens_pull_request": target_branch is None,
         "action": action,
         "reason": reason,
     }
@@ -769,6 +805,17 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         raise ValueError("A named model version needs --check models.")
     if args.core_version and args.check != "core":
         raise ValueError("A named core version needs --check core.")
+    target_branch = target_branch_of(args.ref)
+    one_check = args.check == "core" or (
+        args.check == "models" and args.country != "both"
+    )
+    if target_branch is not None and not one_check:
+        # The checks run side by side, and each would push to the branch: the
+        # second push would be refused after a long check.
+        raise ValueError(
+            f"A run on {target_branch!r} makes one certification: choose check "
+            "core, or check models with one country."
+        )
     bundle = json.loads(Path(BUNDLE_PATH).read_text())
     countries = list(COUNTRIES) if args.country == "both" else [args.country]
 
@@ -784,6 +831,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             newest_version=newest_pypi_version,
             pull_request_exists=pull_request_from,
             branch_exists=remote_branch_exists,
+            target_branch=target_branch,
         )
     core = None
     if args.check in ("all", "core"):
@@ -794,6 +842,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             newest_version=newest_pypi_version,
             pull_request_exists=pull_request_from,
             branch_exists=remote_branch_exists,
+            target_branch=target_branch,
         )
     to_check = [entry for entry in entries if entry["action"] == "check"]
     unplanned = [entry["country"] for entry in entries if entry["action"] == "error"]
@@ -851,6 +900,11 @@ def _is_core(entry: Mapping[str, Any]) -> bool:
 
 def _cmd_report(args: argparse.Namespace) -> int:
     entry = json.loads(args.entry)
+    if not entry["opens_pull_request"]:
+        # The issues say whether main's pins pass. Whoever started the run
+        # sees a branch's result in the run itself.
+        print(f"This run is on {entry['branch']}, so it changes no failure issue.")
+        return 0
     if _is_core(entry):
         outcome, failed_step, failed_country = _core_outcome(args)
         report_core(
@@ -949,6 +1003,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Check this model version (one country, --check models)",
     )
     plan.add_argument("--core-version", help="Check this core version (--check core)")
+    plan.add_argument(
+        "--ref",
+        default=f"refs/heads/{MAIN_BRANCH}",
+        help="The full name of the branch the run started from (GITHUB_REF). "
+        "Any branch but main takes the result itself, and the run makes one "
+        "check: core, or models with one country",
+    )
     plan.add_argument("--repository", required=True, help="owner/name")
     plan.add_argument("--github-output", help="Append the outputs to this file")
     plan.set_defaults(handler=_cmd_plan)

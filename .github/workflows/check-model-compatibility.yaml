@@ -35,6 +35,14 @@
 # pull request moving the core pin, which a person merges. A core run opens,
 # comments on or closes the "policyengine-core compatibility check failed"
 # issue, which names the country and step that failed.
+#
+# Scheduled runs, and runs started by hand from main, work on main as above. A
+# run started by hand from another branch ("Use workflow from") checks that
+# branch instead: its code, its pinned builds and its pinned versions. A pass
+# commits the certification to that branch, so a pull request can move a pin
+# itself. It opens no pull request, writes certify-build's pull request body to
+# the run's summary, and leaves the issues alone. It makes one certification:
+# check core, or check models with one country.
 
 name: Check model compatibility
 
@@ -95,7 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ github.ref }}
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -113,6 +121,7 @@ jobs:
             --country "$COUNTRY" \
             --model-version "$MODEL_VERSION" \
             --core-version "$CORE_VERSION" \
+            --ref "$GITHUB_REF" \
             --repository "$GITHUB_REPOSITORY" \
             --github-output "$GITHUB_OUTPUT"
       # After the outputs are written, so the other checks still run.
@@ -142,7 +151,7 @@ jobs:
       # The checkout keeps no token: certify-build runs without one.
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ github.ref }}
           persist-credentials: false
       # The US check downloads about 11 GB of builds and certify-build wants
       # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These
@@ -180,10 +189,10 @@ jobs:
           MODEL_VERSION: ${{ matrix.model_version }}
           OUTPUT_DIR: ${{ runner.temp }}/certification
           FOOTER: >-
-            Opened by the check-model-compatibility workflow in
+            Made by the check-model-compatibility workflow in
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
-            Each run opens its own pull request and leaves earlier ones open;
-            merge the version you want.
+            Each run on main opens its own pull request and leaves earlier
+            ones open; merge the version you want.
         run: |
           uv run --no-sync python scripts/bundle.py certify-build \
             --country "$COUNTRY" \
@@ -204,11 +213,13 @@ jobs:
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-      - name: Open a draft certification pull request
+      - name: Open a draft certification pull request, or push to the run's branch
         id: pull-request
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BRANCH: ${{ matrix.branch }}
+          # false for a run on a branch other than main.
+          OPENS_PULL_REQUEST: ${{ matrix.opens_pull_request }}
           COUNTRY: ${{ matrix.country }}
           MODEL_PACKAGE: ${{ matrix.model_package }}
           MODEL_VERSION: ${{ matrix.model_version }}
@@ -227,7 +238,9 @@ jobs:
           fi
           body="${bodies[0]}"
           label=$(printf '%s' "$COUNTRY" | tr '[:lower:]' '[:upper:]')
-          git switch -c "$BRANCH"
+          if [ "$OPENS_PULL_REQUEST" = true ]; then
+            git switch -c "$BRANCH"
+          fi
           git add --pathspec-from-file="${changed[0]}"
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -235,6 +248,10 @@ jobs:
           # git asks gh for credentials, and gh gives it GH_TOKEN.
           gh auth setup-git
           git push origin "HEAD:refs/heads/$BRANCH"
+          if [ "$OPENS_PULL_REQUEST" != true ]; then
+            cat "$body" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           url=$(gh pr create --draft --base main --head "$BRANCH" \
             --title "Certify Microcosm $label build $NATIONAL_BUILD for $MODEL_PACKAGE $MODEL_VERSION" \
             --body-file "$body")
@@ -282,7 +299,7 @@ jobs:
       # pull request step pushes with the App's token.
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ github.ref }}
           persist-credentials: false
       # The US check downloads about 11 GB of builds and certify-build wants
       # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These
@@ -319,7 +336,7 @@ jobs:
           LOCAL_AREA_BUILD: ${{ fromJSON(needs.plan.outputs.core_entry).countries.us.local_area_build }}
           OUTPUT_DIR: ${{ runner.temp }}/certification-us
           FOOTER: >-
-            Opened by the check-model-compatibility workflow in
+            Made by the check-model-compatibility workflow in
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
         run: |
           uv run --no-sync python scripts/bundle.py certify-build \
@@ -368,7 +385,7 @@ jobs:
           LOCAL_AREA_BUILD: ${{ fromJSON(needs.plan.outputs.core_entry).countries.uk.local_area_build }}
           OUTPUT_DIR: ${{ runner.temp }}/certification-uk
           FOOTER: >-
-            Opened by the check-model-compatibility workflow in
+            Made by the check-model-compatibility workflow in
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
         run: |
           uv run --no-sync python scripts/bundle.py certify-build \
@@ -412,12 +429,14 @@ jobs:
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-      - name: Open one draft pull request moving the core pin
+      - name: Open one draft pull request moving the core pin, or push to the run's branch
         id: pull-request
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ENTRY: ${{ needs.plan.outputs.core_entry }}
           BRANCH: ${{ fromJSON(needs.plan.outputs.core_entry).branch }}
+          # false for a run on a branch other than main.
+          OPENS_PULL_REQUEST: ${{ fromJSON(needs.plan.outputs.core_entry).opens_pull_request }}
           CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
           US_OUTPUT_DIR: ${{ runner.temp }}/certification-us
           UK_OUTPUT_DIR: ${{ runner.temp }}/certification-uk
@@ -438,6 +457,10 @@ jobs:
           # git asks gh for credentials, and gh gives it GH_TOKEN.
           gh auth setup-git
           git push origin "HEAD:refs/heads/$BRANCH"
+          if [ "$OPENS_PULL_REQUEST" != true ]; then
+            cat "$body" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           url=$(gh pr create --draft --base main --head "$BRANCH" \
             --title "Move policyengine-core to $CORE_VERSION for both countries' pinned builds" \
             --body-file "$body")
