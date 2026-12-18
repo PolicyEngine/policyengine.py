@@ -240,7 +240,9 @@ version on the pinned core, use `check: models` with `model_version` instead.
   checked again once any of those six pins changes. A country version named by
   hand takes the place of that country's pinned one, in the digest too, and
   the core version is then left out as already pinned only when neither
-  country's version moves. A core version that
+  country's version moves. As for a model version, a set of versions whose
+  pull request was closed is not checked again against the same builds. A
+  core version that
   can't be planned fails the run, but the model checks still run.
 - For each remaining country, a job runs `scripts/bundle.py certify-build
   --in-place` on the national and local-area builds the bundle pins, with

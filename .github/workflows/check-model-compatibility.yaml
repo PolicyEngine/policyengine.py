@@ -24,8 +24,8 @@
 #
 # The same runs check the newest policyengine-core release (or the version
 # named by hand) against both countries' pinned builds and model versions.
-# The plan leaves it out when the bundle already pins it, or a pull request
-# or a branch exists for
+# The plan leaves it out when the bundle already pins it (and no country
+# version named by hand moves), or a pull request or a branch exists for
 # certify/core/policyengine-core-<version>/<digest of both countries' pinned
 # builds and model versions>, so it is checked again once a pin changes. The
 # check-core job runs beside the model checks, in one checkout:
@@ -40,7 +40,8 @@
 # policyengine-uk version to move to, or both (us_model_version and
 # uk_model_version), for a country release that needs another core version.
 # The check-core job then certifies that country for the named version instead
-# of the pinned one, and its pull request moves every pin together.
+# of the pinned one, and its one pull request moves the core pin and each named
+# country's pin. A country that is not named keeps its pinned version.
 
 name: Check model compatibility
 
@@ -365,10 +366,16 @@ jobs:
             echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
-          git add --pathspec-from-file="${changed[0]}"
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Certify the Microcosm US builds for policyengine-core $CORE_VERSION"
+          # The list can be empty when the core stays at its pin and only the
+          # other country's version moves.
+          if [ -s "${changed[0]}" ]; then
+            git add --pathspec-from-file="${changed[0]}"
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "Certify the Microcosm US builds for policyengine-core $CORE_VERSION"
+          else
+            echo "The US certification changed no file, so there is nothing to commit."
+          fi
           # The builds the check downloaded, so the next check has the disk.
           # The pull request body stays for the pull request step.
           rm -rf "${OUTPUT_DIR:?}"/*.compatibility
@@ -412,10 +419,16 @@ jobs:
             echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
-          git add --pathspec-from-file="${changed[0]}"
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Certify the Microcosm UK builds for policyengine-core $CORE_VERSION"
+          # The list can be empty when the core stays at its pin and only the
+          # other country's version moves.
+          if [ -s "${changed[0]}" ]; then
+            git add --pathspec-from-file="${changed[0]}"
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "Certify the Microcosm UK builds for policyengine-core $CORE_VERSION"
+          else
+            echo "The UK certification changed no file, so there is nothing to commit."
+          fi
           # The builds the check downloaded, so the next check has the disk.
           # The pull request body stays for the pull request step.
           rm -rf "${OUTPUT_DIR:?}"/*.compatibility
