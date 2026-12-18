@@ -15,8 +15,8 @@ from policyengine.provenance.manifest import CountryReleaseManifest
 # commit that published them.
 US_LOCAL_AREA_DATASET_URI = (
     "hf://policyengine/populace-us/releases/microcosm-us-2024-local/"
-    "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/"
-    "populace_us_2024_acs_local.h5@28f355b8931d14fd9705ebe818554f578f1719d6"
+    "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z/"
+    "populace_us_2024_acs_local.h5@931efd6c3015bc8a5b24480608fde9c47ce5d003"
 )
 
 
@@ -119,8 +119,8 @@ class TestUSRegionRegistry:
         assert national.region_type == "national"
         assert national.dataset_path == (
             "hf://policyengine/populace-us/releases/microcosm-us-2024-national/"
-            "populace-us-2024-spm-20260915/populace_us_2024.h5"
-            "@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3"
+            "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/populace_us_2024.h5"
+            "@2155df16b8cae2c30b30000355835a3a2d2c2a19"
         )
 
     def test__given_us_registry__then_has_51_states(self):

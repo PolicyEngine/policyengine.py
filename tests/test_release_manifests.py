@@ -45,13 +45,13 @@ POLICYENGINE_VERSION = re.search(
     PYPROJECT.read_text(),
     re.MULTILINE,
 ).group(1)
-US_MODEL_VERSION = "2.2.3"
-US_BUILT_WITH_MODEL_VERSION = "2.2.1"
+US_MODEL_VERSION = "2.145.3"
+US_BUILT_WITH_MODEL_VERSION = "2.145.3"
 US_DATA_RELEASE_VERSION = "0.1.0"
-US_DATA_RELEASE_ID = "populace-us-2024-spm-20260915"
+US_DATA_RELEASE_ID = "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z"
 # populace-us publishes builds in their own release folders, read at the
 # commit that published them.
-US_DATA_RELEASE_REVISION = "0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3"
+US_DATA_RELEASE_REVISION = "2155df16b8cae2c30b30000355835a3a2d2c2a19"
 US_DATA_RELEASE_FOLDER = f"releases/microcosm-us-2024-national/{US_DATA_RELEASE_ID}"
 US_DATA_RELEASE_PATH = f"{US_DATA_RELEASE_FOLDER}/release_manifest.json"
 US_DATA_ARTIFACT_REVISION = US_DATA_RELEASE_REVISION
@@ -72,11 +72,13 @@ US_RELEASE_MANIFEST_DATASET_URI = (
 # immutable release. It remains non-default nationally and is selected for
 # states and congressional districts.
 US_LOCAL_AREA_DATASET = "populace_us_2024_acs_local"
-US_LOCAL_AREA_RELEASE_ID = "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
+US_LOCAL_AREA_RELEASE_ID = (
+    "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z"
+)
 US_LOCAL_AREA_SHA256 = (
     "3ce781c440a7f933b1d952ff4e9d9f65f4698c64b94d2fad165af0c662838d6c"
 )
-US_LOCAL_AREA_REVISION = "28f355b8931d14fd9705ebe818554f578f1719d6"
+US_LOCAL_AREA_REVISION = "931efd6c3015bc8a5b24480608fde9c47ce5d003"
 US_LOCAL_AREA_PATH = (
     f"releases/microcosm-us-2024-local/{US_LOCAL_AREA_RELEASE_ID}/"
     "populace_us_2024_acs_local.h5"
