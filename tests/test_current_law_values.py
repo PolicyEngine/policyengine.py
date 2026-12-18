@@ -14,9 +14,8 @@ Each test runs small in-memory US or UK datasets with the real models. The
 reforms are the two of the fixed reform set: the US top income tax rate at
 37.020042% and the UK basic rate at 20.020042%.
 
-The tests that check what the paired runs leave uncalculated need country
-releases that declare their current-law reads (project 14's 4.2 · 1 pins
-them); they fail on releases that declare none.
+The tests that need saved values to exist need country releases that declare
+their current-law reads; they fail on releases that declare none.
 """
 
 from __future__ import annotations
@@ -45,8 +44,7 @@ YEAR = 2026
 US_REFORM = {"gov.irs.income.bracket.rates.7": 0.37020042}
 UK_REFORM = {"gov.hmrc.income_tax.rates.uk[0].rate": 0.20020042}
 
-# The current-law reads each country release declares (project 14's 4.2 · 1
-# pins releases that declare at least these).
+# The current-law reads each pinned country release must declare, at least.
 US_DECLARED_READS = (
     "medicaid_slcsp_state_denominator",
     "medicaid_slcsp_relative_cost_index",
@@ -639,6 +637,30 @@ def test_a_values_file_reform_runs_would_refuse_counts_as_missing(
     assert current_law_values_missing(source) is missing
 
 
+def test_a_model_that_saves_no_values_ignores_the_request(tmp_path, monkeypatch):
+    """Only US and UK runs save values; ``ensure()`` must not wait for others'."""
+    from policyengine.tax_benefit_models.common.current_law_values import (
+        current_law_values_missing,
+    )
+
+    model = us_model()
+    source = new_simulation(us_dataset(tmp_path), model, store_current_law_values=True)
+    assert current_law_values_missing(source) is True
+    monkeypatch.setattr(type(model), "country_code", "be")
+    assert current_law_values_missing(source) is False
+
+
+def test_a_run_with_the_longest_output_name_is_saved(uk_data):
+    """Its values file's name would be too long, so there is none to remove."""
+    model = uk_model()
+    short = new_simulation(uk_data, model, id="")
+    longest_id = 255 - len(output_dataset_filepath(short).name)
+    simulation = run_simulation(uk_data, model, id="i" * longest_id)
+    assert len(output_dataset_filepath(simulation).name) == 255
+    simulation.save()
+    assert output_dataset_filepath(simulation).exists()
+
+
 def test_a_run_with_a_long_id_saves_its_values(us_source):
     """A values file's name may be as long as the file system allows."""
     from policyengine_core.simulations import CurrentLawValues
@@ -706,8 +728,7 @@ def us_release_without_constructor_copy(monkeypatch):
 
     Replaces the two constructor steps that build or read the copy with
     functions that do nothing, which leaves the state core's constructor
-    leaves (the state project 17's 4.1 · 24 gives a release). Releases that
-    have neither step are unchanged.
+    leaves. Releases that have neither step are unchanged.
     """
     import policyengine_us.system as us_system
 
@@ -963,6 +984,72 @@ def test_a_values_file_that_cannot_be_read_fails_values_saved(damage, tmp_path, 
     assert len(warnings) == 1
 
 
+def test_a_values_file_that_cannot_be_looked_up_fails_values_saved(
+    tmp_path, monkeypatch
+):
+    """Python before 3.14 raises from ``Path.exists`` for a folder it may not search."""
+    from policyengine.tax_benefit_models.common.current_law_values import (
+        values_for_reform_run,
+    )
+
+    model = us_model()
+    dataset = us_dataset(tmp_path)
+    source = new_simulation(dataset, model, store_current_law_values=True)
+    reform_run = new_simulation(
+        dataset, model, policy=US_REFORM, current_law_source=source
+    )
+    refused = values_path(source)
+    for method in ("exists", "stat"):
+        original = getattr(Path, method)
+
+        def look_up(self, *args, _original=original, **kwargs):
+            if self == refused:
+                raise PermissionError(13, "Permission denied", str(self))
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, look_up)
+
+    assert values_for_reform_run(reform_run) is None
+    assert supply_of(reform_run).failed_check == "values_saved"
+
+
+def test_a_values_file_replaced_while_it_is_read_is_not_used(
+    us_source, monkeypatch, caplog
+):
+    """The values and the record that is checked must come from one file."""
+    from policyengine_core.simulations import CurrentLawValues
+
+    from policyengine.tax_benefit_models.common.current_law_values import (
+        values_for_reform_run,
+    )
+
+    # Another package version saved this file, and this version replaces it
+    # just after core has read the values.
+    source = copy_of_saved_source(us_source.simulation)
+    change_core_version(source)
+    replacement = copy_of_saved_source(us_source.simulation)
+    original_load = CurrentLawValues.load
+
+    def load_then_replace(path):
+        values = original_load(path)
+        values_path(replacement).replace(values_path(source))
+        return values
+
+    monkeypatch.setattr(CurrentLawValues, "load", load_then_replace)
+    reform_run = new_simulation(
+        source.dataset,
+        source.tax_benefit_model_version,
+        policy=US_REFORM,
+        current_law_source=source,
+    )
+    caplog.set_level(logging.WARNING, logger=VALUES_LOGGER)
+
+    assert values_for_reform_run(reform_run) is None
+
+    assert supply_of(reform_run).failed_check == "values_saved"
+    assert "changed while it was read" in supply_of(reform_run).detail
+
+
 def test_a_reform_run_never_runs_its_source(us_data, us_unpaired, monkeypatch):
     model = us_model()
     source = new_simulation(us_data, model, store_current_law_values=True)
@@ -1027,6 +1114,29 @@ def test_a_simulation_run_again_with_a_policy_saves_no_values(us_data):
     assert not values_path(simulation).exists(), (
         "an earlier run's values are beside the new output"
     )
+
+
+def test_a_cache_hit_drops_what_an_unsaved_run_left(uk_data):
+    """Saving after a cache hit keeps the values saved with the cached output."""
+    from policyengine.tax_benefit_models.common.reform import (
+        compile_reform_to_policy,
+    )
+
+    model = uk_model()
+    simulation = new_simulation(uk_data, model, store_current_law_values=True)
+    simulation.ensure()
+    saved_output = simulation.output_dataset
+    saved_values = values_path(simulation).read_bytes()
+    simulation.policy = compile_reform_to_policy(
+        UK_REFORM, year=YEAR, model_version=model
+    )
+    simulation.run()
+    simulation.policy = None
+    simulation.ensure()
+    assert simulation.output_dataset is saved_output, "not answered from the cache"
+    simulation.save()
+    assert values_path(simulation).exists(), "a valid values file was removed"
+    assert values_path(simulation).read_bytes() == saved_values
 
 
 @pytest.fixture
