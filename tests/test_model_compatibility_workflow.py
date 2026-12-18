@@ -1547,6 +1547,112 @@ def test_core_plan_reads_the_committed_bundle():
         )
 
 
+NAMED_COUNTRY_VERSIONS = {"us": "2.150.0", "uk": "3.0.1"}
+
+
+def plan_core_with_country_versions(script, model_versions, *, bundle=None, **options):
+    return script.plan_core(
+        bundle or make_bundle(),
+        core_version=options.get("core_version", "3.47.0"),
+        model_versions=model_versions,
+        newest_version=newest_versions(),
+        pull_request_exists=options.get("pull_request_exists", no_pull_requests),
+        branch_exists=no_branches,
+    )
+
+
+def test_core_plan_moves_both_countries_to_the_versions_named_by_hand():
+    script = load_script()
+
+    entry = plan_core_with_country_versions(script, NAMED_COUNTRY_VERSIONS)
+
+    assert entry["action"] == "check"
+    assert entry["core_version"] == "3.47.0"
+    assert entry["countries"] == {
+        "us": {
+            **PINNED_COUNTRIES["us"],
+            "model_version": "2.150.0",
+            "pinned_model_version": "2.2.2",
+        },
+        "uk": {
+            **PINNED_COUNTRIES["uk"],
+            "model_version": "3.0.1",
+            "pinned_model_version": "2.179.2",
+        },
+    }
+    # Its own branch: the same core version on the pinned country versions
+    # is another check.
+    assert CORE_BRANCH.fullmatch(entry["branch"]), entry["branch"]
+    assert entry["branch"] != plan_core(script)["branch"]
+
+
+@pytest.mark.parametrize(("named", "other"), [("us", "uk"), ("uk", "us")])
+def test_core_plan_keeps_the_pinned_version_of_a_country_not_named(named, other):
+    script = load_script()
+    version = NAMED_COUNTRY_VERSIONS[named]
+
+    entry = plan_core_with_country_versions(script, {named: version})
+
+    assert entry["countries"][named]["model_version"] == version
+    assert entry["countries"][other] == PINNED_COUNTRIES[other]
+
+
+def test_core_plan_naming_the_pinned_country_versions_is_the_plan_without_them():
+    script = load_script()
+
+    entry = plan_core_with_country_versions(script, {"us": "2.2.2", "uk": "2.179.2"})
+
+    assert entry == plan_core(script)
+
+
+@pytest.mark.parametrize(
+    ("model_versions", "action", "reason"),
+    [
+        ({"us": "2.150.0"}, "check", None),
+        ({"uk": "3.0.1"}, "check", None),
+        ({"us": "2.2.2", "uk": "2.179.2"}, "skip", "already_pinned"),
+    ],
+    ids=["us moves", "uk moves", "nothing moves"],
+)
+def test_core_plan_skips_a_pinned_core_only_when_no_country_version_moves(
+    model_versions, action, reason
+):
+    script = load_script()
+
+    entry = plan_core_with_country_versions(
+        script, model_versions, bundle=make_bundle(core_version="3.47.0")
+    )
+
+    assert (entry["action"], entry["reason"]) == (action, reason)
+
+
+def test_core_plan_skips_named_country_versions_that_already_have_a_pull_request():
+    script = load_script()
+    asked = []
+
+    def pull_request_exists(branch):
+        asked.append(branch)
+        return True
+
+    entry = plan_core_with_country_versions(
+        script, NAMED_COUNTRY_VERSIONS, pull_request_exists=pull_request_exists
+    )
+
+    assert asked == [entry["branch"]]
+    assert (entry["action"], entry["reason"]) == ("skip", "pull_request_exists")
+
+
+@pytest.mark.parametrize("country", ["us", "uk"])
+@pytest.mark.parametrize("version", ["2.150.0 ", "2.150.0;rm", "../2.150.0", "latest"])
+def test_core_plan_refuses_a_country_version_that_is_not_a_plain_release_number(
+    country, version
+):
+    script = load_script()
+
+    with pytest.raises(ValueError, match="is not a plain release number"):
+        plan_core_with_country_versions(script, {country: version})
+
+
 def run_plan_command(script, tmp_path, monkeypatch, arguments, *, newest, bundle=None):
     bundle_path = tmp_path / "manifest.json"
     bundle_path.write_text(json.dumps(bundle or make_bundle()))
@@ -1723,6 +1829,94 @@ def test_a_named_version_needs_its_own_kind_of_check(tmp_path, monkeypatch, argu
 
     assert exit_code == 2
     assert outputs == {}
+
+
+def test_a_hand_run_moves_core_and_both_country_versions_together(
+    tmp_path, monkeypatch, capsys
+):
+    script = load_script()
+    asked = []
+
+    def newest(package):
+        asked.append(package)
+        return "999.0.0"
+
+    exit_code, outputs = run_plan_command(
+        script,
+        tmp_path,
+        monkeypatch,
+        [
+            "--check",
+            "core",
+            "--core-version",
+            "3.47.0",
+            "--us-model-version",
+            "2.150.0",
+            "--uk-model-version",
+            "3.0.1",
+        ],
+        newest=newest,
+    )
+
+    assert exit_code == 0
+    assert asked == []
+    assert outputs["any"] == "false"
+    assert outputs["core_any"] == "true"
+    assert json.loads(outputs["core_entry"]) == plan_core_with_country_versions(
+        script, NAMED_COUNTRY_VERSIONS
+    )
+    # The run's summary names the versions that move, with the pinned ones.
+    summary = capsys.readouterr().out
+    assert "policyengine-us 2.150.0 (the bundle pins 2.2.2)" in summary
+    assert "policyengine-uk 3.0.1 (the bundle pins 2.179.2)" in summary
+
+
+def test_a_core_run_with_empty_country_versions_is_the_run_without_them(
+    tmp_path, monkeypatch, capsys
+):
+    """The workflow passes both options in every run, empty when not given."""
+
+    script = load_script()
+    core_run = ["--check", "core", "--core-version", "3.47.0"]
+
+    without = run_plan_command(
+        script, tmp_path, monkeypatch, core_run, newest=newest_versions()
+    )
+    summary_without = capsys.readouterr().out
+    (tmp_path / "github_output").unlink()
+    with_empty = run_plan_command(
+        script,
+        tmp_path,
+        monkeypatch,
+        [*core_run, "--us-model-version", "", "--uk-model-version", ""],
+        newest=newest_versions(),
+    )
+
+    assert with_empty == without
+    assert with_empty[0] == 0
+    assert capsys.readouterr().out == summary_without
+
+
+@pytest.mark.parametrize("option", ["--us-model-version", "--uk-model-version"])
+@pytest.mark.parametrize(
+    "check", [[], ["--check", "models"]], ids=["check all", "check models"]
+)
+def test_a_country_version_for_a_core_run_needs_the_core_check(
+    tmp_path, monkeypatch, capsys, option, check
+):
+    script = load_script()
+
+    exit_code, outputs = run_plan_command(
+        script,
+        tmp_path,
+        monkeypatch,
+        [*check, option, "2.150.0"],
+        newest=newest_versions(),
+    )
+
+    assert exit_code == 2
+    assert outputs == {}
+    assert "needs --check core" in capsys.readouterr().err
 
 
 def make_core_entry(script, version="3.47.0"):
@@ -2252,3 +2446,150 @@ def test_every_core_run_reports_its_result(monkeypatch):
     assert (action, repository, title) == ("create", REPOSITORY, CORE_ISSUE)
     assert "Failed step: certification (UK)" in body
     assert RUN_URL in body
+
+
+# ── A core run that also moves the country packages ─────────────────────────
+
+
+def core_texts(script, entry):
+    """A core entry's failure issue and pull request body."""
+
+    issues = FakeIssues()
+    script.report_core(
+        entry,
+        outcome="failed",
+        failed_step="certification",
+        failed_country="us",
+        run_url=RUN_URL,
+        repository=REPOSITORY,
+        issues=issues,
+    )
+    body = script.core_pull_request_body(entry, {"us": "US body", "uk": "UK body"})
+    return issues.calls[-1][-1], body
+
+
+def test_a_hand_run_can_name_a_version_of_each_country_for_the_core_check():
+    document = workflow()
+    inputs = triggers(document)["workflow_dispatch"]["inputs"]
+    step = step_running(
+        document["jobs"]["plan"], "scripts/compatibility_workflow.py plan"
+    )
+
+    for country in ("us", "uk"):
+        option = inputs[f"{country}_model_version"]
+        assert option["required"] is False
+        assert "default" not in option
+        assert "check core" in option["description"]
+        variable = f"{country.upper()}_MODEL_VERSION"
+        assert step["env"][variable] == f"${{{{ inputs.{country}_model_version }}}}"
+        assert f'--{country}-model-version "${variable}"' in step["run"]
+
+
+@pytest.mark.parametrize("country", ["us", "uk"])
+def test_the_core_job_certifies_each_country_for_its_named_version(country):
+    script = load_script()
+    entry = plan_core_with_country_versions(script, NAMED_COUNTRY_VERSIONS)
+    step = step_with_id(core_job(), f"certify-{country}")
+
+    assert '--model-version "$MODEL_VERSION"' in step["run"]
+    assert (
+        planned_value(step["env"]["MODEL_VERSION"], entry)
+        == NAMED_COUNTRY_VERSIONS[country]
+    )
+    assert planned_value(step["env"]["CORE_VERSION"], entry) == "3.47.0"
+
+
+@pytest.mark.parametrize(
+    ("pinned_core", "model_versions", "title"),
+    [
+        (
+            "3.34.10",
+            {},
+            "Move policyengine-core to 3.47.0 for both countries' pinned builds",
+        ),
+        (
+            "3.34.10",
+            {"us": "2.150.0"},
+            "Move policyengine-core to 3.47.0 and policyengine-us to 2.150.0 "
+            "for both countries' pinned builds",
+        ),
+        (
+            "3.34.10",
+            {"us": "2.150.0", "uk": "3.0.1"},
+            "Move policyengine-core to 3.47.0, policyengine-us to 2.150.0 and "
+            "policyengine-uk to 3.0.1 for both countries' pinned builds",
+        ),
+        (
+            "3.47.0",
+            {"us": "2.150.0", "uk": "3.0.1"},
+            "Move policyengine-us to 2.150.0 and policyengine-uk to 3.0.1 "
+            "for both countries' pinned builds",
+        ),
+    ],
+    ids=["core only", "core and us", "core, us and uk", "us and uk"],
+)
+def test_the_core_pull_request_title_names_each_package_that_moves(
+    capsys, pinned_core, model_versions, title
+):
+    script = load_script()
+    entry = plan_core_with_country_versions(
+        script, model_versions, bundle=make_bundle(core_version=pinned_core)
+    )
+
+    assert script.main(["core-title", "--entry", json.dumps(entry)]) == 0
+    assert capsys.readouterr().out == f"{title}\n"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_core_pull_request_is_titled_with_the_country_versions_it_moves(tmp_path):
+    script = load_script()
+    pull_request = step_with_id(core_job(), "pull-request")
+    _, environment = core_pull_request_environment(script, tmp_path)
+    entry = plan_core_with_country_versions(script, NAMED_COUNTRY_VERSIONS)
+    environment |= {"ENTRY": json.dumps(entry), "BRANCH": entry["branch"]}
+
+    result, calls, _ = run_job_step(tmp_path, pull_request, environment, cwd=REPO_ROOT)
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        "[--title] [Move policyengine-core to 3.47.0, policyengine-us to 2.150.0 "
+        "and policyengine-uk to 3.0.1 for both countries' pinned builds]"
+    ) in calls[-1]
+    body = (tmp_path / "core-pull-request-body.md").read_text()
+    assert "policyengine-us from 2.2.2 to 2.150.0" in body
+
+
+def test_the_core_texts_name_the_country_versions_that_move_with_the_pinned_ones():
+    script = load_script()
+
+    issue, body = core_texts(
+        script, plan_core_with_country_versions(script, NAMED_COUNTRY_VERSIONS)
+    )
+
+    assert "policyengine-core 3.47.0 (the bundle pins 3.34.10)" in issue
+    assert "US: policyengine-us 2.150.0 (the bundle pins 2.2.2); " in issue
+    assert "UK: policyengine-uk 3.0.1 (the bundle pins 2.179.2); " in issue
+    assert body.startswith(
+        "Moves policyengine-core from 3.34.10 to 3.47.0, policyengine-us from "
+        "2.2.2 to 2.150.0 and policyengine-uk from 2.179.2 to 3.0.1 for both "
+        "countries' pinned Microcosm builds. The check-model-compatibility "
+    )
+
+
+def test_the_core_texts_say_which_packages_keep_their_pinned_version():
+    script = load_script()
+
+    issue, body = core_texts(
+        script,
+        plan_core_with_country_versions(
+            script, {"us": "2.150.0"}, bundle=make_bundle(core_version="3.47.0")
+        ),
+    )
+
+    assert "US: policyengine-us 2.150.0 (the bundle pins 2.2.2); " in issue
+    assert "UK: policyengine-uk 2.179.2; national build " in issue
+    assert body.startswith(
+        "Moves policyengine-us from 2.2.2 to 2.150.0 for both countries' pinned "
+        "Microcosm builds; policyengine-core stays at 3.47.0 and policyengine-uk "
+        "at 2.179.2. The check-model-compatibility "
+    )
