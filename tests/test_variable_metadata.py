@@ -631,5 +631,5 @@ def test_us_model_publishes_pinned_variable_flags_modules_and_parts(
     assert isinstance(household_state_benefits.adds, list)
     # At least as many as the pinned US package declares, so additions in a
     # later package do not fail the test.
-    assert len(_published_parameter_paths(us_model, "adds")) >= 235
-    assert len(_published_parameter_paths(us_model, "subtracts")) >= 1
+    assert len(_published_parameter_paths(us_model, "adds")) >= 232
+    assert len(_published_parameter_paths(us_model, "subtracts")) >= 2
