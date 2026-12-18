@@ -286,10 +286,14 @@ above. A run started from any other branch differs in these ways:
   with its list of what is left to a person, is in the run's summary.
 - It leaves the failure issues alone. A failure shows in the run only.
 
+A run can't start from a tag, or from a protected branch other than `main`,
+such as a release branch. The GitHub App can push past a protected branch's
+required review, so use a pull request's branch instead.
+
 Merge `main` into the branch first: the run uses the branch's own copy of the
 workflow, and a copy from before #846 checks `main` whichever branch it
-starts from. Don't push to the branch while the check runs, or the push at
-the end is refused and the check has to run again.
+starts from. Don't push to the branch or delete it while the run is in
+progress, or nothing is pushed at the end and the check has to run again.
 
 ## Running the steps by hand
 

@@ -806,6 +806,12 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     if args.core_version and args.check != "core":
         raise ValueError("A named core version needs --check core.")
     target_branch = target_branch_of(args.ref)
+    if target_branch is not None and args.ref_protected == "true":
+        # The App that pushes may skip the review the branch's rules ask for.
+        raise ValueError(
+            f"{target_branch!r} is protected. Start the run from a pull "
+            "request's branch instead."
+        )
     one_check = args.check == "core" or (
         args.check == "models" and args.country != "both"
     )
@@ -900,7 +906,8 @@ def _is_core(entry: Mapping[str, Any]) -> bool:
 
 def _cmd_report(args: argparse.Namespace) -> int:
     entry = json.loads(args.entry)
-    if not entry["opens_pull_request"]:
+    # A job planned before branch runs existed has no such key, and ran on main.
+    if not entry.get("opens_pull_request", True):
         # The issues say whether main's pins pass. Whoever started the run
         # sees a branch's result in the run itself.
         print(f"This run is on {entry['branch']}, so it changes no failure issue.")
@@ -1009,6 +1016,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="The full name of the branch the run started from (GITHUB_REF). "
         "Any branch but main takes the result itself, and the run makes one "
         "check: core, or models with one country",
+    )
+    plan.add_argument(
+        "--ref-protected",
+        choices=("true", "false"),
+        default="false",
+        help="Whether rules protect that branch (GITHUB_REF_PROTECTED). A "
+        "protected branch other than main is refused",
     )
     plan.add_argument("--repository", required=True, help="owner/name")
     plan.add_argument("--github-output", help="Append the outputs to this file")

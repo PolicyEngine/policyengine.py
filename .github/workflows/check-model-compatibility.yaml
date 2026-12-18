@@ -42,7 +42,8 @@
 # commits the certification to that branch, so a pull request can move a pin
 # itself. It opens no pull request, writes certify-build's pull request body to
 # the run's summary, and leaves the issues alone. It makes one certification:
-# check core, or check models with one country.
+# check core, or check models with one country. A protected branch other than
+# main is refused, because the App may push past its required review.
 
 name: Check model compatibility
 
@@ -100,8 +101,10 @@ jobs:
       any: ${{ steps.plan.outputs.any }}
       core_entry: ${{ steps.plan.outputs.core_entry }}
       core_any: ${{ steps.plan.outputs.core_any }}
+      commit: ${{ steps.checkout.outputs.commit }}
     steps:
       - uses: actions/checkout@v6
+        id: checkout
         with:
           ref: ${{ github.ref }}
       - uses: actions/setup-python@v6
@@ -122,6 +125,7 @@ jobs:
             --model-version "$MODEL_VERSION" \
             --core-version "$CORE_VERSION" \
             --ref "$GITHUB_REF" \
+            --ref-protected "$GITHUB_REF_PROTECTED" \
             --repository "$GITHUB_REPOSITORY" \
             --github-output "$GITHUB_OUTPUT"
       # After the outputs are written, so the other checks still run.
@@ -151,7 +155,8 @@ jobs:
       # The checkout keeps no token: certify-build runs without one.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          # On a branch, the commit the plan read: a later push is refused at the end.
+          ref: ${{ github.ref == 'refs/heads/main' && github.ref || needs.plan.outputs.commit }}
           persist-credentials: false
       # The US check downloads about 11 GB of builds and certify-build wants
       # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These
@@ -247,6 +252,12 @@ jobs:
               commit -q -m "Certify Microcosm $label build $NATIONAL_BUILD for $MODEL_PACKAGE $MODEL_VERSION"
           # git asks gh for credentials, and gh gives it GH_TOKEN.
           gh auth setup-git
+          # A push would bring back a branch deleted during the check.
+          if [ "$OPENS_PULL_REQUEST" != true ] &&
+            ! git ls-remote --exit-code --heads origin "refs/heads/$BRANCH"; then
+            echo "::error::Nothing was pushed: $BRANCH was not found on GitHub."
+            exit 1
+          fi
           git push origin "HEAD:refs/heads/$BRANCH"
           if [ "$OPENS_PULL_REQUEST" != true ]; then
             cat "$body" >> "$GITHUB_STEP_SUMMARY"
@@ -299,7 +310,8 @@ jobs:
       # pull request step pushes with the App's token.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          # On a branch, the commit the plan read: a later push is refused at the end.
+          ref: ${{ github.ref == 'refs/heads/main' && github.ref || needs.plan.outputs.commit }}
           persist-credentials: false
       # The US check downloads about 11 GB of builds and certify-build wants
       # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These
@@ -456,6 +468,12 @@ jobs:
             --out "$body"
           # git asks gh for credentials, and gh gives it GH_TOKEN.
           gh auth setup-git
+          # A push would bring back a branch deleted during the check.
+          if [ "$OPENS_PULL_REQUEST" != true ] &&
+            ! git ls-remote --exit-code --heads origin "refs/heads/$BRANCH"; then
+            echo "::error::Nothing was pushed: $BRANCH was not found on GitHub."
+            exit 1
+          fi
           git push origin "HEAD:refs/heads/$BRANCH"
           if [ "$OPENS_PULL_REQUEST" != true ]; then
             cat "$body" >> "$GITHUB_STEP_SUMMARY"
