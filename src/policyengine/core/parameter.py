@@ -21,6 +21,14 @@ class Parameter(BaseModel):
     data_type: Optional[type] = None
     tax_benefit_model_version: TaxBenefitModelVersion
     unit: Optional[str] = None
+    period: Optional[str] = Field(
+        default=None,
+        description=(
+            "The period the parameter's value is for, such as 'year' or "
+            "'month', as the country package's 'period' metadata writes it. "
+            "None when the package does not say."
+        ),
+    )
     economy: bool = Field(
         default=True,
         description=(
