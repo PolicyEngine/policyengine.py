@@ -2731,15 +2731,6 @@ def test_every_planned_check_lists_each_build_once(tmp_path, monkeypatch):
     )
 
 
-def test_only_the_us_local_area_build_needs_the_larger_runner(tmp_path, monkeypatch):
-    _, checks = planned_build_checks(tmp_path, monkeypatch)
-
-    assert [check["result"] for check in checks if check["larger_runner"]] == [
-        "us_local_area",
-        "core_us_local_area",
-    ]
-
-
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [
@@ -2785,7 +2776,7 @@ def test_each_build_is_checked_in_a_job_of_its_own():
     )
 
 
-def test_the_job_on_the_larger_runner_holds_no_token_that_can_write():
+def test_the_build_jobs_hold_no_token_that_can_write():
     job = build_job()
 
     assert job["permissions"] == {"contents": "read"}

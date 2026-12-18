@@ -28,7 +28,7 @@ versions (the core check). It uses four commands:
     check, of that branch's pins, and names that branch, so a pass is
     committed there and opens no pull request.
     The ``build_checks`` output lists every build those checks need, one job
-    each, and says which need a larger runner.
+    each.
 
 ``build-checks``
     Write the results those jobs passed on to files, for ``certify-build
@@ -77,8 +77,6 @@ CORE_BRANCH_PINS = ("national_build", "local_area_build", "model_version")
 OUTCOMES = ("passed", "failed", "cancelled")
 #: Each country's builds, as certify-build --check-only names them.
 BUILD_KINDS = ("national", "local-area")
-#: The builds whose file does not fit in ubuntu-latest's 16 GB of memory.
-LARGER_RUNNER_BUILDS = {("us", "local-area")}
 PYPI_TIMEOUT_SECONDS = 60
 
 _VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
@@ -444,7 +442,6 @@ def plan_build_checks(
                 if core_version
                 else f"{pins['model_package']} {pins['model_version']}"
             ),
-            "larger_runner": (country, kind) in LARGER_RUNNER_BUILDS,
             "result": ("core_" if core_version else "")
             + f"{country}_{kind.replace('-', '_')}",
         }

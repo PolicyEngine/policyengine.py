@@ -10,8 +10,7 @@
 # The check-build job runs once per build to check: scripts/bundle.py
 # certify-build --check-only runs the compatibility check on one pinned
 # national or local-area build with that model version, and the job passes its
-# result on. The builds are checked side by side, and only the US local-area
-# build uses the larger runner.
+# result on. The builds are checked side by side.
 #
 # The check job then runs once per remaining country. certify-build
 # --check-results --in-place certifies both builds for the model version on
@@ -146,16 +145,15 @@ jobs:
           exit 1
 
   # Each build's compatibility check, in a job of its own: a machine that runs
-  # out of memory stops one check, and the jobs below still report it. The US
-  # local-area build (over 13 GB) needs the larger runner, which is billed for
-  # each minute it runs. These jobs hold no token that can write.
+  # out of memory stops one check, and the jobs below still report it. These
+  # jobs hold no token that can write.
   check-build:
     name: Check the ${{ matrix.label }}
     needs: plan
     # Also when the plan job failed for a country.
     if: ${{ !cancelled() && (needs.plan.outputs.any == 'true' || needs.plan.outputs.core_any == 'true') }}
-    # pr_code_changes.yaml explains the variable.
-    runs-on: ${{ matrix.larger_runner && (vars.CERTIFY_RUNNER_X64 || 'larger-runner') || 'ubuntu-latest' }}
+    # pr_code_changes.yaml explains the variables.
+    runs-on: ${{ vars.CERTIFY_RUNNER_X64 != '' && (vars.CI_RUNNER_EVENTS == '' || contains(format(',{0},', vars.CI_RUNNER_EVENTS), format(',{0},', github.event_name))) && vars.CERTIFY_RUNNER_X64 || 'ubuntu-latest' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false

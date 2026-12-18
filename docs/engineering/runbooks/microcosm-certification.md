@@ -229,12 +229,8 @@ release against both countries' pinned builds and model versions.
   can't be planned fails the run, but the model checks still run.
 - Each build is then checked in a job of its own, side by side:
   `scripts/bundle.py certify-build --check-only national` or `local-area`,
-  with the version being checked. The US local-area build's file (over 13 GB)
-  needs more memory than `ubuntu-latest` has, so its job runs on
-  `larger-runner`, the organisation's 64-core larger runner with 256 GB. To
-  use another, set the repository variable `CERTIFY_RUNNER_X64` to its name.
-  Larger runners are billed by the minute, after the plan's monthly
-  allowance. The other checks run on `ubuntu-latest`.
+  with the version being checked. A job that runs out of memory stops only its
+  own build's check.
 - For each remaining country, a job then runs `certify-build --in-place
   --check-results` on the national and local-area builds the bundle pins, with
   that model version and their checks' results. The checkout holds no GitHub

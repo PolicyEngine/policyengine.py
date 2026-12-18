@@ -6,17 +6,16 @@
 # run on ubuntu-latest unless a repository variable names another runner
 # (Settings > Secrets and variables > Actions > Variables):
 #   CI_RUNNER_X64       instead of ubuntu-latest for those jobs
+#   CERTIFY_RUNNER_X64  instead of ubuntu-latest for the model compatibility
+#                       workflow's check-build jobs, one for each data build:
+#                       a GitHub-hosted larger runner only, billed by the
+#                       minute
 #   CI_RUNNER_EVENTS    optional: event names separated by commas, no
 #                       spaces, such as push,workflow_dispatch. Only those
-#                       events use CI_RUNNER_X64. Empty means every event.
-#   CERTIFY_RUNNER_X64  instead of larger-runner, for every event, for the
-#                       model compatibility workflow's checks of builds too
-#                       large for ubuntu-latest (the US local-area build).
-#                       larger-runner is the organisation's 64-core larger
-#                       runner; each minute on a larger runner is billed
-# Delete a variable to go back to ubuntu-latest, or larger-runner, for the
-# next run. Versioning, Publish, NotifyConsumers, the docs deploy and the
-# compatibility workflow's other jobs always keep GitHub-hosted runners. Each CI_RUNNER_X64 job has a read-only
+#                       events use the variables. Empty means every event.
+# Delete a variable to go back to ubuntu-latest for the next run. Versioning,
+# Publish, NotifyConsumers, the docs deploy and the compatibility workflow's
+# other jobs always keep GitHub-hosted runners. Each CI_RUNNER_X64 job has a read-only
 # GITHUB_TOKEN, since the organisation's default token can write. Test and
 # BundleVerification read the dataset with HUGGING_FACE_TOKEN, so point the
 # variables only at runners where that data may be processed, such as the

@@ -194,9 +194,8 @@ each country whose newest `policyengine-us` or `policyengine-uk` release the
 bundle doesn't pin yet, and whose certification branch has never had a pull
 request and doesn't exist, it checks each build the bundle pins with that
 version in a job of its own (`certify-build --check-only`), then certifies
-them on those results (`certify-build --in-place --check-results`). Only the
-US local-area build's check runs on a larger GitHub runner, which is billed by
-the minute. A pass opens a draft pull request from branch
+them on those results (`certify-build --in-place --check-results`). A pass
+opens a draft pull request from branch
 `certify/<country>/<national build>/<local-area build>/<model package>-<version>`; a failure
 opens or comments on the country's "Model compatibility check failed" issue.
 A person reviews and merges the pull request; earlier ones stay open.
