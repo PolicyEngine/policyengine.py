@@ -900,6 +900,9 @@ def test_social_security_worker_ids_are_written_as_the_model_writes_person_ids()
 def _registry_id_names(variables):
     names = set()
     for name, variable in variables.items():
+        # A yes/no variable holds no ID. Idaho's Medicaid rules name theirs "id_".
+        if variable.value_type is bool:
+            continue
         identifier = name
         # Only the Idaho program prefix shares its spelling with the ID token.
         if (variable.module_name or "").startswith("gov.states.id."):
@@ -920,7 +923,7 @@ def test_the_us_registry_classifies_every_id_named_variable():
     "name, example",
     [
         ("id_record", "person_id"),
-        ("id_tafi_claimant_id", "id_tafi_resources_eligible"),
+        ("id_tafi_claimant_id", "id_agi"),
     ],
 )
 def test_the_us_registry_detects_unclassified_ids_and_references(name, example):
@@ -2065,26 +2068,36 @@ def test_state_assignment_refuses_unaudited_structural_formulas(registry):
 
 
 @pytest.mark.parametrize(
-    "income_columns",
+    "income_columns, monthly_ssi",
     [
         (
-            "social_security_retirement",
-            "pension_income",
-            "interest_income",
-            "dividend_income",
-            "retirement_distributions",
+            (
+                "social_security_retirement",
+                "pension_income",
+                "interest_income",
+                "dividend_income",
+                "retirement_distributions",
+            ),
+            # SSI leaves out interest and dividends. It pays the 2024 federal
+            # rate less the other $800 a month, after a $20 exclusion.
+            943 - (800 - 20),
         ),
         (
-            "tax_exempt_pension_income",
-            "taxable_pension_income",
-            "ordinary_dividend_income",
-            "tax_exempt_retirement_distributions",
-            "taxable_retirement_distributions",
+            (
+                "tax_exempt_pension_income",
+                "taxable_pension_income",
+                "ordinary_dividend_income",
+                "tax_exempt_retirement_distributions",
+                "taxable_retirement_distributions",
+            ),
+            0,
         ),
     ],
     ids=["reported-totals", "reported-subtotals"],
 )
-def test_assigned_snap_reads_reported_unearned_income_totals(income_columns):
+def test_assigned_snap_reads_reported_unearned_income_totals(
+    income_columns, monthly_ssi
+):
     # Age 70 is exempt from SNAP work rules. A working-age adult without
     # dependents and without work hours fails the ABAWD time limit in
     # Mississippi, and the model then prorates their income to zero.
@@ -2093,7 +2106,10 @@ def test_assigned_snap_reads_reported_unearned_income_totals(income_columns):
     )
     sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
 
-    assert sim.calculate("snap_unearned_income", f"{YEAR}-01").tolist() == [1_500]
+    # SNAP counts SSI as unearned income too.
+    assert sim.calculate("snap_unearned_income", f"{YEAR}-01").tolist() == [
+        1_500 + monthly_ssi
+    ]
 
 
 @pytest.mark.parametrize("benefit", sorted(STATE_ASSIGNMENT_REPORTED_BENEFITS))
@@ -2352,12 +2368,9 @@ def test_state_assignment_refuses_changed_observation_leaf_default():
 
 
 def test_state_assignment_refuses_changed_observation_leaf_uprating():
-    # Both tax-exempt pension leaves are uprated by this per-capita index.
-    reform = {
-        "calibration.gov.irs.soi.tax_exempt_pension_income_per_capita": {
-            "2035-01-01": 1
-        }
-    }
+    # The model derives the per-capita index that uprates both tax-exempt pension
+    # leaves from this national total, and refuses a reform of the index itself.
+    reform = {"calibration.gov.irs.soi.tax_exempt_pension_income": {"2035-01-01": 1}}
     people = one_person_households([70]).assign(pension_income=12_000)
     with pytest.raises(
         ValueError, match="tax_exempt_.*pension_income.*changed uprating"
