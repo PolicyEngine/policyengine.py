@@ -41,6 +41,7 @@ from policyengine.tax_benefit_models.us.legacy_spm.independence import (
 from policyengine.tax_benefit_models.us.legacy_spm.registry import (
     MICROCOSM_US_2024_ACS_LOCAL_BUILD_O,
     MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263,
+    MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1719,
 )
 from policyengine.tax_benefit_models.us.legacy_spm.universe import (
     classify_acs_household_population,
@@ -48,8 +49,11 @@ from policyengine.tax_benefit_models.us.legacy_spm.universe import (
 
 ACS = "acs_2024_1yr"
 BUILD_O = MICROCOSM_US_2024_ACS_LOCAL_BUILD_O
-#: The bundle's certified ACS-local file: scope rule only, roles stored.
+#: The microcosm#1263 rebuild: scope rule only, roles stored.
 REBUILD = MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263
+#: The bundle's certified ACS-local file (microcosm#1719): scope rule only,
+#: roles stored.
+CERTIFIED = MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1719
 
 
 def _tables():
@@ -91,10 +95,12 @@ def test_registry_keys_are_unique_and_match_the_bundle():
     hashes = [source.source_sha256 for source in LEGACY_SPM_SOURCES]
     assert len(hashes) == len(set(hashes))
     manifest = get_release_manifest("us")
-    # The bundle certifies the microcosm#1263 rebuild. Build O stays
-    # registered so runs over it still reproduce.
-    assert manifest.datasets["populace_us_2024_acs_local"].sha256 == (
-        REBUILD.source_sha256
+    # The bundle certifies the microcosm#1719 build. Build O and the
+    # microcosm#1263 rebuild stay registered so runs over them still
+    # reproduce; Build O's independence list stays loadable through
+    # dataset_overlays.us.
+    assert manifest.datasets["microcosm_us_2024_acs_local"].sha256 == (
+        CERTIFIED.source_sha256
     )
     pin = BUILD_O.independence_list
     assert pin is not None
@@ -102,19 +108,22 @@ def test_registry_keys_are_unique_and_match_the_bundle():
 
 
 def test_the_rebuild_needs_only_the_scope():
-    """It stores the independence role, so it takes no list (registry rule)."""
-    assert REBUILD.spm_universe_rule == "acs_household_population"
-    assert REBUILD.independence_list is None
-    assert REBUILD in LEGACY_SPM_SOURCES
+    """Both rebuilds store the independence role, so they take no list
+    (registry rule)."""
+    for source in (REBUILD, CERTIFIED):
+        assert source.spm_universe_rule == "acs_household_population"
+        assert source.independence_list is None
+        assert source in LEGACY_SPM_SOURCES
     assert BUILD_O in LEGACY_SPM_SOURCES
 
 
 def test_only_registered_sources_are_legacy():
     assert legacy_spm_source(BUILD_O.source_sha256) == BUILD_O
     assert legacy_spm_source(REBUILD.source_sha256) == REBUILD
+    assert legacy_spm_source(CERTIFIED.source_sha256) == CERTIFIED
     assert legacy_spm_source(None) is None
     assert legacy_spm_source("0" * 64) is None
-    default = get_release_manifest("us").datasets["populace_us_2024"]
+    default = get_release_manifest("us").datasets["microcosm_us_2024"]
     assert legacy_spm_source(default.sha256) is None
 
 
@@ -516,12 +525,18 @@ def test_a_file_that_is_not_hdf5_is_out_of_date(tmp_path):
 
 def test_only_legacy_year_files_must_record_declarations(tmp_path):
     path = _empty_h5(tmp_path / "year.h5")
-    acs_local = us_datasets._expected_legacy_spm_profile("populace_us_2024_acs_local")
-    assert acs_local == expected_profile(REBUILD)
-    assert us_datasets._expected_legacy_spm_profile("populace_us_2024") is None
+    acs_local = us_datasets._expected_legacy_spm_profile("microcosm_us_2024_acs_local")
+    assert acs_local == expected_profile(CERTIFIED)
+    # The earlier name is a lookup alias for the same file.
+    assert (
+        us_datasets._expected_legacy_spm_profile("populace_us_2024_acs_local")
+        == acs_local
+    )
+    assert us_datasets._expected_legacy_spm_profile("microcosm_us_2024") is None
     assert us_datasets._expected_legacy_spm_profile("hf://other/repo/x.h5") is None
     assert year_file_problem(path, acs_local) is not None
-    # A Build O record is stale for the rebuild the bundle now certifies.
+    # A Build O record is stale for the build the bundle now certifies, and so
+    # is a record of the microcosm#1263 rebuild it certified before.
     write_record(path, _record())
     assert year_file_problem(path, acs_local) is not None
     write_record(
@@ -532,6 +547,15 @@ def test_only_legacy_year_files_must_record_declarations(tmp_path):
             independence_list=None,
         ),
     )
+    assert year_file_problem(path, acs_local) is not None
+    write_record(
+        path,
+        _record(
+            name=CERTIFIED.name,
+            source_sha256=CERTIFIED.source_sha256,
+            independence_list=None,
+        ),
+    )
     assert year_file_problem(path, acs_local) is None
     assert year_file_problem(path, None) is not None
 
@@ -539,10 +563,10 @@ def test_only_legacy_year_files_must_record_declarations(tmp_path):
 def test_a_managed_dataset_is_recognised_by_its_uri_too():
     from policyengine.provenance.manifest import resolve_dataset_reference
 
-    uri = resolve_dataset_reference("us", "populace_us_2024_acs_local")
+    uri = resolve_dataset_reference("us", "microcosm_us_2024_acs_local")
     assert uri.startswith("hf://")
-    assert us_datasets._expected_legacy_spm_profile(uri) == expected_profile(REBUILD)
-    default_uri = resolve_dataset_reference("us", "populace_us_2024")
+    assert us_datasets._expected_legacy_spm_profile(uri) == expected_profile(CERTIFIED)
+    default_uri = resolve_dataset_reference("us", "microcosm_us_2024")
     assert us_datasets._expected_legacy_spm_profile(default_uri) is None
 
 

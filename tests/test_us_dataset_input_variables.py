@@ -67,14 +67,9 @@ HIGHER_RATE_WITH_LABOR_SUPPLY_RESPONSES = {
     },
 }
 #: Inputs policyengine-us's ``Microsimulation.__init__`` adds to a
-#: simulation's ``input_variables`` whether or not anything stores them.
-POLICYENGINE_US_ADDED_INPUTS = {
-    "employment_income_before_lsr",
-    "self_employment_income_before_lsr",
-    "sstb_self_employment_income_before_lsr",
-    "weekly_hours_worked_before_lsr",
-    "long_term_capital_gains_before_response",
-}
+#: simulation's ``input_variables`` beyond the dataset's columns: it copies the
+#: stored Social Security retirement benefit to its reported-amount input.
+POLICYENGINE_US_ADDED_INPUTS = {"social_security_retirement_reported"}
 
 
 def _one_adult_dataset(person_inputs: dict[str, float]) -> PolicyEngineUSDataset:

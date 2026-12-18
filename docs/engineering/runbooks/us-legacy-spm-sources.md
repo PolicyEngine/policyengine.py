@@ -32,8 +32,9 @@ Sources are keyed by certified SHA-256 in `legacy_spm/registry.py`.
 
 | Source | Scope rule | Independence list |
 | --- | --- | --- |
-| `populace_us_2024_acs_local` Build O (`769756c3…a7ec`) | `acs_household_population` | national release `source_spm_person_independence.csv` (`22b5968d…3ce5`) |
-| `populace_us_2024_acs_local` rebuilt for microcosm#1263 (`3ce781c4…8d6c`, the bundle's certified ACS-local file) | `acs_household_population` | none: the source stores `is_spm_independent_minor_role` |
+| `populace_us_2024_acs_local` Build O (`769756c3…a7ec`) | `acs_household_population` | national release `source_spm_person_independence.csv` (`22b5968d…3ce5`), pinned in `dataset_overlays.us` since the bundle no longer certifies that release |
+| `populace_us_2024_acs_local` rebuilt for microcosm#1263 (`3ce781c4…8d6c`) | `acs_household_population` | none: the source stores `is_spm_independent_minor_role` |
+| `microcosm_us_2024_acs_local` built from microcosm#1719 (`c5c2f642…3cc9`, the bundle's certified ACS-local file) | `acs_household_population` | none: the source stores `is_spm_independent_minor_role` |
 
 ### Scope rule `acs_household_population` (#597)
 

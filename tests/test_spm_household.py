@@ -203,17 +203,23 @@ def test_state_only_graphs_require_geography_only_where_measurement_is_used(
         assert computed.to_dict()["provenance"]["spm"]["years"] == {}
 
     # Assisted ordinary resources still use the actual award, without an SPM cap.
-    assisted_ordinary = {}
-    for variable in RESOURCE_VARIABLES:
-        computed = pe.us.calculate_household(**assisted, extra_variables=[variable])
-        entity = (
-            computed.person[0]
-            if variable == "marginal_tax_rate"
-            else computed.household
-        )
-        assisted_ordinary[variable] = entity[variable]
-        assert math.isfinite(entity[variable])
-        assert computed.to_dict()["provenance"]["spm"]["years"] == {}
+    def ordinary_resources(situation):
+        resources = {}
+        for variable in RESOURCE_VARIABLES:
+            computed = pe.us.calculate_household(
+                **situation, extra_variables=[variable]
+            )
+            entity = (
+                computed.person[0]
+                if variable == "marginal_tax_rate"
+                else computed.household
+            )
+            resources[variable] = entity[variable]
+            assert math.isfinite(entity[variable])
+            assert computed.to_dict()["provenance"]["spm"]["years"] == {}
+        return resources
+
+    assisted_ordinary = ordinary_resources(assisted)
 
     # Only the assisted SPM resource graph needs geography for its housing cap:
     # the five variables the shipped contract names, and nothing household-level.
@@ -251,10 +257,17 @@ def test_state_only_graphs_require_geography_only_where_measurement_is_used(
     # Persist assisted positive controls through the same public wrapper path.
     assisted_county = deepcopy(assisted)
     assisted_county["household"]["county_fips"] = "06037"
+    # The county also sets the ACA rating area, so the premium tax credit in
+    # ordinary resources differs from the run without one. Compare each located
+    # run with the ordinary resources of its own inputs.
     actual_awards = []
-    for settings, located_inputs in (
-        ({"geography_kind": "national"}, assisted),
-        ({"geography_kind": "county"}, assisted_county),
+    for settings, located_inputs, ordinary in (
+        ({"geography_kind": "national"}, assisted, assisted_ordinary),
+        (
+            {"geography_kind": "county"},
+            assisted_county,
+            ordinary_resources(assisted_county),
+        ),
     ):
         located = pe.us.calculate_household(
             **located_inputs,
@@ -282,7 +295,7 @@ def test_state_only_graphs_require_geography_only_where_measurement_is_used(
                 if variable == "marginal_tax_rate"
                 else located.household
             )
-            assert entity[variable] == assisted_ordinary[variable]
+            assert entity[variable] == ordinary[variable]
         receipt = located.to_dict()["provenance"]["spm"]
         assert receipt["years"][str(assisted["year"])]
         assert receipt["geography_kind"] == settings["geography_kind"]
