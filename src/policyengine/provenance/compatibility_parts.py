@@ -213,6 +213,17 @@ def _peak_memory_bytes() -> int:
     return peak if sys.platform == "darwin" else peak * 1024
 
 
+def _show_progress(label: str, folder: Path, started: float) -> None:
+    """Say what this process has used so far, while it still can: a machine
+    that runs out of memory or disk is lost without an error."""
+    print(
+        f"{label}: {_peak_memory_bytes() / 1e9:.1f} GB of memory at most, "
+        f"{shutil.disk_usage(folder).free / 1e9:.1f} GB of disk free, "
+        f"{time.monotonic() - started:.0f} seconds",
+        flush=True,
+    )
+
+
 def load_part(
     request: dict[str, Any],
     *,
@@ -228,9 +239,11 @@ def load_part(
         len(all_ids) * (part - 1) // parts : len(all_ids) * part // parts
     ]
     del all_ids
+    label = f"{source.name}, part {part} of {parts}, {len(household_ids):,} households"
     try:
         part_path = folder / source.name
         tables = write_households(source, part_path, entities, household_ids)
+        _show_progress(f"{label}, written", folder, started)
         create_datasets, _ = (load_country or _load_country)(request["country"])
         (dataset,) = create_datasets(
             datasets=[str(part_path)],
@@ -239,6 +252,8 @@ def load_part(
             allow_unmanaged=True,
         ).values()
         loaded_ids = dataset.data.household["household_id"].tolist()
+        # Before the part and its year file are deleted, so at the disk's fullest.
+        _show_progress(f"{label}, loaded", folder, started)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if sorted(loaded_ids) != sorted(household_ids):
@@ -246,12 +261,7 @@ def load_part(
             f".py loaded {len(loaded_ids)} households whose IDs are not those of "
             f"the {len(household_ids)} households in the file."
         )
-    return {
-        "households": len(household_ids),
-        "tables": tables,
-        "peak_memory_bytes": _peak_memory_bytes(),
-        "seconds": time.monotonic() - started,
-    }
+    return {"tables": tables}
 
 
 def load_every_part(
@@ -290,7 +300,8 @@ def load_every_part(
         )
         completed = run(
             [sys.executable, "-I", "-m", PARTS_MODULE, str(request_path)],
-            capture_output=True,
+            # Its output, the part's progress, is shown as it runs.
+            stderr=subprocess.PIPE,
             text=True,
         )
         if completed.returncode < 0:
@@ -305,13 +316,6 @@ def load_every_part(
         for key, (part_written, part_stored) in result["tables"].items():
             written.setdefault(key, []).append(RowTally(*part_written))
             stored[key] = RowTally(*part_stored)
-        # Shown as each part ends: a runner that is lost reports nothing else.
-        print(
-            f"{label} loads: {result['households']:,} households, "
-            f"{result['peak_memory_bytes'] / 1e9:.1f} GB of memory at most, "
-            f"{result['seconds']:.0f} seconds",
-            flush=True,
-        )
     misplaced = sorted(key for key in stored if _total(written[key]) != stored[key])
     if misplaced:
         raise CompatibilityProbeError(
