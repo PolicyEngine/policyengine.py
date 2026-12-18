@@ -261,6 +261,20 @@ def supply_of(simulation: Simulation):
     return getattr(simulation, "current_law_values_supply", None)
 
 
+def assert_saved_declared_values(source: Simulation) -> None:
+    """The source saved declared values, so a paired run has some to use.
+
+    A release that declares no current-law reads saves only entity IDs, which
+    core accepts, and a comparison with an unpaired run would prove nothing.
+    """
+    from policyengine_core.simulations import CurrentLawValues
+
+    assert CurrentLawValues.load(values_path(source)).arrays, (
+        "the source run saved no values: the pinned country release declares "
+        "no current-law reads"
+    )
+
+
 def read_record(path: Path) -> dict:
     with h5py.File(path, "r") as file:
         return json.loads(file.attrs[RECORD_ATTRIBUTE])
@@ -405,12 +419,15 @@ def us_unpaired(us_data) -> Simulation:
 
 @pytest.fixture(scope="module")
 def us_paired(us_data, us_source) -> Simulation:
-    return run_simulation(
+    """A paired run made with ``ensure()``, so its result is in the cache too."""
+    paired = new_simulation(
         us_data,
         us_model(),
         policy=US_REFORM,
         current_law_source=us_source.simulation,
     )
+    paired.ensure()
+    return paired
 
 
 @pytest.fixture(scope="module")
@@ -608,6 +625,7 @@ def test_a_paired_us_reform_run_gives_the_same_output_as_an_unpaired_one(data, r
             "would_claim_wic": "takes_up_wic_if_eligible"
         }
     assert_same_output(paired, unpaired)
+    assert_saved_declared_values(source)
 
 
 def test_a_paired_uk_reform_run_gives_the_same_output_as_an_unpaired_one(
@@ -619,6 +637,7 @@ def test_a_paired_uk_reform_run_gives_the_same_output_as_an_unpaired_one(
     assert supply.failed_check is None
     assert supply.source_run_id == uk_source.simulation.storage_id
     assert_same_output(uk_paired, uk_unpaired)
+    assert_saved_declared_values(uk_source.simulation)
 
 
 @pytest.fixture
@@ -683,6 +702,7 @@ def test_a_paired_us_reform_run_without_a_constructor_copy_gives_the_same_output
     supply = supply_of(paired)
     assert supply is not None and supply.supplied is True, supply
     assert_same_output(paired, unpaired)
+    assert_saved_declared_values(us_source.simulation)
 
 
 def test_a_paired_us_reform_run_does_not_calculate_supplied_values_on_its_copy(
@@ -829,6 +849,54 @@ def test_each_failed_check_logs_its_name_and_both_run_ids(
     assert_same_output(paired, unpaired)
 
 
+def damage_values_file(path: Path, damage: str) -> None:
+    """Write a values file that cannot be read, in the way ``damage`` names."""
+    if damage == "not_hdf5":
+        path.write_bytes(b"not an HDF5 file")
+        return
+    manifest: Any = {
+        "format": "policyengine-core current-law values",
+        "format_version": 1,
+        "source_run_id": "damaged",
+        "entities": [{"key": "person", "dataset": "entity_ids/person", "dtype": 8}],
+        "arrays": [],
+    }
+    if damage == "manifest_not_an_object":
+        manifest = ["not", "an", "object"]
+    with h5py.File(path, "w") as file:
+        file["entity_ids/person"] = np.array([1, 2, 3, 4, 5])
+        file.attrs["manifest"] = json.dumps(manifest)
+        file.attrs[RECORD_ATTRIBUTE] = json.dumps({"format_version": 1})
+
+
+@pytest.mark.parametrize(
+    "damage", ["not_hdf5", "manifest_not_an_object", "dtype_not_a_string"]
+)
+def test_a_values_file_that_cannot_be_read_fails_values_saved(damage, tmp_path, caplog):
+    """No error from reading the file stops the reform run."""
+    from policyengine.tax_benefit_models.common.current_law_values import (
+        values_for_reform_run,
+    )
+
+    model = us_model()
+    dataset = us_dataset(tmp_path)
+    source = new_simulation(dataset, model, store_current_law_values=True)
+    damage_values_file(values_path(source), damage)
+    reform_run = new_simulation(
+        dataset, model, policy=US_REFORM, current_law_source=source
+    )
+    caplog.set_level(logging.WARNING, logger=VALUES_LOGGER)
+
+    assert values_for_reform_run(reform_run) is None
+
+    supply = supply_of(reform_run)
+    assert supply.supplied is False
+    assert supply.failed_check == "values_saved"
+    assert "could not be read" in supply.detail
+    warnings = [record for record in caplog.records if record.name == VALUES_LOGGER]
+    assert len(warnings) == 1
+
+
 def test_a_reform_run_never_runs_its_source(us_data, us_unpaired, monkeypatch):
     model = us_model()
     source = new_simulation(us_data, model, store_current_law_values=True)
@@ -887,33 +955,50 @@ def test_a_simulation_run_again_with_a_policy_saves_no_values(us_data):
     assert not values_path(simulation).exists()
 
 
-def test_a_cache_hit_keeps_the_supply_record_and_drops_the_source(
-    us_data, us_source, monkeypatch
-):
+@pytest.fixture
+def only_the_cache_answers(monkeypatch):
+    """Fail a US ``ensure()`` that is not answered from the cache."""
     from policyengine.tax_benefit_models.us.model import PolicyEngineUSLatest
 
-    model = us_model()
-    first = new_simulation(
-        us_data, model, policy=US_REFORM, current_law_source=us_source.simulation
-    )
-    first.ensure()
-    assert supply_of(first) is not None and supply_of(first).supplied is True
-
     def not_called(self, simulation):
-        raise AssertionError("the second ensure() was not answered from the cache")
+        raise AssertionError("ensure() was not answered from the cache")
 
     monkeypatch.setattr(PolicyEngineUSLatest, "run", not_called)
     monkeypatch.setattr(PolicyEngineUSLatest, "load", not_called)
+
+
+def test_a_cache_hit_keeps_the_supply_record_and_drops_the_source(
+    us_data, us_source, us_paired, only_the_cache_answers
+):
+    assert supply_of(us_paired) is not None and supply_of(us_paired).supplied is True
     second = new_simulation(
         us_data,
-        model,
-        id=first.id,
+        us_model(),
+        id=us_paired.id,
         policy=US_REFORM,
         current_law_source=us_source.simulation,
     )
     second.ensure()
 
-    assert supply_of(second) == supply_of(first)
-    cached = core_simulation_module._cache.get(first.storage_id)
+    assert supply_of(second) == supply_of(us_paired)
+    cached = core_simulation_module._cache.get(us_paired.storage_id)
     assert supply_of(second) is not supply_of(cached)
     assert cached.current_law_source is None
+
+
+@pytest.mark.parametrize("source", ["none", "another"])
+def test_a_cache_hit_gives_no_supply_record_of_a_source_the_run_does_not_name(
+    source, us_data, us_paired, only_the_cache_answers
+):
+    """The source is not part of the cache key, so the record names its own."""
+    model = us_model()
+    fields = {}
+    if source == "another":
+        fields["current_law_source"] = new_simulation(
+            us_data, model, store_current_law_values=True
+        )
+    second = new_simulation(us_data, model, id=us_paired.id, policy=US_REFORM, **fields)
+    second.ensure()
+
+    assert second.output_dataset is us_paired.output_dataset
+    assert supply_of(second) is None

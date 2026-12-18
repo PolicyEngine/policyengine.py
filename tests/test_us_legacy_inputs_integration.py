@@ -277,11 +277,14 @@ def test_run_over_a_region_keeps_a_stored_false_draw(tmp_path):
 
 
 def test_run_maps_the_baseline_of_a_reform_too(tmp_path, monkeypatch):
-    """A reformed run builds its baseline from the data as well.
+    """A reformed run's baseline holds the mapped data as well.
 
     policyengine-us reads baseline incomes from the baseline branch (for
     example for labor-supply responses), so an unmapped baseline would give
-    every eligible person WIC there while the reform keeps the draw.
+    every eligible person WIC there while the reform keeps the draw. A
+    policyengine-us release whose constructor builds the baseline has it
+    built from the data too; on one whose constructor builds none, core makes
+    it from the reformed simulation, with its inputs, when it is read.
     """
     built = []
     build = PolicyEngineUSLatest._build_simulation_from_dataset
@@ -300,10 +303,11 @@ def test_run_maps_the_baseline_of_a_reform_too(tmp_path, monkeypatch):
     )
     simulation.run()
 
-    assert len(built) == 2
-    baseline, reform = built
-    assert baseline is reform.baseline
-    for country_simulation in built:
+    reform = built[-1]
+    baseline = reform.baseline
+    assert baseline is not None and baseline is not reform
+    assert built[:-1] in ([], [baseline])
+    for country_simulation in (baseline, reform):
         for month in MONTHS:
             np.testing.assert_array_equal(
                 country_simulation.get_array(LIVE, month), DRAW
