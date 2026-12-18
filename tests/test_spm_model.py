@@ -16,6 +16,7 @@ from policyengine.tax_benefit_models.us.datasets import (
     PolicyEngineUSDataset,
     USYearData,
 )
+from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_reform
 
 
 @pytest.fixture
@@ -207,12 +208,7 @@ def test_real_high_level_reform_and_baseline_share_selection(
         policy={"gov.irs.credits.ctc.amount.base[0].amount": 3_000},
     )
     sim.run()
-    # A policyengine-us release whose constructor builds the baseline has it
-    # built from the data too; otherwise core makes it when it is read.
-    reform = built[-1]
-    baseline = reform.baseline
-    assert baseline is not None and baseline is not reform
-    assert built[:-1] in ([], [baseline])
+    baseline, _ = loaded_current_law_copy_and_reform(built)
     assert configurations == [sim.spm_config] * len(built)
     assert baseline.spm_config == sim.spm_config
     assert sim.spm_provenance()["scenario"] == "zero_real"

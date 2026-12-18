@@ -50,6 +50,7 @@ from policyengine.tax_benefit_models.us.legacy_inputs import (  # noqa: E402
 from policyengine.tax_benefit_models.us.model import (  # noqa: E402
     PolicyEngineUSLatest,
 )
+from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_reform  # noqa: E402
 
 YEAR = 2024
 LEGACY = "would_claim_wic"
@@ -303,11 +304,7 @@ def test_run_maps_the_baseline_of_a_reform_too(tmp_path, monkeypatch):
     )
     simulation.run()
 
-    reform = built[-1]
-    baseline = reform.baseline
-    assert baseline is not None and baseline is not reform
-    assert built[:-1] in ([], [baseline])
-    for country_simulation in (baseline, reform):
+    for country_simulation in loaded_current_law_copy_and_reform(built):
         for month in MONTHS:
             np.testing.assert_array_equal(
                 country_simulation.get_array(LIVE, month), DRAW

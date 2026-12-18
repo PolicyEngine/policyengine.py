@@ -395,6 +395,13 @@ def formula_runs(monkeypatch):
     return record
 
 
+def assert_own_declared_values_calculated(record: FormulaRuns) -> None:
+    """The recorder works: it saw the run calculate declared variables itself."""
+    assert any(
+        simulation is record.country_simulation for simulation, *_ in record.runs
+    ), "no declared variable was recorded in the run's own simulation"
+
+
 def in_run_year(period) -> bool:
     return period.start.year == YEAR and period.stop.year == YEAR
 
@@ -604,6 +611,59 @@ def test_a_saved_output_without_values_is_run_again_when_values_are_asked_for(
     assert runs == [second], "the saved output was reused without its values"
     assert values_path(second).exists()
 
+    # Once the values are saved, the output is loaded, not run again.
+    core_simulation_module._cache.clear()
+    third = new_simulation(dataset, model, id=first.id, store_current_law_values=True)
+    third.ensure()
+    assert runs == [second], "a saved output with its values was run again"
+    assert values_path(third).exists()
+
+
+@pytest.mark.parametrize(
+    ("change", "missing"),
+    [("none", False), ("another_version", True), ("damaged", True)],
+)
+def test_a_values_file_reform_runs_would_refuse_counts_as_missing(
+    change, missing, us_source
+):
+    """``ensure()`` runs the source again instead of keeping such a file."""
+    from policyengine.tax_benefit_models.common.current_law_values import (
+        current_law_values_missing,
+    )
+
+    source = copy_of_saved_source(us_source.simulation)
+    if change == "another_version":
+        change_core_version(source)
+    elif change == "damaged":
+        damage_values_file(values_path(source), "not_hdf5")
+    assert current_law_values_missing(source) is missing
+
+
+def test_a_run_with_a_long_id_saves_its_values(us_source):
+    """A values file's name may be as long as the file system allows."""
+    from policyengine_core.simulations import CurrentLawValues
+
+    from policyengine.tax_benefit_models.common.current_law_values import (
+        save_current_law_values,
+    )
+
+    source = us_source.simulation
+    values = CurrentLawValues.load(values_path(source))
+    short = new_simulation(source.dataset, source.tax_benefit_model_version, id="")
+    longest_name = 255 - len(values_path(short).name)
+    simulation = new_simulation(
+        source.dataset,
+        source.tax_benefit_model_version,
+        id="i" * longest_name,
+        store_current_law_values=True,
+    )
+    assert len(values_path(simulation).name) == 255
+    simulation._current_law_values = values
+    save_current_law_values(simulation)
+    assert values_path(simulation).exists()
+    values_path(simulation).unlink()
+    assert not list(values_path(simulation).parent.glob("*.partial"))
+
 
 # --- Supplying --------------------------------------------------------------
 
@@ -722,6 +782,7 @@ def test_a_paired_us_reform_run_does_not_calculate_supplied_values_on_its_copy(
     assert supply_of(paired) is not None and supply_of(paired).supplied is True
     country_simulation = formula_runs.country_simulation
     assert country_simulation is not None, "no values were supplied"
+    assert_own_declared_values_calculated(formula_runs)
     copy = country_simulation._current_law_source().simulation
     on_copy = [
         (branch_name, name, str(period))
@@ -753,6 +814,7 @@ def test_a_paired_uk_reform_run_does_not_calculate_supplied_values_on_its_curren
     # its constructor and assigns it to ``baseline``.
     current_law_simulation = country_simulation._current_law_source().simulation
     assert current_law_simulation is not None
+    assert_own_declared_values_calculated(formula_runs)
     on_current_law = [
         (branch_name, name, str(period))
         for simulation, branch_name, name, period in formula_runs.runs
@@ -780,6 +842,12 @@ def change_record(source: Simulation, **changes) -> None:
         file.attrs[RECORD_ATTRIBUTE] = json.dumps(record, sort_keys=True)
 
 
+def change_core_version(source: Simulation) -> None:
+    runtime_packages = dict(read_record(values_path(source))["runtime_packages"])
+    runtime_packages["policyengine-core"] = "0.0.0"
+    change_record(source, runtime_packages=runtime_packages)
+
+
 def prepare_failed_check(check: str, us_source: SourceRun, monkeypatch):
     """Return the source and policy of a paired US run that fails ``check`` alone."""
     source = us_source.simulation
@@ -794,9 +862,7 @@ def prepare_failed_check(check: str, us_source: SourceRun, monkeypatch):
         change_record(source, dataset_name="another-dataset")
     elif check == "same_model_version":
         source = copy_of_saved_source(source)
-        runtime_packages = dict(read_record(values_path(source))["runtime_packages"])
-        runtime_packages["policyengine-core"] = "0.0.0"
-        change_record(source, runtime_packages=runtime_packages)
+        change_core_version(source)
     elif check == "same_country_settings":
         source = copy_of_saved_source(source)
         change_record(source, country_settings={"spm_config": {"another": "setting"}})
@@ -935,6 +1001,7 @@ def test_an_unpaired_reform_run_writes_no_values_and_records_no_supply(us_data):
 
 
 def test_a_simulation_run_again_with_a_policy_saves_no_values(us_data):
+    """The values file beside an output is always that output's own, or absent."""
     from policyengine.tax_benefit_models.common.reform import (
         compile_reform_to_policy,
     )
@@ -944,6 +1011,11 @@ def test_a_simulation_run_again_with_a_policy_saves_no_values(us_data):
     simulation.run()
     # The current-law run exported its values, ready for save().
     assert getattr(simulation, "_current_law_values", None) is not None
+    simulation.save()
+    assert values_path(simulation).exists()
+    # Saving the same output again keeps its values.
+    simulation.save()
+    assert values_path(simulation).exists()
     # The policy is not part of the run's storage ID, so the reform output
     # goes where the current-law output would have gone.
     simulation.policy = compile_reform_to_policy(
@@ -952,7 +1024,9 @@ def test_a_simulation_run_again_with_a_policy_saves_no_values(us_data):
     simulation.run()
     simulation.save()
     assert output_dataset_filepath(simulation).exists()
-    assert not values_path(simulation).exists()
+    assert not values_path(simulation).exists(), (
+        "an earlier run's values are beside the new output"
+    )
 
 
 @pytest.fixture

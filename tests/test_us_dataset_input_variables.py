@@ -34,6 +34,7 @@ from policyengine.tax_benefit_models.us.datasets import (  # noqa: E402
 from policyengine.tax_benefit_models.us.model import (  # noqa: E402
     PolicyEngineUSLatest,
 )
+from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_reform  # noqa: E402
 
 YEAR = 2026
 NORTH_CAROLINA_STATE_FIPS = 37
@@ -183,9 +184,7 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
     )
     simulation.run()
 
-    # ``run`` builds the reform's baseline first, then the reform.
-    baseline, reform = built_simulations
-    assert baseline is reform.baseline
+    baseline, reform = loaded_current_law_copy_and_reform(built_simulations)
     # Recording the dataset's columns keeps what the list already held.
     assert POLICYENGINE_US_ADDED_INPUTS <= set(reform.input_variables)
     for country_simulation in (baseline, reform):

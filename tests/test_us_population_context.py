@@ -15,6 +15,7 @@ from policyengine.tax_benefit_models.us.datasets import (
     USYearData,
 )
 from policyengine.tax_benefit_models.us.model import PolicyEngineUSLatest
+from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_reform
 
 
 @pytest.fixture
@@ -96,8 +97,11 @@ def test_population_context_precedes_inputs_in_both_arms(
         dataset=population_tables, tax_benefit_model_version=pe.us.model, policy=reform
     )
     simulation.run()
-    assert len(countries) == (2 if reform else 1)
     assert set(writes) == {id(country) for country in countries}
+    if reform:
+        countries = loaded_current_law_copy_and_reform(countries)
+    else:
+        assert len(countries) == 1
 
     # The actual population formula uses the native weighted enrollee sum,
     # rather than the calibrated single-household denominator.
