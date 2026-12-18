@@ -476,6 +476,7 @@ class Shell:
         env: Optional[dict[str, str]] = None,
         check: bool = True,
         credentials: bool = True,
+        show_output: bool = False,
     ) -> subprocess.CompletedProcess:
         line = shlex.join(argv)
         self.argvs.append(list(argv))
@@ -502,6 +503,8 @@ class Shell:
                     handle.write(text)
                     handle.flush()
                     output.append(text)
+                    if show_output:
+                        print(text, end="", flush=True)
                 returncode = process.wait()
         print(
             f"[done] {step}: {time.monotonic() - started:.1f}s (exit {returncode})",
@@ -1357,6 +1360,8 @@ def run_check(
             python, country, build, model_version, core_version, work_dir, record_path
         ),
         step=f"compatibility check of {build.build}",
+        # Its progress is all that a runner lost during the check leaves.
+        show_output=True,
     )
     try:
         return json.loads(record_path.read_text())

@@ -689,8 +689,19 @@ class FakeShell:
     def public_commands(self, home=None):
         return [" ".join(argv) for argv in self.argvs]
 
-    def __call__(self, argv, *, step, env=None, check=True, credentials=True):
+    def __call__(
+        self,
+        argv,
+        *,
+        step,
+        env=None,
+        check=True,
+        credentials=True,
+        show_output=False,
+    ):
         self.argvs.append(list(argv))
+        # A lost runner leaves only what was shown, and no other step is long.
+        assert show_output == ("check-compatibility" in argv)
         if argv[:2] == ["git", "push"]:
             pass
         elif argv[0] == "git":
@@ -1057,6 +1068,21 @@ def test_without_a_named_core_a_build_made_with_the_model_is_not_checked(
 
     assert code == 0
     assert not [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_a_commands_output_is_logged_and_shown_only_when_asked(
+    certify_build, tmp_path, capsys, shown
+):
+    run = certify_build.Shell(tmp_path, tmp_path / "log.txt")
+    options = {"show_output": True} if shown else {}
+
+    result = run(["echo", "part 1 of 9 loads"], step="check", **options)
+
+    assert result.stdout == "part 1 of 9 loads\n"
+    assert "\npart 1 of 9 loads\n" in (tmp_path / "log.txt").read_text()
+    printed = capsys.readouterr().out.splitlines()
+    assert printed.count("part 1 of 9 loads") == shown
 
 
 def checked_separately_arguments(tmp_path, *extra, model="2.201.0"):

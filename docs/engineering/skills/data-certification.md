@@ -166,9 +166,10 @@ only when all of these hold:
    not. The build's model is read in a throwaway `uv run --isolated` with the
    build's model and core versions; the new model in the sample run's
    environment.
-3. A 2,000-household sample of each file loads and runs through .py under
-   exactly the new model's PyPI wheel (checked against PyPI's SHA-256) and
-   the core, and every headline variable has a finite, positive weighted
+3. Each file loads through .py, with every household in it, under exactly the
+   new model's PyPI wheel (checked against PyPI's SHA-256) and the core.
+4. A 2,000-household sample of each file runs under that model and core, and
+   every headline variable has a finite, positive weighted
    total: `household_net_income` and `income_tax`, plus `universal_credit`,
    `child_benefit`, `state_pension`, `pension_credit` and `housing_benefit`
    for the UK, and `snap`, `ssi` and `social_security` for the US.
@@ -179,6 +180,14 @@ integer, is ranked by the SHA-256 of
 kept (every household when a file has 2,000 or fewer). The core defaults to
 the bundle's pin. The `--work-dir` folder holds the downloaded wheel and H5
 files; files already there with the expected SHA-256 are reused.
+
+A file up to 1.5 GB is loaded whole. A larger one, such as the US local-area
+file, needs more memory than a standard GitHub-hosted runner has, so it is
+split by household into parts of about 1.5 GB or less. Each part is loaded in
+a process of its own, one after another, and the sample is run from a file
+that holds only those households. Every row must be in exactly one part: the
+check fails when a person's household is missing, or when a unit's members live
+in two households. A pass doesn't show that a machine can load the file whole.
 
 A pass writes the record to `--output`: the build, named by the SHA-256 of
 its `release_manifest.json`; the model, named by its wheel's SHA-256; the

@@ -229,7 +229,10 @@ release against both countries' pinned builds and model versions.
   can't be planned fails the run, but the model checks still run.
 - Each build is then checked in a job of its own, side by side:
   `scripts/bundle.py certify-build --check-only national` or `local-area`,
-  with the version being checked. A job that runs out of memory stops only its
+  with the version being checked. The jobs run on GitHub's standard runners. The
+  US local-area file is too large to load whole there, so its job loads it
+  [a part at a time](../skills/data-certification.md) and prints each part's
+  households, memory and time. A job that runs out of memory stops only its
   own build's check.
 - For each remaining country, a job then runs `certify-build --in-place
   --check-results` on the national and local-area builds the bundle pins, with
