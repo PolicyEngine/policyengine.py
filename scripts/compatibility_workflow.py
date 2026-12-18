@@ -33,7 +33,10 @@ versions (the core check). It uses four commands:
 ``build-checks``
     Write the results those jobs passed on to files, for ``certify-build
     --check-results``. A job that failed, or lost its runner, passed on
-    nothing: name its build in the ``failed`` output and fail.
+    nothing: name its build in the ``failed`` output and fail. Fail as well
+    when the checkout's pins are not the planned ones (``changed_pins``).
+    When the certification already has its pull request, as after "Re-run
+    failed jobs", write ``certified`` and nothing else.
 
 ``report``
     Keep one open issue per country while its model check fails, and one for
@@ -274,6 +277,7 @@ def _plan_country(
         "country": country,
         "model_package": model_package,
         "pinned_version": pinned_version,
+        "pinned_core_version": bundle["packages"][CORE_PACKAGE]["version"],
         "model_version": version,
         "national_release": national_release,
         "national_build": national_build,
@@ -447,6 +451,37 @@ def plan_build_checks(
         }
         for country, pins, core_version in planned
         for kind in BUILD_KINDS
+    ]
+
+
+def changed_pins(entry: Mapping[str, Any], bundle: Mapping[str, Any]) -> list[str]:
+    """The pins a planned entry was based on that ``bundle`` no longer has.
+
+    A model check is based on its own country's pins and the core's, a core
+    check on both countries' and the core's.
+    """
+
+    core = bundle["packages"][CORE_PACKAGE]["version"]
+    compared = [(CORE_PACKAGE, entry["pinned_core_version"], core)]
+    planned = (
+        entry["countries"]
+        if _is_core(entry)
+        else {entry["country"]: {**entry, "model_version": entry["pinned_version"]}}
+    )
+    for country, pins in planned.items():
+        model_package = bundle["countries"][country]["model_package"]
+        current = {
+            "model_version": bundle["packages"][model_package]["version"],
+            **_pinned_builds(bundle, country),
+        }
+        compared += [
+            (f"{COUNTRY_LABELS[country]} {name}", pins[name], current[name])
+            for name in CORE_BRANCH_PINS
+        ]
+    return [
+        f"{name} was {before}, now {after}"
+        for name, before, after in compared
+        if before != after
     ]
 
 
@@ -950,6 +985,16 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 
 def _cmd_build_checks(args: argparse.Namespace) -> int:
+    entry = json.loads(args.entry)
+    # The plan chose a branch with no pull request, so this run made it.
+    if entry["opens_pull_request"] and pull_request_exists(
+        args.repository, entry["branch"]
+    ):
+        _write_outputs(args.github_output, {"certified": "true"})
+        print(
+            f"{entry['branch']} already has a pull request, so nothing is left to do."
+        )
+        return 0
     failed = []
     for given in args.result:
         name, _, result = given.partition("=")
@@ -964,15 +1009,23 @@ def _cmd_build_checks(args: argparse.Namespace) -> int:
         path = Path(args.results_dir) / country / f"{kind}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(result + "\n")
-    if not failed:
-        return 0
-    names = ", ".join(failed)
-    _write_outputs(args.github_output, {"failed": names})
-    print(
-        f"::error::No passing compatibility check of the {names}. "
-        "Its own job in this run says why."
-    )
-    return 1
+    if failed:
+        names = ", ".join(failed)
+        _write_outputs(args.github_output, {"failed": names})
+        print(
+            f"::error::No passing compatibility check of the {names}. "
+            "Its own job in this run says why."
+        )
+        return 1
+    changed = ", ".join(changed_pins(entry, json.loads(Path(BUNDLE_PATH).read_text())))
+    if changed:
+        _write_outputs(args.github_output, {"changed_pins": changed})
+        print(
+            f"::error::The bundle's pins changed after this run was planned: {changed}. "
+            "Nothing was certified. Start the workflow again."
+        )
+        return 1
+    return 0
 
 
 def _outcome(args: argparse.Namespace) -> tuple[str, Optional[str]]:
@@ -1135,6 +1188,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     build_checks = commands.add_parser(
         "build-checks", help="Write the build checks' results for certify-build"
     )
+    build_checks.add_argument(
+        "--entry", required=True, help="The planned check's entry, as JSON"
+    )
+    build_checks.add_argument("--repository", required=True, help="owner/name")
     build_checks.add_argument(
         "--result",
         action="append",

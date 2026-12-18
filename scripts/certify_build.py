@@ -1390,14 +1390,20 @@ def write_check_result(
 
 
 def read_check_result(
-    directory: Path, kind: str, build: PublishedBuild, *, needs_check: bool
+    directory: Path,
+    kind: str,
+    build: PublishedBuild,
+    *,
+    core: str,
+    needs_check: bool,
 ) -> Optional[dict[str, Any]]:
     """The record a ``--check-only`` run wrote for ``build``, or null when the
     build needs no check.
 
     A result that does not fit is refused, never replaced by a check here:
-    this machine may be too small for it. certify-data compares the record's
-    own build, model and core with the certificate's."""
+    this machine may be too small for it. The core is compared here because
+    certify-data takes it from the record when no --core-version names one.
+    certify-data compares the record's build and model itself."""
 
     path = directory / f"{kind}.json"
     try:
@@ -1422,6 +1428,12 @@ def read_check_result(
         raise CertifyError(
             f"build {build.build} needs no compatibility check for these versions, "
             f"and {path} holds the record of one."
+        )
+    if record is not None and record.get("core_version") != core:
+        raise CertifyError(
+            f"build {build.build} was checked with policyengine-core "
+            f"{record.get('core_version')}, and this run certifies it for {core}. "
+            f"Run certify-build --check-only {kind} again."
         )
     return record
 
@@ -1781,7 +1793,11 @@ def _certify(
         if args.check_results is None
         else {
             kind: read_check_result(
-                args.check_results, kind, build, needs_check=build in recorded
+                args.check_results,
+                kind,
+                build,
+                core=core,
+                needs_check=build in recorded,
             )
             for kind, build in builds.items()
         }

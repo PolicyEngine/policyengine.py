@@ -668,6 +668,14 @@ CHECK_RECORD = {
 }
 
 
+def check_record(manifest_uri, core_version):
+    return {
+        **CHECK_RECORD,
+        "manifest_uri": manifest_uri,
+        "core_version": core_version,
+    }
+
+
 class FakeShell:
     """Records each command; runs git for real except `git push`, imitates the rest."""
 
@@ -735,7 +743,7 @@ class FakeShell:
                 return subprocess.CompletedProcess(argv, 1, "", "")
             record = Path(argv[argv.index("--output") + 1])
             record.parent.mkdir(parents=True, exist_ok=True)
-            record.write_text(json.dumps(CHECK_RECORD))
+            record.write_text(json.dumps(check_record(uri, asked[1])))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
@@ -1099,7 +1107,10 @@ def test_check_only_checks_one_build_and_changes_nothing_in_the_checkout(
     assert check[check.index("--model-version") + 1] == "2.201.0"
     assert check[check.index("--core-version") + 1] == "3.37.0"
     result = (tmp_path / "out" / f"{kind}.json").read_text()
-    assert json.loads(result) == {"manifest_uri": uri, "record": CHECK_RECORD}
+    assert json.loads(result) == {
+        "manifest_uri": uri,
+        "record": check_record(uri, "3.37.0"),
+    }
     # One text line, so a workflow job can pass it on as an output.
     assert len(result.splitlines()) == 1
     assert changed_files(checkout) == ""
@@ -1128,26 +1139,64 @@ def test_check_only_says_when_a_build_needs_no_check(
     assert result["manifest_uri"].endswith("/nat-b1/release_manifest.json")
 
 
-@pytest.mark.parametrize("model", ["2.201.0", "2.200.0"], ids=["both", "local-area"])
-def test_finished_checks_are_certified_without_running_them_again(
-    certify_build, monkeypatch, tmp_path, model
+def test_check_only_checks_a_build_on_another_core_than_its_own(
+    certify_build, monkeypatch, tmp_path
 ):
-    """The results of ``--check-only`` runs, as the workflow's jobs pass them on.
-
-    With 2.200.0, the model the national build was made with, only the
-    local-area build has a record."""
+    """As in a core check, which keeps the model version the build was made with."""
 
     monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
     checkout = bundle_checkout(tmp_path)
     hub, _ = hub_for(certify_build, "us")
+    args = certify_build.parse(
+        checked_separately_arguments(
+            tmp_path,
+            "--core-version",
+            "3.37.0",
+            "--check-only",
+            "national",
+            model="2.200.0",
+        )
+    )
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert step_names(FakeShell.runs) == ["uv sync", "check-compatibility"]
+    result = json.loads((tmp_path / "out" / "national.json").read_text())
+    assert result["record"]["core_version"] == "3.37.0"
+
+
+@pytest.mark.parametrize(
+    ("model", "core"),
+    [("2.201.0", None), ("2.200.0", None), ("2.200.0", "3.37.0")],
+    ids=["both", "local-area", "named core"],
+)
+def test_finished_checks_are_certified_without_running_them_again(
+    certify_build, monkeypatch, tmp_path, model, core
+):
+    """The results of ``--check-only`` runs, as the workflow's jobs pass them on.
+
+    With 2.200.0, the model the national build was made with, only the
+    local-area build has a record, unless another core is named."""
+
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    named_core = [] if core is None else ["--core-version", core]
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
     for kind in ("national", "local-area"):
         check_args = certify_build.parse(
-            checked_separately_arguments(tmp_path, "--check-only", kind, model=model)
+            checked_separately_arguments(
+                tmp_path, "--check-only", kind, *named_core, model=model
+            )
         )
         assert certify_outcome(certify_build, check_args, hub, checkout) == 0
     args = certify_build.parse(
         checked_separately_arguments(
-            tmp_path, "--check-results", str(tmp_path / "out"), model=model
+            tmp_path,
+            "--check-results",
+            str(tmp_path / "out"),
+            *named_core,
+            model=model,
         )
     )
 
@@ -1161,18 +1210,27 @@ def test_finished_checks_are_certified_without_running_them_again(
         "uv sync",
         "release_lock.py",
         "generate",
-        "snapshots",
+        # With a named core, the other country's run regenerates them.
+        *(["snapshots"] if core is None else []),
         "check",
     ]
     certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
-    flags = {"--compatibility-record", "--regional-compatibility-record"}
-    given = flags & set(certify_data)
-    assert given == (
-        flags if model == "2.201.0" else {"--regional-compatibility-record"}
-    )
-    for flag in given:
-        record = Path(certify_data[certify_data.index(flag) + 1])
-        assert json.loads(record.read_text()) == CHECK_RECORD
+    builds = {
+        "--compatibility-record": "--manifest-uri",
+        "--regional-compatibility-record": "--regional-manifest-uri",
+    }
+    if model == "2.200.0" and core is None:
+        assert "--compatibility-record" not in certify_data
+        del builds["--compatibility-record"]
+    for record_flag, uri_flag in builds.items():
+        # Each build's own record.
+        record = Path(certify_data[certify_data.index(record_flag) + 1])
+        uri = certify_data[certify_data.index(uri_flag) + 1]
+        assert json.loads(record.read_text()) == check_record(uri, core or BUNDLE_CORE)
+    if core is None:
+        assert "--core-version" not in certify_data
+    else:
+        assert certify_data[certify_data.index("--core-version") + 1] == core
     body = (tmp_path / "out" / "py.pr-body.md").read_text()
     assert "`loc-b1`: passed; no stored column dropped" in body
     assert "The compatibility checks ran separately" in body
@@ -1196,8 +1254,15 @@ def test_finished_checks_are_certified_without_running_them_again(
             lambda results: results["national"].update(record=CHECK_RECORD),
             "needs no compatibility check",
         ),
+        (
+            # main's core pin moved after the check.
+            lambda results: results["local-area"]["record"].update(
+                core_version="3.30.0"
+            ),
+            "was checked with policyengine-core 3.30.0",
+        ),
     ],
-    ids=["missing", "not checked", "another build", "unneeded record"],
+    ids=["missing", "not checked", "another build", "unneeded record", "another core"],
 )
 def test_finished_checks_that_do_not_fit_the_certification_are_refused(
     certify_build, monkeypatch, tmp_path, change, message

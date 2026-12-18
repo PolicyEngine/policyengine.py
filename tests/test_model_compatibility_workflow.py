@@ -162,6 +162,7 @@ def test_plan_checks_each_countrys_newest_release_against_its_pinned_builds():
         "country": "us",
         "model_package": "policyengine-us",
         "pinned_version": "2.2.2",
+        "pinned_core_version": "3.34.10",
         "model_version": "2.150.0",
         "national_release": "microcosm-us-2024-national",
         "national_build": "populace-us-2024-spm-20260915",
@@ -1011,7 +1012,11 @@ def test_the_check_job_runs_once_per_planned_country():
     assert check["strategy"]["matrix"] == {
         "include": "${{ fromJSON(needs.plan.outputs.matrix) }}"
     }
-    assert check["permissions"] == {"contents": "read", "issues": "write"}
+    assert check["permissions"] == {
+        "contents": "read",
+        "issues": "write",
+        "pull-requests": "read",
+    }
 
 
 def test_a_check_that_runs_too_long_fails_its_step_before_the_job_limit():
@@ -1235,6 +1240,9 @@ FAKE_COMMAND = """#!/bin/sh
 }} >> "$CALL_LOG"
 if [ '{name}' = gh ] && [ "$1" = pr ] && [ "$2" = create ]; then
   echo https://github.com/PolicyEngine/policyengine.py/pull/901
+fi
+if [ '{name}' = gh ] && [ "$1" = api ]; then
+  echo "${{PULL_REQUESTS_FROM_THE_BRANCH:-0}}"
 fi
 if [ '{name}' = git ] && [ "$1" = ls-remote ] && [ -n "$BRANCH_IS_GONE" ]; then
   exit 2
@@ -1838,6 +1846,16 @@ def make_core_entry(script, version="3.47.0", **options):
             {"job_status": "cancelled", "pull_request": "skipped"},
             ("cancelled", None, None),
         ),
+        # A cancelled run says nothing about the version, even when a build's
+        # check left no result.
+        (
+            {
+                "us_certify": "skipped",
+                "job_status": "cancelled",
+                "failed_build_checks": "US local-area build",
+            },
+            ("cancelled", None, None),
+        ),
     ],
 )
 def test_core_outcome_of_a_run_names_the_country_and_step_that_failed(
@@ -1992,7 +2010,11 @@ def test_the_core_job_runs_beside_the_model_checks_when_the_plan_chose_a_core_ve
     assert job["needs"] == ["plan", "check-build"]
     assert job["if"] == "${{ !cancelled() && needs.plan.outputs.core_any == 'true' }}"
     assert "strategy" not in job
-    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    assert job["permissions"] == {
+        "contents": "read",
+        "issues": "write",
+        "pull-requests": "read",
+    }
     assert job["runs-on"] == workflow()["jobs"]["check"]["runs-on"]
     # GitHub-hosted runners stop a job after six hours.
     assert job["timeout-minutes"] < 360
@@ -2866,9 +2888,62 @@ def test_the_build_job_passes_on_one_result_per_build():
     }
 
 
-def read_build_checks(tmp_path, job_name, results):
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_build_check_that_fails_passes_no_result_on(tmp_path):
+    """Even when certify-build wrote one before it failed."""
+
+    step = step_with_id(build_job(), "check")
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    (commands / "uv").write_text(FAKE_UV + "exit 1\n")
+    (commands / "uv").chmod(0o755)
+
+    run, _, outputs = run_job_step(
+        tmp_path,
+        step,
+        {
+            **dict.fromkeys(step["env"], "x"),
+            "BUILD": "national",
+            "RESULT": "us_national",
+            "OUTPUT_DIR": str(tmp_path / "check"),
+            "UV_ARGUMENTS": str(tmp_path / "uv_arguments"),
+        },
+    )
+
+    assert run.returncode == 1
+    assert outputs == ""
+
+
+def planned_on_this_checkout(job_name):
+    """The entry a plan makes from this repository's own bundle."""
+
+    script = load_script()
+    bundle = json.loads(Path(script.BUNDLE_PATH).read_text())
+    if job_name == "check-core":
+        return script.plan_core(
+            bundle,
+            core_version="999.0.0",
+            newest_version=newest_versions(),
+            pull_request_exists=no_pull_requests,
+        )
+    (entry,) = script.plan_countries(
+        bundle,
+        countries=["us"],
+        model_version="999.0.0",
+        newest_version=newest_versions(),
+        pull_request_exists=no_pull_requests,
+    )
+    return entry
+
+
+def read_build_checks(tmp_path, job_name, results, *, entry=None):
     step = step_with_id(workflow()["jobs"][job_name], "build-checks")
-    environment = {"RESULTS_DIR": str(tmp_path / "results"), "COUNTRY": "us"}
+    environment = {
+        "RESULTS_DIR": str(tmp_path / "results"),
+        "COUNTRY": "us",
+        "ENTRY": json.dumps(entry or planned_on_this_checkout(job_name)),
+        "GITHUB_REPOSITORY": REPOSITORY,
+    }
     environment |= {name: "" for name in step["env"] if name not in environment}
     environment |= results
     run, _, outputs = run_job_step(tmp_path, step, environment, cwd=REPO_ROOT)
@@ -2884,6 +2959,8 @@ def test_the_check_job_reads_its_own_countrys_results(tmp_path):
     steps = steps_of(job)
 
     assert step["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "ENTRY": "${{ toJSON(matrix) }}",
         "COUNTRY": "${{ matrix.country }}",
         "RESULTS_DIR": "${{ runner.temp }}/build-checks",
         "NATIONAL": "${{ needs.check-build.outputs[format('{0}_national', matrix.country)] }}",
@@ -2924,6 +3001,8 @@ def test_the_core_job_reads_both_countries_results(tmp_path):
     step = step_with_id(job, "build-checks")
 
     assert step["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "ENTRY": "${{ needs.plan.outputs.core_entry }}",
         "RESULTS_DIR": "${{ runner.temp }}/build-checks",
         **{
             name.removeprefix("core_").upper(): (
@@ -2947,6 +3026,112 @@ def test_the_core_job_reads_both_countries_results(tmp_path):
 
     assert run.returncode == 1
     assert outputs == "failed=US local-area build, UK local-area build\n"
+
+
+PASSED_CHECKS = {
+    "check": {"NATIONAL": PASSED_CHECK, "LOCAL_AREA": PASSED_CHECK},
+    "check-core": {
+        name: PASSED_CHECK
+        for name in ("US_NATIONAL", "US_LOCAL_AREA", "UK_NATIONAL", "UK_LOCAL_AREA")
+    },
+}
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("results", ["passed", "missing"])
+@pytest.mark.parametrize("job_name", ["check", "check-core"])
+def test_a_certification_that_has_its_pull_request_is_left_alone(
+    tmp_path, job_name, results
+):
+    """Running a run's failed jobs again also runs the jobs that depend on
+    them, so a country that passed comes back here with its pull request."""
+
+    given = PASSED_CHECKS[job_name] if results == "passed" else {}
+
+    run, outputs = read_build_checks(
+        tmp_path, job_name, {**given, "PULL_REQUESTS_FROM_THE_BRANCH": "1"}
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert outputs == "certified=true\n"
+    branch = planned_on_this_checkout(job_name)["branch"]
+    assert f"[head=PolicyEngine:{branch}]" in (tmp_path / "calls.log").read_text()
+    job = workflow()["jobs"][job_name]
+    reads_results = steps_of(job).index(step_with_id(job, "build-checks"))
+    later = steps_of(job)[reads_results + 1 :]
+    assert len(later) > 5
+    for step in later:
+        # So nothing is pushed twice, and the failure issue stays as it is.
+        assert "steps.build-checks.outputs.certified != 'true'" in step["if"], step
+
+
+def test_a_run_on_a_branch_looks_for_no_pull_request(tmp_path, monkeypatch):
+    """The branch's own pull request is open before its certification."""
+
+    script = load_script()
+    monkeypatch.setattr(
+        script, "pull_request_exists", lambda *_: pytest.fail("looked for one")
+    )
+    entry = planned_on_this_checkout("check")
+    entry |= {"branch": "a-pull-request", "opens_pull_request": False}
+
+    exit_code = script.main(
+        [
+            "build-checks",
+            "--entry",
+            json.dumps(entry),
+            "--repository",
+            REPOSITORY,
+            "--results-dir",
+            str(tmp_path),
+            "--result",
+            f"us/national={PASSED_CHECK}",
+        ]
+    )
+
+    assert exit_code == 0
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("job_name", "pin", "named"),
+    [
+        ("check", "pinned_core_version", "policyengine-core was 0.0.1"),
+        ("check", "pinned_version", "US model_version was 0.0.1"),
+        ("check", "national_build", "US national_build was 0.0.1"),
+        ("check", "local_area_build", "US local_area_build was 0.0.1"),
+        ("check-core", "pinned_core_version", "policyengine-core was 0.0.1"),
+        ("check-core", "model_version", "UK model_version was 0.0.1"),
+        ("check-core", "national_build", "UK national_build was 0.0.1"),
+        ("check-core", "local_area_build", "UK local_area_build was 0.0.1"),
+    ],
+)
+def test_nothing_is_certified_once_main_pins_something_else(
+    tmp_path, job_name, pin, named
+):
+    """Each job checks out the newest main, so a pull request merged during
+    the checks would otherwise be undone by certifying the older pins on it."""
+
+    entry = planned_on_this_checkout(job_name)
+    in_country = job_name == "check-core" and pin != "pinned_core_version"
+    (entry["countries"]["uk"] if in_country else entry)[pin] = "0.0.1"
+
+    run, outputs = read_build_checks(
+        tmp_path, job_name, PASSED_CHECKS[job_name], entry=entry
+    )
+
+    assert run.returncode == 1
+    assert outputs.startswith(f"changed_pins={named}, now ")
+    assert outputs.count("\n") == 1
+    assert "::error::" in run.stdout and named in run.stdout
+    # It says nothing about the version, so the failure issue stays as it is.
+    report = step_named(
+        workflow()["jobs"][job_name], "Open, update or close the failure issue"
+    )
+    assert report["if"] == (
+        "${{ always() && steps.build-checks.outputs.certified != 'true' "
+        "&& steps.build-checks.outputs.changed_pins == '' }}"
+    )
 
 
 @pytest.mark.parametrize("make_planned_entry", [make_entry, make_core_entry])

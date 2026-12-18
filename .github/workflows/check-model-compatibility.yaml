@@ -246,6 +246,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: read
     steps:
       # First, so the issue step below always has the script.
       # The checkout keeps no token: certify-build runs without one.
@@ -255,27 +256,37 @@ jobs:
           ref: ${{ github.ref == 'refs/heads/main' && github.ref || needs.plan.outputs.commit }}
           persist-credentials: false
       # Fails when a build's check did not pass, and names the build for the
-      # issue step. python3, as there: nothing is installed yet.
+      # issue step, or when the bundle's pins changed after the plan. Skips
+      # the steps below when "Re-run failed jobs" comes back to a
+      # certification that has its pull request. python3, as in the issue
+      # step: nothing is installed yet.
       - name: Read the builds' check results
         id: build-checks
         env:
+          GH_TOKEN: ${{ github.token }}
+          ENTRY: ${{ toJSON(matrix) }}
           COUNTRY: ${{ matrix.country }}
           RESULTS_DIR: ${{ runner.temp }}/build-checks
           NATIONAL: ${{ needs.check-build.outputs[format('{0}_national', matrix.country)] }}
           LOCAL_AREA: ${{ needs.check-build.outputs[format('{0}_local_area', matrix.country)] }}
         run: |
           python3 scripts/compatibility_workflow.py build-checks \
+            --entry "$ENTRY" \
+            --repository "$GITHUB_REPOSITORY" \
             --results-dir "$RESULTS_DIR" \
             --result "$COUNTRY/national=$NATIONAL" \
             --result "$COUNTRY/local-area=$LOCAL_AREA" \
             --github-output "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v8.1.0
+        if: steps.build-checks.outputs.certified != 'true'
         with:
           version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@v6
+        if: steps.build-checks.outputs.certified != 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the pinned environment
+        if: steps.build-checks.outputs.certified != 'true'
         env:
           COUNTRY: ${{ matrix.country }}
         run: uv sync --frozen --extra "$COUNTRY" --extra dev --python "$PYTHON_VERSION"
@@ -283,6 +294,7 @@ jobs:
       # failed check. A job that reaches its limit is cancelled, and the issue
       # step would then leave the failure issue alone.
       - name: Certify the pinned builds for the model version
+        if: steps.build-checks.outputs.certified != 'true'
         id: certify
         timeout-minutes: 45
         env:
@@ -316,12 +328,14 @@ jobs:
       # and pull requests made with the App's token start the pull request's
       # own workflows; the job's token would not.
       - name: Generate GitHub App token
+        if: steps.build-checks.outputs.certified != 'true'
         id: app-token
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
       - name: Open a draft certification pull request, or push to the run's branch
+        if: steps.build-checks.outputs.certified != 'true'
         id: pull-request
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -372,7 +386,7 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
       # python3, not python: the runner has it even when setup-python failed.
       - name: Open, update or close the failure issue
-        if: always()
+        if: ${{ always() && steps.build-checks.outputs.certified != 'true' && steps.build-checks.outputs.changed_pins == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ENTRY: ${{ toJSON(matrix) }}
@@ -411,6 +425,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: read
     steps:
       # First, so the issue step below always has the script.
       # The checkout keeps no token: certify-build runs without one, and the
@@ -421,10 +436,15 @@ jobs:
           ref: ${{ github.ref == 'refs/heads/main' && github.ref || needs.plan.outputs.commit }}
           persist-credentials: false
       # Fails when a build's check did not pass, and names the build for the
-      # issue step. python3, as there: nothing is installed yet.
+      # issue step, or when the bundle's pins changed after the plan. Skips
+      # the steps below when "Re-run failed jobs" comes back to a
+      # certification that has its pull request. python3, as in the issue
+      # step: nothing is installed yet.
       - name: Read the builds' check results
         id: build-checks
         env:
+          GH_TOKEN: ${{ github.token }}
+          ENTRY: ${{ needs.plan.outputs.core_entry }}
           RESULTS_DIR: ${{ runner.temp }}/build-checks
           US_NATIONAL: ${{ needs.check-build.outputs.core_us_national }}
           US_LOCAL_AREA: ${{ needs.check-build.outputs.core_us_local_area }}
@@ -432,6 +452,8 @@ jobs:
           UK_LOCAL_AREA: ${{ needs.check-build.outputs.core_uk_local_area }}
         run: |
           python3 scripts/compatibility_workflow.py build-checks \
+            --entry "$ENTRY" \
+            --repository "$GITHUB_REPOSITORY" \
             --results-dir "$RESULTS_DIR" \
             --result "us/national=$US_NATIONAL" \
             --result "us/local-area=$US_LOCAL_AREA" \
@@ -439,18 +461,22 @@ jobs:
             --result "uk/local-area=$UK_LOCAL_AREA" \
             --github-output "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v8.1.0
+        if: steps.build-checks.outputs.certified != 'true'
         with:
           version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@v6
+        if: steps.build-checks.outputs.certified != 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       # certify-build syncs each country's extra itself before its check.
       - name: Install the pinned environment
+        if: steps.build-checks.outputs.certified != 'true'
         run: uv sync --frozen --extra us --extra dev --python "$PYTHON_VERSION"
       # A step that reaches its limit fails, and the issue step reports a
       # failed check. A job that reaches its limit is cancelled, and the issue
       # step would then leave the failure issue alone.
       - name: Certify the US builds for the core version
+        if: steps.build-checks.outputs.certified != 'true'
         id: certify-us
         timeout-minutes: 45
         env:
@@ -482,6 +508,7 @@ jobs:
       # A commit in this checkout only, so the UK run starts from a checkout
       # with no changes. Nothing is pushed until both countries pass.
       - name: Commit the US certification in the checkout
+        if: steps.build-checks.outputs.certified != 'true'
         id: commit-us
         env:
           COUNTRY: us
@@ -499,6 +526,7 @@ jobs:
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Certify the Microcosm US builds for policyengine-core $CORE_VERSION"
       - name: Certify the UK builds for the core version
+        if: steps.build-checks.outputs.certified != 'true'
         id: certify-uk
         timeout-minutes: 45
         env:
@@ -528,6 +556,7 @@ jobs:
             --output-dir "$OUTPUT_DIR" \
             --pr-body-footer "$FOOTER"
       - name: Commit the UK certification in the checkout
+        if: steps.build-checks.outputs.certified != 'true'
         id: commit-uk
         env:
           COUNTRY: uk
@@ -548,12 +577,14 @@ jobs:
       # push and a pull request made with the App's token start the pull
       # request's own workflows; the job's token would not.
       - name: Generate GitHub App token
+        if: steps.build-checks.outputs.certified != 'true'
         id: app-token
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
       - name: Open one draft pull request moving the core pin, or push to the run's branch
+        if: steps.build-checks.outputs.certified != 'true'
         id: pull-request
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -597,7 +628,7 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
       # python3, not python: the runner has it even when setup-python failed.
       - name: Open, update or close the failure issue
-        if: always()
+        if: ${{ always() && steps.build-checks.outputs.certified != 'true' && steps.build-checks.outputs.changed_pins == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ENTRY: ${{ needs.plan.outputs.core_entry }}

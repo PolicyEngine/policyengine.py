@@ -131,7 +131,7 @@ them. Never run the full test suite locally for a certification.
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
 | `--output-dir PATH` | Where the command log, the pull request body, the compatibility check's downloads and, with `--in-place`, the list of changed files go (default: the folder that holds the worktree or checkout). |
 | `--check-only national\|local-area` | With `--in-place`: run this build's compatibility check alone, write its result to `<output dir>/national.json` or `<output dir>/local-area.json`, and stop. Changes nothing in the checkout. |
-| `--check-results DIR` | Certify on the results `--check-only` wrote for each build, and run no check. A result that is missing, or is for another build, is refused. |
+| `--check-results DIR` | Certify on the results `--check-only` wrote for each build, and run no check. A result that is missing, or is for another build or core, is refused. |
 | `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same builds and model. |
 | `--push` / `--open-pr` | Push the branch; open a draft pull request (needs `--push`). |
 | `--pr-base BRANCH` | The branch the draft pull request merges into (default: `main`). |
@@ -257,8 +257,12 @@ release against both countries' pinned builds and model versions.
   failed: US" (or UK); the next pass closes it, and a cancelled run leaves
   it as it is. A build's check that fails, loses its runner or runs longer
   than 150 minutes counts as a failure, and the issue names the build. To run
-  only the failed jobs again, choose **Re-run failed jobs** on the run's page:
-  the checks that passed keep their results.
+  only the failed checks again, choose **Re-run failed jobs** on the run's
+  page. The checks that passed keep their results. The certifying jobs run
+  again too, and one that already has its pull request does nothing.
+- Nothing is certified when `main`'s pins change after the run was planned,
+  because that would move them back. The job fails, says which pins changed
+  and leaves the issue as it is; start the workflow again.
 - A failed core check opens or comments on the issue "policyengine-core
   compatibility check failed", which names the step (a build's check, setup,
   certification, commit or pull request) and the country that failed; the next
