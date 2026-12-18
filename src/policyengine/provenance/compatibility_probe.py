@@ -10,7 +10,10 @@ request.json``) and writes the result to the request's ``result_path``:
 - for each H5 file, its household count, the sampled households' digest and
   the weighted totals of the headline variables over the sample.
 
-The sample is loaded and simulated through .py, as a user's run would be.
+The sample is drawn from the file's household IDs and written to a file of
+its own (``compatibility_sample``), because loading a whole US local-area
+build needs more memory than a GitHub-hosted runner has. That file is loaded
+and simulated through .py, as a user's run would be.
 The model-version constructor asks for the bundle's data certificate, which
 names another model while the check runs; inside this process only that
 lookup is replaced (``replace_certificate_lookup``).
@@ -29,7 +32,10 @@ import sys
 from collections.abc import Callable, Iterable
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Final, Optional, Union
+from typing import TYPE_CHECKING, Any, Final, Optional, Union
+
+if TYPE_CHECKING:
+    from policyengine.provenance.compatibility_sample import HouseholdSample
 
 SAMPLE_HOUSEHOLDS = 2000
 SAMPLE_METHOD: Final = "sha256_rank_v1"
@@ -145,6 +151,27 @@ def _model_surface(model_version: str, model_package: str):
     return _model_surface(model_version, model_package=model_package)
 
 
+def _write_sample(
+    source: Path, folder: Path, country: str, sample_size: int
+) -> Optional[HouseholdSample]:
+    """Write ``source``'s sampled households to a file of their own.
+
+    Returns None for a US file in PolicyEngine core's variable/period layout,
+    which has no entity tables to sample: it is loaded whole.
+    """
+    from policyengine.provenance.compatibility_sample import write_household_sample
+    from policyengine.provenance.regional_input_surface import (
+        UK_ENTITIES,
+        US_ENTITIES,
+        _us_layout,
+    )
+
+    if country == "us" and _us_layout(source) == "core":
+        return None
+    entities = US_ENTITIES if country == "us" else UK_ENTITIES
+    return write_household_sample(source, folder / source.name, entities, sample_size)
+
+
 def _simulate(
     dataset: Any,
     model: Any,
@@ -199,10 +226,15 @@ def run_probe(
         variables_by_entity.setdefault(entity, []).append(variable)
     artifacts = {}
     for name, artifact in request["artifacts"].items():
+        source = Path(artifact["path"])
+        data_folder = Path(request["data_folder"]) / name
+        drawn = _write_sample(
+            source, data_folder / "sample", request["country"], request["sample_size"]
+        )
         created = create_datasets(
-            datasets=[artifact["path"]],
+            datasets=[str(drawn.path if drawn else source)],
             years=[int(artifact["year"])],
-            data_folder=str(Path(request["data_folder"]) / name),
+            data_folder=str(data_folder),
             allow_unmanaged=True,
         )
         if len(created) != 1:
@@ -210,11 +242,15 @@ def run_probe(
                 f"{name}: .py created {len(created)} datasets, not one."
             )
         (dataset,) = created.values()
-        household_ids = dataset.data.household["household_id"].tolist()
-        sample = sample_household_ids(household_ids, request["sample_size"])
+        if drawn:
+            households, sample = drawn.households, drawn.household_ids
+        else:
+            household_ids = dataset.data.household["household_id"].tolist()
+            households = len(household_ids)
+            sample = sample_household_ids(household_ids, request["sample_size"])
         output = simulate(dataset, model, sample, variables_by_entity)
         artifacts[name] = {
-            "households": len(household_ids),
+            "households": households,
             "sample_households": len(sample),
             "sample_household_ids_sha256": household_ids_sha256(sample),
             "totals": weighted_totals(output, variable_entities),
