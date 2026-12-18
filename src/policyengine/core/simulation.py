@@ -297,6 +297,10 @@ class Simulation(BaseModel):
                 and supply.source_run_id == self.current_law_source.storage_id
                 else None
             )
+            # An earlier run() here that was never saved must not write or
+            # remove the values file saved with the cached output.
+            self._current_law_values = None
+            self._replaces_saved_current_law_values = False
             return
         # Run after leaving the except blocks. An error raised inside one
         # would carry the handled load error as its context, and Python

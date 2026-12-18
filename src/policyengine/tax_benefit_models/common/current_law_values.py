@@ -25,6 +25,7 @@ records what happened. A reform run never runs, loads or saves its source.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -51,6 +52,9 @@ RECORD_ATTRIBUTE = "policyengine_current_law_values"
 RECORD_FORMAT_VERSION = 1
 """The version of the record this .py writes, and the only one it reads."""
 
+_COUNTRIES = ("us", "uk")
+"""The countries whose runs save and supply current-law values."""
+
 _UK_RUNTIME_PACKAGES = ("policyengine", "policyengine-uk", "policyengine-core")
 
 
@@ -68,6 +72,7 @@ def current_law_values_filepath(simulation: Simulation) -> Path:
 def _saves_current_law_values(simulation: Simulation) -> bool:
     return (
         simulation.store_current_law_values
+        and _country_code(simulation) in _COUNTRIES
         and simulation.policy is None
         and simulation.dynamic is None
     )
@@ -78,8 +83,8 @@ def current_law_values_missing(simulation: Simulation) -> bool:
 
     That is no file, one that cannot be read, or one whose record differs
     from this run's (saved by other package versions, for example): every
-    reform run would refuse such a file. Only a run with no policy and no
-    dynamic saves values; for any other run this is ``False``.
+    reform run would refuse such a file. Only a US or UK run with no policy
+    and no dynamic saves values; for any other run this is ``False``.
     """
     if not _saves_current_law_values(simulation):
         return False
@@ -99,9 +104,13 @@ def _runtime_packages(simulation: Simulation) -> dict[str, str]:
     return {name: metadata.version(name) for name in _UK_RUNTIME_PACKAGES}
 
 
+def _country_code(simulation: Simulation) -> Optional[str]:
+    return getattr(simulation.tax_benefit_model_version, "country_code", None)
+
+
 def _country(simulation: Simulation) -> str:
-    country = getattr(simulation.tax_benefit_model_version, "country_code", None)
-    if country not in ("us", "uk"):
+    country = _country_code(simulation)
+    if country not in _COUNTRIES:
         raise ValueError(
             f"Current-law values are saved and supplied only for US and UK runs, "
             f"not for {country!r}."
@@ -188,9 +197,16 @@ def remove_replaced_current_law_values(simulation: Simulation) -> None:
     run's values beside it, even if saving stops part way. Saving the same
     run again, or a loaded output, removes nothing.
     """
-    if simulation._replaces_saved_current_law_values:
+    if not simulation._replaces_saved_current_law_values:
+        return
+    try:
         current_law_values_filepath(simulation).unlink(missing_ok=True)
-        simulation._replaces_saved_current_law_values = False
+    except OSError as error:
+        # The values file's name is longer than the output's. If it is too
+        # long for the file system, no values file can exist.
+        if error.errno != errno.ENAMETOOLONG:
+            raise
+    simulation._replaces_saved_current_law_values = False
 
 
 def save_current_law_values(simulation: Simulation) -> None:
@@ -252,15 +268,17 @@ def _read_saved_values(source: Simulation) -> tuple[CurrentLawValues, dict]:
     from policyengine_core.simulations import CurrentLawValues
 
     path = current_law_values_filepath(source)
-    if not path.exists():
-        raise _CheckFailed(
-            "values_saved", f"the source run saved no current-law values at {path}"
-        )
     try:
+        status_before = path.stat()
         values = CurrentLawValues.load(path)
         with h5py.File(path, "r") as file:
             raw_record = file.attrs.get(RECORD_ATTRIBUTE)
         record = json.loads(raw_record) if raw_record is not None else None
+        status_after = path.stat()
+    except FileNotFoundError as error:
+        raise _CheckFailed(
+            "values_saved", f"the source run saved no current-law values at {path}"
+        ) from error
     except Exception as error:
         # Core raises whatever reading a damaged or foreign file raises, such
         # as AttributeError for a manifest that is not an object. None of it
@@ -270,6 +288,15 @@ def _read_saved_values(source: Simulation) -> tuple[CurrentLawValues, dict]:
             f"the values file at {path} could not be read: "
             f"{type(error).__name__}: {error}",
         ) from error
+    if (
+        not os.path.samestat(status_before, status_after)
+        or status_before.st_mtime_ns != status_after.st_mtime_ns
+    ):
+        # Core and .py each open the file, so the values and the record may
+        # come from different files.
+        raise _CheckFailed(
+            "values_saved", f"the values file at {path} changed while it was read"
+        )
     if not isinstance(record, dict):
         raise _CheckFailed(
             "values_saved", f"the values file at {path} has no .py record"
