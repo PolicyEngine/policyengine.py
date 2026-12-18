@@ -366,8 +366,9 @@ jobs:
             echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
-          # The list can be empty when the core stays at its pin and only the
-          # other country's version moves.
+          # The list is empty when certification left every file as it was. That
+          # needs the core and this country's version to stay at their pins, and
+          # both of its builds to be certified without a compatibility record.
           if [ -s "${changed[0]}" ]; then
             git add --pathspec-from-file="${changed[0]}"
             git -c user.name="github-actions[bot]" \
@@ -419,8 +420,9 @@ jobs:
             echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
-          # The list can be empty when the core stays at its pin and only the
-          # other country's version moves.
+          # The list is empty when certification left every file as it was. That
+          # needs the core and this country's version to stay at their pins, and
+          # both of its builds to be certified without a compatibility record.
           if [ -s "${changed[0]}" ]; then
             git add --pathspec-from-file="${changed[0]}"
             git -c user.name="github-actions[bot]" \
