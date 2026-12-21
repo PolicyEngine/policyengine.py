@@ -2235,10 +2235,14 @@ def test_the_core_job_opens_one_draft_pull_request_only_after_both_countries_pas
     pull_request = step_with_id(job, "pull-request")
     commit_uk = step_with_id(job, "commit-uk")
 
-    # Both run only when every step before them passed: both countries'
-    # checks and commits.
+    # Both run only when every step before them passed, both countries'
+    # checks and commits: a condition without always(), failure() or
+    # cancelled() includes success(). They are skipped when the
+    # certification already has its pull request.
     for step in (app_token, pull_request):
-        assert step.get("if", "success()") == "success()", step.get("name")
+        assert step["if"] == "steps.build-checks.outputs.certified != 'true'", step.get(
+            "name"
+        )
     assert steps.index(commit_uk) < steps.index(app_token) < steps.index(pull_request)
     assert app_token["uses"].startswith("actions/create-github-app-token@")
     assert app_token["with"]["app-id"] == "${{ secrets.APP_ID }}"
