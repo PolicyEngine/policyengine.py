@@ -438,6 +438,27 @@ def build_label(country: str, kind: str) -> str:
     return f"{COUNTRY_LABELS[country]} {kind} build"
 
 
+def _model_version_moved_from(pins: Mapping[str, str]) -> str:
+    """A core check's country model version before the check: its pin."""
+
+    return pins.get("pinned_model_version", pins["model_version"])
+
+
+def _build_check_label(
+    country: str, kind: str, pins: Mapping[str, str], core_version: str
+) -> str:
+    """A check job's name: the build, and each version it is checked on that
+    a run moves to."""
+
+    model = f"{pins['model_package']} {pins['model_version']}"
+    if not core_version:
+        return f"{build_label(country, kind)}, {model}"
+    label = f"{build_label(country, kind)}, {CORE_PACKAGE} {core_version}"
+    if "pinned_model_version" in pins:
+        label += f" and {model}"
+    return label
+
+
 def plan_build_checks(
     entries: Iterable[Mapping[str, Any]], core: Optional[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -468,12 +489,7 @@ def plan_build_checks(
                 )
             },
             "core_version": core_version,
-            "label": f"{build_label(country, kind)}, "
-            + (
-                f"{CORE_PACKAGE} {core_version}"
-                if core_version
-                else f"{pins['model_package']} {pins['model_version']}"
-            ),
+            "label": _build_check_label(country, kind, pins, core_version),
             "result": ("core_" if core_version else "")
             + f"{country}_{kind.replace('-', '_')}",
         }
@@ -496,9 +512,7 @@ def changed_pins(entry: Mapping[str, Any], bundle: Mapping[str, Any]) -> list[st
         {
             country: {
                 **pins,
-                "model_version": pins.get(
-                    "pinned_model_version", pins["model_version"]
-                ),
+                "model_version": _model_version_moved_from(pins),
             }
             for country, pins in entry["countries"].items()
         }
@@ -873,7 +887,7 @@ def _core_check_packages(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]
         *(
             (
                 planned["model_package"],
-                planned.get("pinned_model_version", planned["model_version"]),
+                _model_version_moved_from(planned),
                 planned["model_version"],
             )
             for planned in (entry["countries"][country] for country in COUNTRIES)
