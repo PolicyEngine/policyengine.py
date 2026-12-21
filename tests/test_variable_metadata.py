@@ -136,8 +136,9 @@ def test_us_model_exposes_selected_variable_metadata():
     assert employment_income.definition_period == "year"
     assert employment_income.unit == "currency-USD"
     assert employment_income.quantity_type == "flow"
+    # policyengine-us#12466 links references to the official U.S. Code.
     assert employment_income.reference == [
-        "https://www.law.cornell.edu/uscode/text/26/3401#a"
+        "https://uscode.house.gov/us/usc/t26/s3401/#a"
     ]
     assert employment_income.is_period_size_independent is False
     assert employment_income.metadata == {}
@@ -631,5 +632,5 @@ def test_us_model_publishes_pinned_variable_flags_modules_and_parts(
     assert isinstance(household_state_benefits.adds, list)
     # At least as many as the pinned US package declares, so additions in a
     # later package do not fail the test.
-    assert len(_published_parameter_paths(us_model, "adds")) >= 235
-    assert len(_published_parameter_paths(us_model, "subtracts")) >= 1
+    assert len(_published_parameter_paths(us_model, "adds")) >= 232
+    assert len(_published_parameter_paths(us_model, "subtracts")) >= 2

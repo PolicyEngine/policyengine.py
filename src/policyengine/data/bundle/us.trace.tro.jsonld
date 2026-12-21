@@ -61,7 +61,7 @@
               "trov:hasArtifact": {
                 "@id": "composition/1/artifact/model_wheel"
               },
-              "trov:hasLocation": "https://files.pythonhosted.org/packages/8a/fc/314db6595e3c7f49482102f807138c2904aa64c5b9faa1891a23541c5448/policyengine_us-2.145.3-py3-none-any.whl"
+              "trov:hasLocation": "https://files.pythonhosted.org/packages/e3/20/50c02486f6702db500e96b63c6d37be82019fa4126c04d96b4088d95b8d9/policyengine_us-2.230.2-py3-none-any.whl"
             }
           ]
         }
@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for us",
             "trov:mimeType": "application/json",
-            "trov:sha256": "d2f57bb79ba5f6b7edd0f6ad8adccb87c22566d983eb7c31722b219bcbafc3cd"
+            "trov:sha256": "fc4c60f4a98a4d5639be8a16e5376b8baac24aa8f5b8b81eefc857d76922da36"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -94,15 +94,15 @@
           {
             "@id": "composition/1/artifact/model_wheel",
             "@type": "trov:ResearchArtifact",
-            "schema:name": "policyengine-us==2.145.3 wheel",
+            "schema:name": "policyengine-us==2.230.2 wheel",
             "trov:mimeType": "application/zip",
-            "trov:sha256": "096c47579da737f03ceb855298cf6077b1c25fc79f587f682bbf3e036f2dab65"
+            "trov:sha256": "106dd98cec424e23f069761822837fb1b211fafa5d58eb215e17a3b91452fa36"
           }
         ],
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "254c43407e274460e52ed1cb7f965f1a6e8a8c1b416dc7422f178fbf4d9c09df"
+          "trov:sha256": "80129c292684a1cda0d51fac881873cd48607a58110472f935e11ed58042cc03"
         }
       },
       "trov:hasPerformance": {
@@ -111,12 +111,12 @@
         "pe:builtWithModelVersion": "2.145.3",
         "pe:certifiedBy": "policyengine.py bundle certification",
         "pe:certifiedForCoreVersion": "3.43.0",
-        "pe:certifiedForModelVersion": "2.145.3",
+        "pe:certifiedForModelVersion": "2.230.2",
         "pe:compatibilityBasis": "compatibility_checked_exact_pair",
         "pe:coreBinding": "certified",
         "pe:dataBuildId": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z",
         "pe:emittedIn": "repository-bundle",
-        "rdfs:comment": "Certification of build populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z for policyengine-us 2.145.3.",
+        "rdfs:comment": "Certification of build populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z for policyengine-us 2.230.2.",
         "trov:accessedArrangement": {
           "@id": "arrangement/1"
         },

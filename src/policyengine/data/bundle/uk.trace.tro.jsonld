@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for uk",
             "trov:mimeType": "application/json",
-            "trov:sha256": "d2f57bb79ba5f6b7edd0f6ad8adccb87c22566d983eb7c31722b219bcbafc3cd"
+            "trov:sha256": "fc4c60f4a98a4d5639be8a16e5376b8baac24aa8f5b8b81eefc857d76922da36"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -102,7 +102,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "ee7e1a1a17d9c53809f6dc04f6bd007e3359c815e3c749e17bc28d37583c26ee"
+          "trov:sha256": "c327ac91c23f10ebc20178913546e98719db34dbe39b3f89a9160712163159dd"
         }
       },
       "trov:hasPerformance": {

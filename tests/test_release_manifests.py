@@ -45,7 +45,7 @@ POLICYENGINE_VERSION = re.search(
     PYPROJECT.read_text(),
     re.MULTILINE,
 ).group(1)
-US_MODEL_VERSION = "2.145.3"
+US_MODEL_VERSION = "2.230.2"
 US_BUILT_WITH_MODEL_VERSION = "2.145.3"
 US_DATA_RELEASE_VERSION = "0.1.0"
 US_DATA_RELEASE_ID = "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z"
@@ -286,9 +286,9 @@ class TestReleaseManifests:
         assert manifest.certified_data_artifact.uri == US_CERTIFIED_DATASET_URI
         assert manifest.certification is not None
         assert manifest.certification.data_build_id == US_DATA_RELEASE_ID
-        # Built with 2.145.3 on policyengine-core 3.36.1; certified by a
-        # compatibility check of that exact wheel on policyengine-core 3.43.0,
-        # which binds that core.
+        # Built with 2.145.3 on policyengine-core 3.36.1; certified for 2.230.2
+        # by a compatibility check of that exact wheel on policyengine-core
+        # 3.43.0, which binds that core.
         assert manifest.certification.compatibility_basis == (
             "compatibility_checked_exact_pair"
         )
