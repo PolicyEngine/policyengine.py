@@ -413,6 +413,10 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
             lambda st: st._handle.create_array("/person", "block999_values", [1, 2, 3]),
         ),
         (
+            "native_array_at_meta",
+            lambda st: st._handle.create_array("/person", "meta", [1, 2, 3]),
+        ),
+        (
             "leaf_attr",
             lambda st: setattr(
                 st._handle.get_node("/person/block0_values")._v_attrs,
@@ -495,6 +499,97 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
     assert unmutated.metadata == {}
     assert unmutated.policy_period is None
     assert unmutated.source_file_sha256 is None
+
+    # Household MultiIndex repeated HDF5 save MUST succeed (axis1_nlevels + levels/labels).
+    mi_path = tmp_path / "multiindex_hh.h5"
+    mi_ds = MicrocosmNewZealandDataset(
+        name="mi-hh",
+        description="household MultiIndex repeated save",
+        filepath=str(mi_path),
+        year=2026,
+        data=NZYearData(
+            person=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "person_id": [1, 2],
+                        "person_household_id": [1, 2],
+                        "person_family_id": [10, 20],
+                        "person_weight": [2.0, 5.0],
+                    }
+                ),
+                weights="person_weight",
+            ),
+            family=MicroDataFrame(
+                pd.DataFrame({"family_id": [10, 20], "family_weight": [2.0, 5.0]}),
+                weights="family_weight",
+            ),
+            household=MicroDataFrame(
+                pd.DataFrame(
+                    {"household_id": [1, 2], "household_weight": [2.0, 5.0]},
+                    index=pd.MultiIndex.from_tuples(
+                        [("north", 1), ("south", 2)], names=["island", "slot"]
+                    ),
+                ),
+                weights="household_weight",
+            ),
+        ),
+    )
+    mi_ds.save()
+    mi_ds.load()
+    mi_ds.save()
+
+    # Injected _put_nz_hdf_table failure preserves existing HDF5 file byte-for-byte.
+    before_mi = mi_path.read_bytes()
+    monkeypatch.setattr(
+        nz_datasets_module,
+        "_put_nz_hdf_table",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("injected write error")),
+    )
+    with pytest.raises(RuntimeError, match="injected write error"):
+        mi_ds.save()
+    assert mi_path.read_bytes() == before_mi
+    monkeypatch.undo()
+
+    # np.datetime64 inside object-index categories must be rejected before writing.
+    dt_cat_path = tmp_path / "dt_cat.h5"
+    dt_cat_ds = MicrocosmNewZealandDataset(
+        name="dt-cat",
+        description="np.datetime64 category",
+        filepath=str(dt_cat_path),
+        year=2026,
+        data=NZYearData(
+            person=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "person_id": [1],
+                        "person_household_id": [1],
+                        "person_family_id": [10],
+                        "dt_cat": pd.Categorical.from_codes(
+                            [0],
+                            categories=pd.Index(
+                                [np.datetime64("2026-01-01", "ns")], dtype=object
+                            ),
+                        ),
+                        "person_weight": [1.0],
+                    }
+                ),
+                weights="person_weight",
+            ),
+            family=MicroDataFrame(
+                pd.DataFrame({"family_id": [10], "family_weight": [1.0]}),
+                weights="family_weight",
+            ),
+            household=MicroDataFrame(
+                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                weights="household_weight",
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="unsupported category"):
+        dt_cat_ds.save()
+    with pytest.raises(ValueError, match="unsupported category"):
+        dt_cat_ds.model_dump_json()
+    assert not dt_cat_path.exists()
 
     # Fixed-format integer _time_period Series MUST load and save cleanly.
     fixed_period_path = tmp_path / "fixed_period.h5"
@@ -675,6 +770,20 @@ def test_wildcard_filters_incomplete_identity_restoration_and_uk_be_cross_countr
     )
     assert set(frozenset_inc["dataset"]["data"]) == {"person"}
 
+    # Overlapping wildcard __all__ + explicit dataset exclusions MUST compose
+    # recursively so neither data nor index leaks.
+    overlapping_exc = json.loads(
+        simulation.model_dump_json(
+            exclude={
+                "__all__": {"data": {"person": {"data"}}},
+                "dataset": {"data": {"person": {"index"}}},
+            }
+        )
+    )
+    assert "data" not in overlapping_exc["dataset"]["data"]["person"]
+    assert "index" not in overlapping_exc["dataset"]["data"]["person"]
+    assert "data" not in overlapping_exc["output_dataset"]["data"]["person"]
+
     # Combined wildcard __all__=True + narrower explicit dataset/output_dataset
     # selection MUST keep only the narrower explicit fields (never leaking data).
     combined_inc = json.loads(
@@ -753,6 +862,13 @@ def test_wildcard_filters_incomplete_identity_restoration_and_uk_be_cross_countr
         ]["year"]
         == 2026
     )
+    # Belgian dataset dict (including policy_period) must NEVER be misrouted to NZ!
+    be_unloaded = MicrocosmBelgiumDataset(
+        name="be-unloaded", description="be unloaded", year=2026, policy_period=2025
+    )
+    be_reconstructed = Simulation(dataset=be_unloaded.model_dump(serialize_as_any=True))
+    assert not isinstance(be_reconstructed.dataset, MicrocosmNewZealandDataset)
+    assert Simulation(dataset=be_ds.model_dump()).dataset.year == 2026
 
     class _UKShapedDataset(Dataset):
         data_year_data: object = None
@@ -799,7 +915,8 @@ def test_json_decimal_index_nz_timestamps_bool_aliases_and_partial_column_length
                     "obj_dt": pd.Series(
                         [
                             pd.Timestamp(
-                                "2026-01-15 12:00:00.123456789", tz="Pacific/Auckland"
+                                "2026-01-15 12:00:00.123456789",
+                                tz="dateutil/Pacific/Auckland",
                             ),
                             np.datetime64("2026-06-15T12:00:00.987654321", "ns"),
                         ],
@@ -852,9 +969,9 @@ def test_json_decimal_index_nz_timestamps_bool_aliases_and_partial_column_length
     )
     assert digest_after == digest_before
 
-    # Non-scalar nested dicts inside object columns (including sentinel collision
-    # attempts like {"__nonfinite__": "inf"} or {"score": inf}) must fail closed.
-    for bad_obj in ({"score": float("inf")}, {"__nonfinite__": "inf"}):
+    # Non-scalar nested dicts and structured NumPy np.void cells must fail closed.
+    struct_val = np.array([(float("inf"),)], dtype=[("score", "f8")])[0]
+    for bad_obj in ({"score": float("inf")}, {"__nonfinite__": "inf"}, struct_val):
         bad_yr = NZYearData(
             person=MicroDataFrame(
                 pd.DataFrame(
@@ -992,6 +1109,85 @@ def test_dataset_validation_enforces_frame_invariants_periods_and_structural_own
         )
         with pytest.raises(ValueError, match="belongs on entity"):
             bad.save()
+
+    # Empty family, unsorted household IDs, and module validation regressions.
+    empty_fam = MicrocosmNewZealandDataset(
+        name="empty-fam",
+        description="empty family",
+        filepath=str(tmp_path / "empty_fam.h5"),
+        year=2026,
+        data=NZYearData(
+            person=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "person_id": [1],
+                        "person_household_id": [1],
+                        "person_family_id": [10],
+                    }
+                )
+            ),
+            family=MicroDataFrame(
+                pd.DataFrame({"family_id": [10, 20], "family_household_id": [1, 1]})
+            ),
+            household=MicroDataFrame(
+                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                weights="household_weight",
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="empty family_id"):
+        empty_fam.save()
+
+    unsorted_hh = MicrocosmNewZealandDataset(
+        name="unsorted-hh",
+        description="unsorted household_id",
+        filepath=str(tmp_path / "unsorted_hh.h5"),
+        year=2026,
+        data=NZYearData(
+            person=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "person_id": [1, 2],
+                        "person_household_id": [2, 1],
+                        "person_family_id": [10, 20],
+                    }
+                )
+            ),
+            family=MicroDataFrame(pd.DataFrame({"family_id": [10, 20]})),
+            household=MicroDataFrame(
+                pd.DataFrame({"household_id": [2, 1], "household_weight": [1.0, 2.0]}),
+                weights="household_weight",
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="strictly increasing"):
+        unsorted_hh.save()
+
+
+def test_model_validation_and_cache_isolation(nz_pilot_dataset, stub_source_runtime):
+    with pytest.raises(ValueError, match="at least one module"):
+        AxiomNewZealandPilot(rulespec_root=str(stub_source_runtime), modules=[])
+    with pytest.raises(ValueError, match="Unknown New Zealand module"):
+        AxiomNewZealandPilot(
+            rulespec_root=str(stub_source_runtime), modules=["nonexistent"]
+        )
+    with pytest.raises(ValueError, match="Duplicate New Zealand module"):
+        AxiomNewZealandPilot(
+            rulespec_root=str(stub_source_runtime),
+            modules=["acc_earners_levy", "acc_earners_levy"],
+        )
+
+    # NZ ensure() must NOT pollute the shared Simulation._cache across countries.
+    shared_id = "shared-nz-be-cache-id"
+    simulation_module._cache.clear()
+    v2026 = AxiomNewZealandPilot(rulespec_root=str(stub_source_runtime), period=2026)
+    sim = Simulation(
+        id=shared_id,
+        dataset=nz_pilot_dataset,
+        tax_benefit_model_version=v2026,
+    )
+    sim.ensure()
+    assert simulation_module._cache.get(shared_id) is None
 
 
 def test_run_rejects_unsupported_controls_and_persisted_output_dataset_reuse(
@@ -1191,6 +1387,44 @@ def test_microcosm_frame_interop_round_trips_both_writers_decimals_and_weights(
     from_mc.save()
     from_mc.load()
     from_mc.save()
+
+    # Unrelated table under /person/meta/person_id/meta for non-categorical
+    # person_id MUST be detected as unmanaged and refused on save().
+    fake_meta_path = tmp_path / "fake_meta_noncat.h5"
+    AxiomEntityTableDataset(
+        tables={
+            "person": pd.DataFrame(
+                {
+                    "person_id": [1, 2],
+                    "person_household_id": [1, 2],
+                    "person_family_id": [10, 20],
+                    "sex": pd.Categorical(["female", "male"]),
+                }
+            ),
+            "family": pd.DataFrame({"family_id": [10, 20]}),
+            "household": pd.DataFrame(
+                {"household_id": [1, 2], "household_weight": [2.0, 5.0]}
+            ),
+        },
+        time_period=2026,
+    ).save(fake_meta_path)
+    with pd.HDFStore(fake_meta_path, mode="a") as store:
+        store.put(
+            "/person/meta/person_id/meta",
+            pd.DataFrame({"secret": [1, 2]}),
+            format="table",
+        )
+    before_fake_meta = fake_meta_path.read_bytes()
+    ds_fake_meta = MicrocosmNewZealandDataset(
+        name="fake-meta",
+        description="non-categorical meta table",
+        filepath=str(fake_meta_path),
+        year=2026,
+    )
+    ds_fake_meta.load()
+    with pytest.raises(ValueError, match="unmanaged tables or attributes"):
+        ds_fake_meta.save()
+    assert fake_meta_path.read_bytes() == before_fake_meta
 
     reopened = AxiomEntityTableDataset(file_path=mc_path)
     assert reopened.time_period == 2026

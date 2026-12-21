@@ -71,11 +71,14 @@ _PANDAS_GROUP_ATTRS_TABLE: frozenset[str] = frozenset(
 )
 _PANDAS_GROUP_ATTRS_FIXED: frozenset[str] = frozenset(
     {
+        "axis0_nlevels",
+        "axis1_nlevels",
         "encoding",
         "errors",
         "freq",
         "index_variety",
         "name",
+        "nan_rep",
         "nblocks",
         "ndim",
         "ordered",
@@ -101,8 +104,12 @@ _PANDAS_LEAF_ATTRS: frozenset[str] = frozenset(
         "values_meta",
     }
 )
-_PANDAS_VARIETY_ATTR_RE = re.compile(r"^(?:axis\d+|block\d+_items)_variety$")
-_PANDAS_TABLE_BLOCK_ATTR_RE = re.compile(r"^values_block_\d+_(?:dtype|kind|meta)$")
+_PANDAS_VARIETY_ATTR_RE = re.compile(
+    r"^(?:axis\d+(?:_(?:level|label)\d+)?|block\d+_items)_variety$"
+)
+_PANDAS_TABLE_BLOCK_ATTR_RE = re.compile(
+    r"^values_block_\d+_(?:dtype|kind|meta|nan_rep)$"
+)
 _MANAGED_TABLE_ATTRS: frozenset[str] = frozenset(
     {
         _PYTABLES_FRAME_TABLE_CODEC_ATTR,
@@ -127,6 +134,14 @@ _STRUCTURAL_OWNER: dict[str, str] = {
     "household_id": "household",
     "household_weight": "household",
 }
+_SCALAR_NUMPY_TYPES = (
+    np.bool_,
+    np.integer,
+    np.floating,
+    np.str_,
+    np.datetime64,
+    np.timedelta64,
+)
 _SCALAR_CELL_TYPES = (
     bool,
     int,
@@ -137,8 +152,36 @@ _SCALAR_CELL_TYPES = (
     datetime.datetime,
     pd.Timestamp,
     pd.Timedelta,
-    np.generic,
+    *_SCALAR_NUMPY_TYPES,
 )
+
+
+def _deep_merge_exclude(first: Any, second: Any) -> Any:
+    """Recursively combine two Pydantic ``exclude`` filter specifications."""
+    if first is True or second is True:
+        return True
+    if first is None or first is False:
+        return second
+    if second is None or second is False:
+        return first
+    if isinstance(first, AbstractSet) and isinstance(second, AbstractSet):
+        return set(first) | set(second)
+    if isinstance(first, AbstractSet):
+        first_map: dict[Any, Any] = {k: True for k in first}
+    elif isinstance(first, Mapping):
+        first_map = dict(first)
+    else:
+        return second
+    if isinstance(second, AbstractSet):
+        second_map: dict[Any, Any] = {k: True for k in second}
+    elif isinstance(second, Mapping):
+        second_map = dict(second)
+    else:
+        return second
+    merged = dict(first_map)
+    for key, val in second_map.items():
+        merged[key] = _deep_merge_exclude(merged[key], val) if key in merged else val
+    return merged
 
 
 def _sha256_file(path: Path) -> str:
@@ -188,32 +231,11 @@ def _resolve_nested_serialization_filters(
             if chosen_exc is True:
                 return False, None, None
             if has_field and has_all:
-                all_exc = exclude_spec["__all__"]
-                if all_exc is True:
+                merged = _deep_merge_exclude(exclude_spec["__all__"], chosen_exc)
+                if merged is True:
                     return False, None, None
-                if isinstance(all_exc, Mapping) and isinstance(chosen_exc, Mapping):
-                    merged = dict(all_exc)
-                    merged.update(chosen_exc)
+                if merged is not None and merged is not False:
                     sub_exclude = merged
-                elif isinstance(all_exc, AbstractSet) and isinstance(
-                    chosen_exc, AbstractSet
-                ):
-                    sub_exclude = set(all_exc) | set(chosen_exc)
-                elif isinstance(all_exc, Mapping) and isinstance(
-                    chosen_exc, AbstractSet
-                ):
-                    merged = dict(all_exc)
-                    for key in chosen_exc:
-                        merged[key] = True
-                    sub_exclude = merged
-                elif isinstance(all_exc, AbstractSet) and isinstance(
-                    chosen_exc, Mapping
-                ):
-                    merged = {key: True for key in all_exc}
-                    merged.update(chosen_exc)
-                    sub_exclude = merged
-                elif chosen_exc is not None and chosen_exc is not False:
-                    sub_exclude = chosen_exc
             elif chosen_exc is not None and chosen_exc is not False:
                 sub_exclude = chosen_exc
 
@@ -234,14 +256,15 @@ def _table_column_leaf_attrs(leaf_node: Any) -> frozenset[str]:
     col_names = list(getattr(leaf_node, "colnames", ()))
     allowed: set[str] = set(_PANDAS_LEAF_ATTRS)
     for col in col_names:
-        for suffix in ("_dtype", "_kind", "_meta"):
+        for suffix in ("_dtype", "_kind", "_meta", "_nan_rep"):
             allowed.add(f"{col}{suffix}")
     return frozenset(allowed)
 
 
 def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
     """Inspect the full underlying PyTables HDF5 tree strictly against pandas'
-    actual storer type, declared block count, and column roster.
+    actual storer type, node class, declared block/level counts, and categorical
+    column roster.
     """
     unmanaged: dict[str, list[str]] = {}
     handle = getattr(store, "_handle", None)
@@ -251,8 +274,6 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
     top_info: dict[str, dict[str, Any]] = {}
     extra_nodes: list[str] = []
 
-    # Pass 1: inspect root and top-level groups to discover pandas_type, nblocks,
-    # and table colnames.
     for node in handle.walk_nodes("/"):
         pathname: str = node._v_pathname
         if pathname == "/":
@@ -273,17 +294,27 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
             if isinstance(pandas_type, bytes):
                 pandas_type = pandas_type.decode("utf-8", errors="ignore")
             nblocks = getattr(attrs, "nblocks", None)
-            colnames: set[str] = set()
+            axis0_nlevels = getattr(attrs, "axis0_nlevels", None)
+            axis1_nlevels = getattr(attrs, "axis1_nlevels", None)
+            cat_colnames: set[str] = set()
             if pandas_type in {"frame_table", "series_table"}:
                 try:
                     tbl = handle.get_node(f"/{top}/table")
-                    colnames = set(getattr(tbl, "colnames", ()))
+                    tbl_attrs = tbl._v_attrs
+                    for col in getattr(tbl, "colnames", ()):
+                        meta = getattr(tbl_attrs, f"{col}_meta", None)
+                        if isinstance(meta, bytes):
+                            meta = meta.decode("utf-8", errors="ignore")
+                        if meta == "category":
+                            cat_colnames.add(col)
                 except Exception:
-                    colnames = set()
+                    cat_colnames = set()
             top_info[top] = {
                 "pandas_type": pandas_type,
                 "nblocks": int(nblocks) if nblocks is not None else 0,
-                "colnames": colnames,
+                "axis0_nlevels": int(axis0_nlevels) if axis0_nlevels is not None else 0,
+                "axis1_nlevels": int(axis1_nlevels) if axis1_nlevels is not None else 0,
+                "cat_colnames": cat_colnames,
             }
             managed = (
                 _MANAGED_PERIOD_ATTRS if top == "_time_period" else _MANAGED_TABLE_ATTRS
@@ -296,7 +327,6 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
             if extra:
                 unmanaged[f"attrs:{pathname}"] = extra
 
-    # Pass 2: strictly validate every descendant node against the parent storer.
     for node in handle.walk_nodes("/"):
         pathname = node._v_pathname
         parts = [p for p in pathname.split("/") if p]
@@ -306,8 +336,13 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
         info = top_info.get(top, {})
         parent_type = info.get("pandas_type")
         nblocks = info.get("nblocks", 0)
-        colnames = info.get("colnames", set())
+        axis0_nlevels = info.get("axis0_nlevels", 0)
+        axis1_nlevels = info.get("axis1_nlevels", 0)
+        cat_colnames = info.get("cat_colnames", set())
         user_attrs = sorted(getattr(node._v_attrs, "_v_attrnamesuser", ()))
+        node_class = getattr(node._v_attrs, "CLASS", "")
+        if isinstance(node_class, bytes):
+            node_class = node_class.decode("utf-8", errors="ignore")
 
         is_valid_descendant = False
         allowed_attrs: frozenset[str] = _PANDAS_LEAF_ATTRS
@@ -318,33 +353,53 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
             for idx in range(nblocks):
                 valid_children.add(f"block{idx}_items")
                 valid_children.add(f"block{idx}_values")
-            if len(parts) == 2 and parts[1] in valid_children:
+            for idx in range(axis0_nlevels):
+                valid_children.add(f"axis0_level{idx}")
+                valid_children.add(f"axis0_label{idx}")
+            for idx in range(axis1_nlevels):
+                valid_children.add(f"axis1_level{idx}")
+                valid_children.add(f"axis1_label{idx}")
+            if len(parts) == 2 and parts[1] in valid_children and node_class != "GROUP":
                 is_valid_descendant = True
         elif parent_type == "series":
-            if len(parts) == 2 and parts[1] in {"index", "values"}:
+            if (
+                len(parts) == 2
+                and parts[1] in {"index", "values"}
+                and node_class != "GROUP"
+            ):
                 is_valid_descendant = True
         elif parent_type in {"frame_table", "series_table"}:
-            if len(parts) == 2 and parts[1] == "table":
+            if len(parts) == 2 and parts[1] == "table" and node_class == "TABLE":
                 is_valid_descendant = True
                 allowed_attrs = _table_column_leaf_attrs(node)
                 allow_block_attr_re = True
-            elif len(parts) >= 2 and parts[1] == "meta":
+            elif len(parts) >= 2 and parts[1] == "meta" and cat_colnames:
                 # Pandas PyTables categorical metadata lives at
-                # /<entity>/meta/<col>/meta/table for real columns in table.colnames.
-                if len(parts) == 2:
+                # /<entity>/meta/<cat_col>/meta/table strictly for categorical columns.
+                if len(parts) == 2 and node_class == "GROUP":
                     is_valid_descendant = True
                     allowed_attrs = frozenset()
-                elif len(parts) == 3 and parts[2] in colnames:
+                elif (
+                    len(parts) == 3
+                    and parts[2] in cat_colnames
+                    and node_class == "GROUP"
+                ):
                     is_valid_descendant = True
                     allowed_attrs = frozenset()
-                elif len(parts) == 4 and parts[2] in colnames and parts[3] == "meta":
+                elif (
+                    len(parts) == 4
+                    and parts[2] in cat_colnames
+                    and parts[3] == "meta"
+                    and node_class == "GROUP"
+                ):
                     is_valid_descendant = True
                     allowed_attrs = _PANDAS_GROUP_ATTRS_TABLE
                 elif (
                     len(parts) == 5
-                    and parts[2] in colnames
+                    and parts[2] in cat_colnames
                     and parts[3] == "meta"
                     and parts[4] == "table"
+                    and node_class == "TABLE"
                 ):
                     is_valid_descendant = True
                     allowed_attrs = _table_column_leaf_attrs(node)
@@ -359,6 +414,17 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
             for a in user_attrs
             if a not in allowed_attrs
             and not (allow_block_attr_re and _PANDAS_TABLE_BLOCK_ATTR_RE.match(a))
+            and not (
+                parent_type == "frame"
+                and len(parts) == 2
+                and (
+                    (parts[1].startswith("axis0_level") and a.startswith("axis0_name"))
+                    or (
+                        parts[1].startswith("axis1_level")
+                        and a.startswith("axis1_name")
+                    )
+                )
+            )
         ]
         if extra:
             unmanaged[f"attrs:{pathname}"] = extra
@@ -651,7 +717,10 @@ def _assert_scalar_object_series(series: pd.Series, label: str) -> None:
 def _validate_json_scalar_categories(categories: list[Any], label: str) -> list[Any]:
     normalized: list[Any] = []
     for raw in categories:
-        val = raw.item() if isinstance(raw, np.generic) else raw
+        if isinstance(raw, (np.bool_, np.integer, np.floating, np.str_)):
+            val: Any = raw.item()
+        else:
+            val = raw
         if not isinstance(val, (str, int, float, bool)):
             raise ValueError(
                 f"New Zealand categorical {label!r} contains unsupported category "
@@ -964,6 +1033,30 @@ def _canonical_json_scalar(value: Any, *, label: str = "cell") -> Any:
     return value
 
 
+def _extract_reusable_tz_name(tz: Any) -> Optional[str]:
+    if tz is None:
+        return None
+    key = getattr(tz, "key", None) or getattr(tz, "zone", None)
+    if isinstance(key, str) and key:
+        return key
+    filename = getattr(tz, "_filename", None)
+    if isinstance(filename, str) and "zoneinfo/" in filename:
+        candidate = filename.split("zoneinfo/", 1)[1]
+        if candidate:
+            return candidate
+    text = str(tz)
+    if text in {"UTC", "utc"}:
+        return "UTC"
+    # Verify any remaining timezone string can actually be resolved by pandas.
+    try:
+        pd.Timestamp("2026-01-01", tz=text)
+    except Exception as exc:
+        raise ValueError(
+            f"New Zealand timestamp has unsupported non-serializable timezone {tz!r}."
+        ) from exc
+    return text
+
+
 def _encode_temporal_object_value(value: Any) -> Any:
     if _is_missing_scalar(value):
         return None
@@ -971,7 +1064,7 @@ def _encode_temporal_object_value(value: Any) -> Any:
         return {
             "kind": "pd_timestamp",
             "iso": value.isoformat(),
-            "tz": str(value.tz) if value.tz is not None else None,
+            "tz": _extract_reusable_tz_name(value.tz),
         }
     if isinstance(value, np.datetime64):
         return {
@@ -1059,7 +1152,7 @@ def _serialize_index(index: pd.Index) -> dict[str, Any]:
             ],
             "name": index.name,
             "dtype": str(index.dtype),
-            "tz": str(index.tz) if index.tz is not None else None,
+            "tz": _extract_reusable_tz_name(index.tz),
         }
     index_series = pd.Series(index)
     if _is_decimal_object_series(index_series):
@@ -1194,7 +1287,7 @@ def _serialize_microdataframe(frame: MicroDataFrame) -> _NZSerializedTable:
             dtypes[col] = {
                 "kind": "datetime",
                 "dtype": str(series.dtype),
-                "tz": str(tz) if tz is not None else None,
+                "tz": _extract_reusable_tz_name(tz),
             }
             columns_data[col] = [
                 _canonical_json_scalar(v, label=col) for v in series.tolist()
@@ -1498,17 +1591,19 @@ class MicrocosmNewZealandDataset(Dataset):
         person, family, household = _entities_with_household_weights(
             person, family, household
         )
-        # Commit all fields atomically only after full validation passes.
+        # Construct replacement NZYearData completely BEFORE mutating any field
+        # on self so a construction error can never leave mixed state.
+        next_data = NZYearData(
+            person=MicroDataFrame(person, weights="person_weight"),
+            family=MicroDataFrame(family, weights="family_weight"),
+            household=MicroDataFrame(household, weights="household_weight"),
+        )
         self.metadata = next_metadata
         self.policy_period = next_policy_period
         self.is_output_dataset = next_is_output
         self._unmanaged_hdf5_content = unmanaged
         self.source_file_sha256 = snapshot_sha256
-        self.data = NZYearData(
-            person=MicroDataFrame(person, weights="person_weight"),
-            family=MicroDataFrame(family, weights="family_weight"),
-            household=MicroDataFrame(household, weights="household_weight"),
-        )
+        self.data = next_data
 
     def save(self) -> None:
         if self.data is None:

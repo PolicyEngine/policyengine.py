@@ -111,8 +111,6 @@ class Simulation(BaseModel):
     def _validate_dataset_subclass(cls, value: Any) -> Any:
         if isinstance(value, dict) and (
             value.get("dataset_kind") == "microcosm_nz"
-            or "policy_period" in value
-            or "source_file_sha256" in value
             or (
                 isinstance(value.get("data"), dict)
                 and set(value["data"]) == {"person", "family", "household"}
