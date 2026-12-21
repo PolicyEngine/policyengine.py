@@ -195,8 +195,8 @@ datasets = pe.us.ensure_datasets(datasets=["microcosm_us_2024_acs_local"], years
 dataset = datasets["microcosm_us_2024_acs_local_2024"]
 ```
 
-Because this file carries PUMA-assigned district, county, and state identifiers
-calibrated to state and congressional-district population, **state and
+Because every household in this file has a state, county and congressional
+district, and its weights are calibrated to state and district totals, **state and
 congressional-district breakdowns should filter this dataset** rather than the
 national default. Filter it with the same `state_fips` /
 `congressional_district_geoid` row filters used elsewhere (see
