@@ -109,13 +109,7 @@ class Simulation(BaseModel):
     @field_validator("dataset", "output_dataset", mode="before")
     @classmethod
     def _validate_dataset_subclass(cls, value: Any) -> Any:
-        if isinstance(value, dict) and (
-            value.get("dataset_kind") == "microcosm_nz"
-            or (
-                isinstance(value.get("data"), dict)
-                and set(value["data"]) == {"person", "family", "household"}
-            )
-        ):
+        if isinstance(value, dict) and value.get("dataset_kind") == "microcosm_nz":
             from policyengine.tax_benefit_models.nz.datasets import (
                 MicrocosmNewZealandDataset,
             )
@@ -183,6 +177,20 @@ class Simulation(BaseModel):
                 )
                 if kind_included:
                     dumped["dataset_kind"] = value.dataset_kind
+            if (
+                info.round_trip
+                and isinstance(dumped, dict)
+                and getattr(value, "country_code", None) == "nz"
+                and hasattr(value, "model")
+            ):
+                model_included, _, _ = _resolve_nested_serialization_filters(
+                    sub_include, sub_exclude, "model"
+                )
+                if model_included and (
+                    not isinstance(dumped.get("model"), dict)
+                    or "id" not in dumped["model"]
+                ):
+                    dumped["model"] = value.model.model_dump(mode=info.mode)
             result[field_name] = dumped
         return result
 

@@ -95,6 +95,7 @@ _PANDAS_LEAF_ATTRS: frozenset[str] = frozenset(
         "index_kind",
         "kind",
         "name",
+        "nan_rep",
         "ordered",
         "transposed",
         "tz",
@@ -192,10 +193,8 @@ def _resolve_nested_serialization_filters(
     include_spec: Any, exclude_spec: Any, field_name: str
 ) -> tuple[bool, Any, Any]:
     """Evaluate Pydantic ``include`` and ``exclude`` filters (including
-    ``__all__`` wildcards and ``set``/``frozenset``/``dict`` forms) for one field.
-
-    Matches Pydantic's precedence: an explicit ``field_name`` entry overrides
-    ``"__all__"`` rather than letting wildcard ``True`` widen a narrower filter.
+    ``__all__`` wildcards and ``set``/``frozenset``/``dict`` forms) for one field,
+    matching native pydantic-core composition rules.
     """
     sub_include: Any = None
     if include_spec is not None:
@@ -203,16 +202,34 @@ def _resolve_nested_serialization_filters(
             if field_name not in include_spec and "__all__" not in include_spec:
                 return False, None, None
         elif isinstance(include_spec, Mapping):
-            if field_name in include_spec:
+            has_field = field_name in include_spec
+            has_all = "__all__" in include_spec
+            if not has_field and not has_all:
+                return False, None, None
+            if has_field and has_all:
+                field_inc = include_spec[field_name]
+                all_inc = include_spec["__all__"]
+                if field_inc is False:
+                    return False, None, None
+                if field_inc is True:
+                    sub_include = None
+                elif all_inc is True or all_inc is False:
+                    sub_include = field_inc
+                else:
+                    # Both __all__ and field_name specify nested sub-filters: union them.
+                    sub_include = _deep_merge_exclude(all_inc, field_inc)
+            elif has_field:
                 chosen = include_spec[field_name]
-            elif "__all__" in include_spec:
-                chosen = include_spec["__all__"]
+                if chosen is False:
+                    return False, None, None
+                if chosen is not True:
+                    sub_include = chosen
             else:
-                return False, None, None
-            if chosen is False:
-                return False, None, None
-            if chosen is not True:
-                sub_include = chosen
+                chosen = include_spec["__all__"]
+                if chosen is False:
+                    return False, None, None
+                if chosen is not True:
+                    sub_include = chosen
 
     sub_exclude: Any = None
     if exclude_spec is not None:
@@ -222,22 +239,33 @@ def _resolve_nested_serialization_filters(
         elif isinstance(exclude_spec, Mapping):
             has_field = field_name in exclude_spec
             has_all = "__all__" in exclude_spec
-            if has_field:
+            if has_field and has_all:
+                field_exc = exclude_spec[field_name]
+                all_exc = exclude_spec["__all__"]
+                if field_exc is True:
+                    return False, None, None
+                if all_exc is True:
+                    # Explicit narrower field filter overrides wildcard __all__=True.
+                    if field_exc is not False and field_exc is not None:
+                        sub_exclude = field_exc
+                else:
+                    merged = _deep_merge_exclude(all_exc, field_exc)
+                    if merged is True:
+                        return False, None, None
+                    if merged is not None and merged is not False:
+                        sub_exclude = merged
+            elif has_field:
                 chosen_exc = exclude_spec[field_name]
+                if chosen_exc is True:
+                    return False, None, None
+                if chosen_exc is not None and chosen_exc is not False:
+                    sub_exclude = chosen_exc
             elif has_all:
                 chosen_exc = exclude_spec["__all__"]
-            else:
-                chosen_exc = None
-            if chosen_exc is True:
-                return False, None, None
-            if has_field and has_all:
-                merged = _deep_merge_exclude(exclude_spec["__all__"], chosen_exc)
-                if merged is True:
+                if chosen_exc is True:
                     return False, None, None
-                if merged is not None and merged is not False:
-                    sub_exclude = merged
-            elif chosen_exc is not None and chosen_exc is not False:
-                sub_exclude = chosen_exc
+                if chosen_exc is not None and chosen_exc is not False:
+                    sub_exclude = chosen_exc
 
     return True, sub_include, sub_exclude
 
@@ -290,9 +318,20 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
         if len(parts) == 1:
             attrs = node._v_attrs
             user_attrs = sorted(getattr(attrs, "_v_attrnamesuser", ()))
+            top_class = getattr(attrs, "CLASS", "")
+            if isinstance(top_class, bytes):
+                top_class = top_class.decode("utf-8", errors="ignore")
             pandas_type = getattr(attrs, "pandas_type", None)
             if isinstance(pandas_type, bytes):
                 pandas_type = pandas_type.decode("utf-8", errors="ignore")
+            if top_class != "GROUP" or pandas_type not in {
+                "frame",
+                "series",
+                "frame_table",
+                "series_table",
+            }:
+                extra_nodes.append(pathname)
+                continue
             nblocks = getattr(attrs, "nblocks", None)
             axis0_nlevels = getattr(attrs, "axis0_nlevels", None)
             axis1_nlevels = getattr(attrs, "axis1_nlevels", None)
@@ -349,16 +388,22 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
         allow_block_attr_re = False
 
         if parent_type == "frame":
-            valid_children = {"axis0", "axis1"}
+            valid_children: set[str] = set()
             for idx in range(nblocks):
                 valid_children.add(f"block{idx}_items")
                 valid_children.add(f"block{idx}_values")
-            for idx in range(axis0_nlevels):
-                valid_children.add(f"axis0_level{idx}")
-                valid_children.add(f"axis0_label{idx}")
-            for idx in range(axis1_nlevels):
-                valid_children.add(f"axis1_level{idx}")
-                valid_children.add(f"axis1_label{idx}")
+            if axis0_nlevels > 0:
+                for idx in range(axis0_nlevels):
+                    valid_children.add(f"axis0_level{idx}")
+                    valid_children.add(f"axis0_label{idx}")
+            else:
+                valid_children.add("axis0")
+            if axis1_nlevels > 0:
+                for idx in range(axis1_nlevels):
+                    valid_children.add(f"axis1_level{idx}")
+                    valid_children.add(f"axis1_label{idx}")
+            else:
+                valid_children.add("axis1")
             if len(parts) == 2 and parts[1] in valid_children and node_class != "GROUP":
                 is_valid_descendant = True
         elif parent_type == "series":
@@ -409,22 +454,23 @@ def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
             extra_nodes.append(pathname)
             continue
 
+        exact_level_name_attr: Optional[str] = None
+        if parent_type == "frame" and len(parts) == 2:
+            if parts[1].startswith("axis0_level"):
+                level_name = getattr(node._v_attrs, "name", None)
+                if level_name is not None:
+                    exact_level_name_attr = f"axis0_name{level_name}"
+            elif parts[1].startswith("axis1_level"):
+                level_name = getattr(node._v_attrs, "name", None)
+                if level_name is not None:
+                    exact_level_name_attr = f"axis1_name{level_name}"
+
         extra = [
             a
             for a in user_attrs
             if a not in allowed_attrs
+            and a != exact_level_name_attr
             and not (allow_block_attr_re and _PANDAS_TABLE_BLOCK_ATTR_RE.match(a))
-            and not (
-                parent_type == "frame"
-                and len(parts) == 2
-                and (
-                    (parts[1].startswith("axis0_level") and a.startswith("axis0_name"))
-                    or (
-                        parts[1].startswith("axis1_level")
-                        and a.startswith("axis1_name")
-                    )
-                )
-            )
         ]
         if extra:
             unmanaged[f"attrs:{pathname}"] = extra
@@ -717,6 +763,11 @@ def _assert_scalar_object_series(series: pd.Series, label: str) -> None:
 def _validate_json_scalar_categories(categories: list[Any], label: str) -> list[Any]:
     normalized: list[Any] = []
     for raw in categories:
+        if isinstance(raw, (np.datetime64, np.timedelta64, pd.Timestamp, pd.Timedelta)):
+            raise ValueError(
+                f"New Zealand categorical {label!r} contains unsupported temporal "
+                f"category {raw!r} ({type(raw).__name__})."
+            )
         if isinstance(raw, (np.bool_, np.integer, np.floating, np.str_)):
             val: Any = raw.item()
         else:
@@ -1112,15 +1163,23 @@ def _restore_nonfinite_float(value: Any) -> Any:
     return value
 
 
+def _datetime_unit_from_dtype(dtype: Any) -> str:
+    unit = getattr(dtype, "unit", None)
+    if isinstance(unit, str) and unit:
+        return unit
+    match = re.match(r"^datetime64\[([a-z]+)", str(dtype))
+    return match.group(1) if match else "ns"
+
+
 def _restore_datetime_series(
     values: list[Any], dtype_str: str, tz_str: Optional[str]
 ) -> pd.Series:
+    unit = _datetime_unit_from_dtype(dtype_str)
     if tz_str is not None:
         parsed = pd.to_datetime(pd.Series(values), format="ISO8601", utc=True)
-        converted = parsed.dt.tz_convert(tz_str)
-        return converted.astype(dtype_str)
+        return parsed.dt.as_unit(unit).dt.tz_convert(tz_str)
     parsed = pd.to_datetime(pd.Series(values), format="ISO8601")
-    return parsed.astype(dtype_str)
+    return parsed.dt.as_unit(unit)
 
 
 def _serialize_index(index: pd.Index) -> dict[str, Any]:
@@ -1151,7 +1210,7 @@ def _serialize_index(index: pd.Index) -> dict[str, Any]:
                 _canonical_json_scalar(v, label="index") for v in index.tolist()
             ],
             "name": index.name,
-            "dtype": str(index.dtype),
+            "dtype": f"datetime64[{_datetime_unit_from_dtype(index.dtype)}]",
             "tz": _extract_reusable_tz_name(index.tz),
         }
     index_series = pd.Series(index)
@@ -1286,7 +1345,7 @@ def _serialize_microdataframe(frame: MicroDataFrame) -> _NZSerializedTable:
             tz = getattr(series.dtype, "tz", None)
             dtypes[col] = {
                 "kind": "datetime",
-                "dtype": str(series.dtype),
+                "dtype": f"datetime64[{_datetime_unit_from_dtype(series.dtype)}]",
                 "tz": _extract_reusable_tz_name(tz),
             }
             columns_data[col] = [

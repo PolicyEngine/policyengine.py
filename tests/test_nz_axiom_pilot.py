@@ -29,7 +29,15 @@ import pytest
 from microdf import MicroDataFrame
 from pydantic import BaseModel
 
-from policyengine.core import Dataset, Dynamic, Policy, RowFilterStrategy, Simulation
+from policyengine.core import (
+    Dataset,
+    Dynamic,
+    Policy,
+    RowFilterStrategy,
+    Simulation,
+    TaxBenefitModel,
+    TaxBenefitModelVersion,
+)
 from policyengine.core import simulation as simulation_module
 from policyengine.tax_benefit_models.be import BEYearData, MicrocosmBelgiumDataset
 from policyengine.tax_benefit_models.nz import (
@@ -538,6 +546,81 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
     mi_ds.load()
     mi_ds.save()
 
+    # Unrelated /household/axis1 alongside a MultiIndex, custom axis1_name_source
+    # on a level, and a native /person array destination must ALL block save().
+    for label, mutate in (
+        (
+            "mi_extra_axis1",
+            lambda st: st._handle.create_array("/household", "axis1", [1, 2]),
+        ),
+        (
+            "mi_extra_level_attr",
+            lambda st: setattr(
+                st._handle.get_node("/household/axis1_level0")._v_attrs,
+                "axis1_name_source",
+                "bad",
+            ),
+        ),
+    ):
+        bad_mi = tmp_path / f"{label}.h5"
+        bad_mi.write_bytes(mi_path.read_bytes())
+        with pd.HDFStore(bad_mi, mode="a") as st:
+            mutate(st)
+        before_bad_mi = bad_mi.read_bytes()
+        ds_bad_mi = MicrocosmNewZealandDataset(
+            name=label, description=label, filepath=str(bad_mi), year=2026
+        )
+        ds_bad_mi.load()
+        with pytest.raises(ValueError, match="unmanaged tables or attributes"):
+            ds_bad_mi.save()
+        assert bad_mi.read_bytes() == before_bad_mi
+
+    # Native /person array at existing destination must refuse overwrite.
+    native_person_path = tmp_path / "native_person_array.h5"
+    with pd.HDFStore(native_person_path, mode="w") as st:
+        st._handle.create_array("/", "person", [1, 2, 3])
+    before_native = native_person_path.read_bytes()
+    mi_copy = MicrocosmNewZealandDataset(
+        name="overwrite-native",
+        description="refuse overwriting native /person array",
+        filepath=str(native_person_path),
+        year=2026,
+        data=mi_ds.data,
+    )
+    with pytest.raises(ValueError, match="unmanaged tables or attributes"):
+        mi_copy.save()
+    assert native_person_path.read_bytes() == before_native
+
+    # Leaf nan_rep attribute (pandas 3.1.2 fixed format) must NOT block save().
+    p312_path = tmp_path / "pandas312_leaf_nan_rep.h5"
+    p312_path.write_bytes(mi_path.read_bytes())
+    with pd.HDFStore(p312_path, mode="a") as st:
+        st._handle.get_node("/person/axis0")._v_attrs.nan_rep = "nan"
+    ds_p312 = MicrocosmNewZealandDataset(
+        name="p312",
+        description="pandas 3.1.2 leaf nan_rep",
+        filepath=str(p312_path),
+        year=2026,
+    )
+    ds_p312.load()
+    ds_p312.save()
+
+    # Late NZYearData construction failure after loading metadata must leave self unmutated.
+    mi_ds_before_meta = deepcopy(mi_ds.metadata)
+    mi_ds_before_sha = mi_ds.source_file_sha256
+    monkeypatch.setattr(
+        nz_datasets_module,
+        "NZYearData",
+        lambda **_kw: (_ for _ in ()).throw(
+            RecursionError("simulated late build error")
+        ),
+    )
+    with pytest.raises(RecursionError, match="simulated late build error"):
+        mi_ds.load()
+    assert mi_ds.metadata == mi_ds_before_meta
+    assert mi_ds.source_file_sha256 == mi_ds_before_sha
+    monkeypatch.undo()
+
     # Injected _put_nz_hdf_table failure preserves existing HDF5 file byte-for-byte.
     before_mi = mi_path.read_bytes()
     monkeypatch.setattr(
@@ -550,46 +633,48 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
     assert mi_path.read_bytes() == before_mi
     monkeypatch.undo()
 
-    # np.datetime64 inside object-index categories must be rejected before writing.
-    dt_cat_path = tmp_path / "dt_cat.h5"
-    dt_cat_ds = MicrocosmNewZealandDataset(
-        name="dt-cat",
-        description="np.datetime64 category",
-        filepath=str(dt_cat_path),
-        year=2026,
-        data=NZYearData(
-            person=MicroDataFrame(
-                pd.DataFrame(
-                    {
-                        "person_id": [1],
-                        "person_household_id": [1],
-                        "person_family_id": [10],
-                        "dt_cat": pd.Categorical.from_codes(
-                            [0],
-                            categories=pd.Index(
-                                [np.datetime64("2026-01-01", "ns")], dtype=object
+    # np.datetime64 and np.timedelta64 inside object-index categories must be rejected.
+    for temporal_label, temporal_val in (
+        ("dt_cat", np.datetime64("2026-01-01", "ns")),
+        ("td_cat", np.timedelta64(1, "ns")),
+    ):
+        dt_cat_path = tmp_path / f"{temporal_label}.h5"
+        dt_cat_ds = MicrocosmNewZealandDataset(
+            name=temporal_label,
+            description=f"{temporal_label} category",
+            filepath=str(dt_cat_path),
+            year=2026,
+            data=NZYearData(
+                person=MicroDataFrame(
+                    pd.DataFrame(
+                        {
+                            "person_id": [1],
+                            "person_household_id": [1],
+                            "person_family_id": [10],
+                            "t_cat": pd.Categorical.from_codes(
+                                [0],
+                                categories=pd.Index([temporal_val], dtype=object),
                             ),
-                        ),
-                        "person_weight": [1.0],
-                    }
+                            "person_weight": [1.0],
+                        }
+                    ),
+                    weights="person_weight",
                 ),
-                weights="person_weight",
+                family=MicroDataFrame(
+                    pd.DataFrame({"family_id": [10], "family_weight": [1.0]}),
+                    weights="family_weight",
+                ),
+                household=MicroDataFrame(
+                    pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                    weights="household_weight",
+                ),
             ),
-            family=MicroDataFrame(
-                pd.DataFrame({"family_id": [10], "family_weight": [1.0]}),
-                weights="family_weight",
-            ),
-            household=MicroDataFrame(
-                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
-                weights="household_weight",
-            ),
-        ),
-    )
-    with pytest.raises(ValueError, match="unsupported category"):
-        dt_cat_ds.save()
-    with pytest.raises(ValueError, match="unsupported category"):
-        dt_cat_ds.model_dump_json()
-    assert not dt_cat_path.exists()
+        )
+        with pytest.raises(ValueError, match="unsupported temporal category"):
+            dt_cat_ds.save()
+        with pytest.raises(ValueError, match="unsupported temporal category"):
+            dt_cat_ds.model_dump_json()
+        assert not dt_cat_path.exists()
 
     # Fixed-format integer _time_period Series MUST load and save cleanly.
     fixed_period_path = tmp_path / "fixed_period.h5"
@@ -794,17 +879,35 @@ def test_wildcard_filters_incomplete_identity_restoration_and_uk_be_cross_countr
     assert combined_inc["dataset"] == {"name": "microcosm-nz-test"}
     assert combined_inc["output_dataset"] == {"name": "microcosm-nz-test"}
 
-    # round_trip=True with exclude_defaults=True MUST still restore NZ datasets
-    # and re-execute cleanly.
-    rt_no_defaults = simulation.model_dump_json(round_trip=True, exclude_defaults=True)
-    restored_no_defaults = Simulation.model_validate_json(rt_no_defaults)
-    assert isinstance(restored_no_defaults.dataset, MicrocosmNewZealandDataset)
-    assert isinstance(restored_no_defaults.output_dataset, MicrocosmNewZealandDataset)
-    assert isinstance(
-        restored_no_defaults.tax_benefit_model_version, AxiomNewZealandPilot
+    # Wildcard exclude __all__=True with narrower explicit dataset={"data"} MUST
+    # keep dataset metadata, and include __all__={"name"} + dataset={"year"} MUST
+    # keep BOTH name and year (matching native Pydantic).
+    exc_all_override = json.loads(
+        simulation.model_dump_json(exclude={"__all__": True, "dataset": {"data"}})
     )
-    restored_no_defaults.run()
-    assert restored_no_defaults.output_dataset.policy_period == 2025
+    assert set(exc_all_override) == {"dataset"}
+    assert exc_all_override["dataset"]["year"] == 2026
+    assert "data" not in exc_all_override["dataset"]
+
+    inc_all_union = json.loads(
+        simulation.model_dump_json(include={"__all__": {"name"}, "dataset": {"year"}})
+    )
+    assert inc_all_union["dataset"] == {"name": "microcosm-nz-test", "year": 2026}
+    assert inc_all_union["output_dataset"] == {"name": "microcosm-nz-test"}
+
+    # round_trip=True with exclude_defaults=True AND with exclude_unset=True MUST
+    # still restore NZ datasets + model and re-execute cleanly.
+    for extra_kwargs in (
+        {"round_trip": True, "exclude_defaults": True},
+        {"round_trip": True, "exclude_unset": True},
+    ):
+        rt_payload = simulation.model_dump_json(**extra_kwargs)
+        restored_rt = Simulation.model_validate_json(rt_payload)
+        assert isinstance(restored_rt.dataset, MicrocosmNewZealandDataset)
+        assert isinstance(restored_rt.output_dataset, MicrocosmNewZealandDataset)
+        assert isinstance(restored_rt.tax_benefit_model_version, AxiomNewZealandPilot)
+        restored_rt.run()
+        assert restored_rt.output_dataset.policy_period == 2025
 
     # Full JSON round-trip succeeds and re-executes cleanly when runtime matches.
     dumped = simulation.model_dump_json()
@@ -862,13 +965,37 @@ def test_wildcard_filters_incomplete_identity_restoration_and_uk_be_cross_countr
         ]["year"]
         == 2026
     )
-    # Belgian dataset dict (including policy_period) must NEVER be misrouted to NZ!
+    # Belgian dataset dict (including policy_period) and full Belgian Simulation
+    # JSON round-trip must NEVER be misrouted to NZ!
     be_unloaded = MicrocosmBelgiumDataset(
         name="be-unloaded", description="be unloaded", year=2026, policy_period=2025
     )
     be_reconstructed = Simulation(dataset=be_unloaded.model_dump(serialize_as_any=True))
     assert not isinstance(be_reconstructed.dataset, MicrocosmNewZealandDataset)
     assert Simulation(dataset=be_ds.model_dump()).dataset.year == 2026
+    be_sim_full = Simulation(
+        dataset=be_ds,
+        tax_benefit_model_version=TaxBenefitModelVersion(
+            model=TaxBenefitModel(id="axiom-rulespec-be"), version="test-be"
+        ),
+    )
+    be_full_rt = Simulation.model_validate_json(be_sim_full.model_dump_json())
+    assert not isinstance(be_full_rt.dataset, MicrocosmNewZealandDataset)
+    assert be_full_rt.dataset.year == 2026
+
+    # Filtered US-like dict carrying person/family/household without dataset_kind
+    # must NEVER be misrouted to MicrocosmNewZealandDataset.
+    us_filtered_dict = {
+        "name": "us-filtered",
+        "description": "filtered US dict",
+        "year": 2026,
+        "data": {"person": {}, "family": {}, "household": {}},
+    }
+    us_sim = Simulation(dataset=us_filtered_dict)
+    assert not isinstance(us_sim.dataset, MicrocosmNewZealandDataset)
+    assert (
+        json.loads(us_sim.model_dump_json(include={"dataset"}))["dataset"]["data"] == {}
+    )
 
     class _UKShapedDataset(Dataset):
         data_year_data: object = None
@@ -898,7 +1025,8 @@ def test_json_decimal_index_nz_timestamps_bool_aliases_and_partial_column_length
             format="ISO8601",
             utc=True,
         )
-    ).dt.tz_convert("Pacific/Auckland")
+    ).dt.tz_convert("dateutil/Pacific/Auckland")
+    dt_index_dateutil = pd.DatetimeIndex(auckland_times, name="ts_idx")
     yr = NZYearData(
         person=MicroDataFrame(
             pd.DataFrame(
@@ -935,7 +1063,10 @@ def test_json_decimal_index_nz_timestamps_bool_aliases_and_partial_column_length
             weights="family_weight",
         ),
         household=MicroDataFrame(
-            pd.DataFrame({"household_id": [1, 2], "household_weight": [2.0, 5.0]}),
+            pd.DataFrame(
+                {"household_id": [1, 2], "household_weight": [2.0, 5.0]},
+                index=dt_index_dateutil,
+            ),
             weights="household_weight",
         ),
     )
