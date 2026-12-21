@@ -13,10 +13,10 @@ to them:
    whole name: "pull_request" never matches "pull_request_target".
 4. Every job that CI_RUNNER_X64 can move has a GITHUB_TOKEN that can only
    read: the organisation's default token can write, and a moved job takes
-   its token to the other runner. The compatibility workflow's check job
-   keeps the GitHub App key and a token that can write issues, so it has its
-   own variable, for GitHub-hosted larger runners only. Its core check job
-   keeps the same key and token, so it uses the same variable.
+   its token to the other runner. The compatibility workflow's check-build
+   jobs have their own variable, for GitHub-hosted larger runners only, and
+   their token can only read too. Its jobs that hold the GitHub App key and a
+   token that can write issues never move.
 """
 
 from itertools import product
@@ -40,8 +40,7 @@ COVERED = {
     ("pr_docs_changes.yaml", "Test"): "CI_RUNNER_X64",
     ("push.yaml", "Lint"): "CI_RUNNER_X64",
     ("push.yaml", "Test"): "CI_RUNNER_X64",
-    ("check-model-compatibility.yaml", "check"): "CERTIFY_RUNNER_X64",
-    ("check-model-compatibility.yaml", "check-core"): "CERTIFY_RUNNER_X64",
+    ("check-model-compatibility.yaml", "check-build"): "CERTIFY_RUNNER_X64",
 }
 
 NEVER_MOVED = {
@@ -50,6 +49,8 @@ NEVER_MOVED = {
     ("push.yaml", "Publish"),
     ("push.yaml", "NotifyConsumers"),
     ("check-model-compatibility.yaml", "plan"),
+    ("check-model-compatibility.yaml", "check"),
+    ("check-model-compatibility.yaml", "check-core"),
 }
 
 
