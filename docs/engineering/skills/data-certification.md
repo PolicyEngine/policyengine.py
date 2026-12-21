@@ -212,6 +212,10 @@ on the "policyengine-core compatibility check failed" issue. The
 [runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
 the details.
 
+A run started by hand from a branch other than `main` checks that branch and
+commits the certification to it, for a pull request that moves a pin itself;
+see [the runbook](../runbooks/microcosm-certification.md#running-it-on-a-pull-requests-branch).
+
 ### Regional routes
 
 US state and congressional-district regions, and UK constituency and
