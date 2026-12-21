@@ -3605,6 +3605,26 @@ def test_the_build_checks_run_the_country_versions_the_core_job_certifies(
     ]
 
 
+def test_the_build_check_jobs_name_the_country_version_a_core_run_moves(
+    tmp_path, monkeypatch
+):
+    """The run's page says which model version each core check job runs."""
+
+    _, checks = planned_build_checks(
+        tmp_path,
+        monkeypatch,
+        *["--check", "core", "--core-version", "3.47.0"],
+        *["--uk-model-version", "3.0.1"],
+    )
+
+    assert [check["label"] for check in checks] == [
+        "US national build, policyengine-core 3.47.0",
+        "US local-area build, policyengine-core 3.47.0",
+        "UK national build, policyengine-core 3.47.0 and policyengine-uk 3.0.1",
+        "UK local-area build, policyengine-core 3.47.0 and policyengine-uk 3.0.1",
+    ]
+
+
 def core_entry_naming_country_versions():
     """A core entry from this repository's bundle that moves both countries."""
 
