@@ -109,7 +109,15 @@ class Simulation(BaseModel):
     @field_validator("dataset", "output_dataset", mode="before")
     @classmethod
     def _validate_dataset_subclass(cls, value: Any) -> Any:
-        if isinstance(value, dict) and value.get("dataset_kind") == "microcosm_nz":
+        if isinstance(value, dict) and (
+            value.get("dataset_kind") == "microcosm_nz"
+            or "policy_period" in value
+            or "source_file_sha256" in value
+            or (
+                isinstance(value.get("data"), dict)
+                and set(value["data"]) == {"person", "family", "household"}
+            )
+        ):
             from policyengine.tax_benefit_models.nz.datasets import (
                 MicrocosmNewZealandDataset,
             )
@@ -156,7 +164,7 @@ class Simulation(BaseModel):
             if not included:
                 result.pop(field_name, None)
                 continue
-            result[field_name] = value.model_dump(
+            dumped = value.model_dump(
                 mode=info.mode,
                 include=sub_include,
                 exclude=sub_exclude,
@@ -164,7 +172,20 @@ class Simulation(BaseModel):
                 exclude_unset=info.exclude_unset,
                 exclude_defaults=info.exclude_defaults,
                 exclude_none=info.exclude_none,
+                round_trip=info.round_trip,
             )
+            if (
+                info.round_trip
+                and isinstance(dumped, dict)
+                and hasattr(value, "dataset_kind")
+                and "dataset_kind" not in dumped
+            ):
+                kind_included, _, _ = _resolve_nested_serialization_filters(
+                    sub_include, sub_exclude, "dataset_kind"
+                )
+                if kind_included:
+                    dumped["dataset_kind"] = value.dataset_kind
+            result[field_name] = dumped
         return result
 
     spm: Optional[SPMSelection] = Field(

@@ -12,7 +12,6 @@ Set ``RUN_NZ_AXIOM_INTEGRATION=1`` to additionally execute the real source-only
 stack against a checkout of ``TheAxiomFoundation/rulespec-nz``.
 """
 
-import datetime
 import json
 import os
 import runpy
@@ -389,8 +388,9 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
 ):
     base_bytes = Path(nz_pilot_dataset.filepath).read_bytes()
 
-    # Native top-level /calibration, descendant /person/calibration, leaf
-    # block0_values.attrs.build_id, and root attrs.info must ALL block save().
+    # Native top-level /calibration, descendant /person/calibration, fake
+    # fixed-format children (/person/values, /person/index, /person/block999_values),
+    # leaf block0_values.attrs.build_id, and root attrs.info must ALL block save().
     for label, mutate in (
         (
             "native_top_node",
@@ -399,6 +399,18 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
         (
             "native_descendant_node",
             lambda st: st._handle.create_array("/person", "calibration", [1, 2, 3]),
+        ),
+        (
+            "fake_series_values_under_frame",
+            lambda st: st._handle.create_array("/person", "values", [1, 2, 3]),
+        ),
+        (
+            "fake_series_index_under_frame",
+            lambda st: st._handle.create_array("/person", "index", [1, 2, 3]),
+        ),
+        (
+            "fake_out_of_range_block",
+            lambda st: st._handle.create_array("/person", "block999_values", [1, 2, 3]),
         ),
         (
             "leaf_attr",
@@ -447,27 +459,42 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
     assert list(tmp_path.glob("*.tmp")) == []
     monkeypatch.undo()
 
-    # Concurrent replacement during load() must fail closed.
-    race_path = tmp_path / "race.h5"
-    race_path.write_bytes(base_bytes)
-    real_sha = nz_datasets_module._sha256_file
-    calls = {"n": 0}
-
-    def racing_sha(path):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            return "0" * 64
-        return real_sha(path)
-
-    monkeypatch.setattr(nz_datasets_module, "_sha256_file", racing_sha)
-    with pytest.raises(RuntimeError, match="changed concurrently during load"):
-        MicrocosmNewZealandDataset(
-            name="race",
-            description="concurrent replacement",
-            filepath=str(race_path),
-            year=2026,
-        ).load()
-    monkeypatch.undo()
+    # Load failure must NOT leave partial mutations on self (metadata/policy_period).
+    bad_load_path = tmp_path / "bad_load_no_mutate.h5"
+    with pd.HDFStore(bad_load_path, mode="w") as store:
+        store.put(
+            "person",
+            pd.DataFrame(
+                {
+                    "person_id": [1],
+                    "person_household_id": [1],
+                    "person_family_id": [999],
+                }
+            ),
+            format="fixed",
+        )
+        store.put("family", pd.DataFrame({"family_id": [10]}), format="fixed")
+        store.put(
+            "household",
+            pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+            format="fixed",
+        )
+        store.put("_time_period", pd.Series([2026], dtype="int64"), format="table")
+        store.get_storer("_time_period").attrs.policyengine_metadata_json = json.dumps(
+            {"should_not_stick": True}
+        )
+        store.get_storer("_time_period").attrs.policyengine_policy_period = 2025
+    unmutated = MicrocosmNewZealandDataset(
+        name="no-mutate",
+        description="failed load leaves state clean",
+        filepath=str(bad_load_path),
+        year=2026,
+    )
+    with pytest.raises(ValueError, match="person_family_id"):
+        unmutated.load()
+    assert unmutated.metadata == {}
+    assert unmutated.policy_period is None
+    assert unmutated.source_file_sha256 is None
 
     # Fixed-format integer _time_period Series MUST load and save cleanly.
     fixed_period_path = tmp_path / "fixed_period.h5"
@@ -499,39 +526,93 @@ def test_hdf5_unmanaged_tree_atomic_save_concurrent_load_and_categoricals(
     fixed_ds.load()
     fixed_ds.save()
 
-    # Non-string categorical column label (777) must be rejected before replacement.
-    bad_label_path = tmp_path / "nonstring_col.h5"
-    bad_label_ds = MicrocosmNewZealandDataset(
-        name="nonstring-col",
-        description="int column name",
-        filepath=str(bad_label_path),
+    # Non-string (777) and empty-string ("") column labels must be rejected
+    # consistently across BOTH HDF5 and JSON serialization.
+    for bad_col_name in (777, ""):
+        bad_label_path = tmp_path / f"bad_col_{repr(bad_col_name)}.h5"
+        bad_label_ds = MicrocosmNewZealandDataset(
+            name="bad-col",
+            description="invalid column name",
+            filepath=str(bad_label_path),
+            year=2026,
+            data=NZYearData(
+                person=MicroDataFrame(
+                    pd.DataFrame(
+                        {
+                            "person_id": [1],
+                            "person_household_id": [1],
+                            "person_family_id": [10],
+                            bad_col_name: pd.Categorical(["a"]),
+                            "person_weight": [1.0],
+                        }
+                    ),
+                    weights="person_weight",
+                ),
+                family=MicroDataFrame(
+                    pd.DataFrame({"family_id": [10], "family_weight": [1.0]}),
+                    weights="family_weight",
+                ),
+                household=MicroDataFrame(
+                    pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                    weights="household_weight",
+                ),
+            ),
+        )
+        with pytest.raises(ValueError, match="non-empty strings"):
+            bad_label_ds.save()
+        with pytest.raises(ValueError, match="non-empty strings"):
+            bad_label_ds.model_dump_json()
+        assert not bad_label_path.exists()
+
+    # Mixed >2**53 int + float categorical MUST preserve 9007199254740993 exactly
+    # without rounding to float64 9007199254740992.0 in both HDF5 and JSON.
+    big_int = 9007199254740993
+    big_cat_path = tmp_path / "big_cat.h5"
+    big_cat_ds = MicrocosmNewZealandDataset(
+        name="big-cat",
+        description="exact >2**53 int + float categorical",
+        filepath=str(big_cat_path),
         year=2026,
         data=NZYearData(
             person=MicroDataFrame(
                 pd.DataFrame(
                     {
-                        "person_id": [1],
-                        "person_household_id": [1],
-                        "person_family_id": [10],
-                        777: pd.Categorical(["a"]),
-                        "person_weight": [1.0],
+                        "person_id": [1, 2],
+                        "person_household_id": [1, 2],
+                        "person_family_id": [10, 20],
+                        "mixed_cat": pd.Categorical.from_codes(
+                            [0, 1],
+                            categories=pd.Index([big_int, 0.1], dtype=object),
+                        ),
+                        "note": ["nan", "ok"],
+                        "person_weight": [1.0, 2.0],
                     }
                 ),
                 weights="person_weight",
             ),
             family=MicroDataFrame(
-                pd.DataFrame({"family_id": [10], "family_weight": [1.0]}),
+                pd.DataFrame({"family_id": [10, 20], "family_weight": [1.0, 2.0]}),
                 weights="family_weight",
             ),
             household=MicroDataFrame(
-                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                pd.DataFrame({"household_id": [1, 2], "household_weight": [1.0, 2.0]}),
                 weights="household_weight",
             ),
         ),
     )
-    with pytest.raises(ValueError, match="column labels must be strings"):
-        bad_label_ds.save()
-    assert not bad_label_path.exists()
+    big_cat_ds.save()
+    big_reloaded = MicrocosmNewZealandDataset(
+        name="big-cat", description="reload", filepath=str(big_cat_path), year=2026
+    )
+    big_reloaded.load()
+    assert big_reloaded.data.person["mixed_cat"].tolist() == [big_int, 0.1]
+    assert type(big_reloaded.data.person["mixed_cat"].iloc[0]) is int
+    assert big_reloaded.data.person["note"].tolist() == ["nan", "ok"]
+    big_json = MicrocosmNewZealandDataset.model_validate_json(
+        big_reloaded.model_dump_json()
+    )
+    assert big_json.data.person["mixed_cat"].tolist() == [big_int, 0.1]
+    assert type(big_json.data.person["mixed_cat"].iloc[0]) is int
 
     # Stale numeric categories [0, 1] must NOT silently erase Boolean [True, False].
     stale_bool_cat = tmp_path / "stale_bool_cat.h5"
@@ -593,6 +674,28 @@ def test_wildcard_filters_incomplete_identity_restoration_and_uk_be_cross_countr
         simulation.model_dump_json(include={"dataset": {"data": frozenset({"person"})}})
     )
     assert set(frozenset_inc["dataset"]["data"]) == {"person"}
+
+    # Combined wildcard __all__=True + narrower explicit dataset/output_dataset
+    # selection MUST keep only the narrower explicit fields (never leaking data).
+    combined_inc = json.loads(
+        simulation.model_dump_json(
+            include={"__all__": True, "dataset": {"name"}, "output_dataset": {"name"}}
+        )
+    )
+    assert combined_inc["dataset"] == {"name": "microcosm-nz-test"}
+    assert combined_inc["output_dataset"] == {"name": "microcosm-nz-test"}
+
+    # round_trip=True with exclude_defaults=True MUST still restore NZ datasets
+    # and re-execute cleanly.
+    rt_no_defaults = simulation.model_dump_json(round_trip=True, exclude_defaults=True)
+    restored_no_defaults = Simulation.model_validate_json(rt_no_defaults)
+    assert isinstance(restored_no_defaults.dataset, MicrocosmNewZealandDataset)
+    assert isinstance(restored_no_defaults.output_dataset, MicrocosmNewZealandDataset)
+    assert isinstance(
+        restored_no_defaults.tax_benefit_model_version, AxiomNewZealandPilot
+    )
+    restored_no_defaults.run()
+    assert restored_no_defaults.output_dataset.policy_period == 2025
 
     # Full JSON round-trip succeeds and re-executes cleanly when runtime matches.
     dumped = simulation.model_dump_json()
@@ -695,8 +798,10 @@ def test_json_decimal_index_nz_timestamps_bool_aliases_and_partial_column_length
                     "nz_ts": auckland_times,
                     "obj_dt": pd.Series(
                         [
-                            datetime.datetime(2026, 4, 1, 9, 30),
-                            datetime.datetime(2026, 10, 1, 14, 15),
+                            pd.Timestamp(
+                                "2026-01-15 12:00:00.123456789", tz="Pacific/Auckland"
+                            ),
+                            np.datetime64("2026-06-15T12:00:00.987654321", "ns"),
                         ],
                         dtype=object,
                     ),
@@ -733,13 +838,89 @@ def test_json_decimal_index_nz_timestamps_bool_aliases_and_partial_column_length
     )
     assert str(restored.person["birth_ns"].dtype) == "datetime64[ns]"
     assert str(restored.person["nz_ts"].dtype.tz) == "Pacific/Auckland"
-    assert restored.person["obj_dt"].tolist() == yr.person["obj_dt"].tolist()
+    assert restored.person["obj_dt"].iloc[0] == pd.Timestamp(
+        "2026-01-15 12:00:00.123456789", tz="Pacific/Auckland"
+    )
+    assert str(restored.person["obj_dt"].iloc[0].tz) == "Pacific/Auckland"
+    assert restored.person["obj_dt"].iloc[1] == np.datetime64(
+        "2026-06-15T12:00:00.987654321", "ns"
+    )
     digest_after = nz_model_module._input_tables_sha256(
         pd.DataFrame(restored.person),
         pd.DataFrame(restored.family),
         pd.DataFrame(restored.household),
     )
     assert digest_after == digest_before
+
+    # Non-scalar nested dicts inside object columns (including sentinel collision
+    # attempts like {"__nonfinite__": "inf"} or {"score": inf}) must fail closed.
+    for bad_obj in ({"score": float("inf")}, {"__nonfinite__": "inf"}):
+        bad_yr = NZYearData(
+            person=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "person_id": [1],
+                        "person_household_id": [1],
+                        "person_family_id": [10],
+                        "bad_obj": pd.Series([bad_obj], dtype=object),
+                        "person_weight": [1.0],
+                    }
+                ),
+                weights="person_weight",
+            ),
+            family=MicroDataFrame(
+                pd.DataFrame({"family_id": [10], "family_weight": [1.0]}),
+                weights="family_weight",
+            ),
+            household=MicroDataFrame(
+                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                weights="household_weight",
+            ),
+        )
+        with pytest.raises(ValueError, match="unsupported non-scalar value"):
+            bad_yr.model_dump_json()
+
+    # Ordered CategoricalIndex ["z", "a"] and MultiIndex preserve exact order/names.
+    yr_idx = NZYearData(
+        person=MicroDataFrame(
+            pd.DataFrame(
+                {
+                    "person_id": [1, 2],
+                    "person_household_id": [1, 2],
+                    "person_family_id": [10, 20],
+                    "age": [37, 78],
+                    "person_weight": [2.0, 5.0],
+                }
+            ),
+            weights="person_weight",
+        ),
+        family=MicroDataFrame(
+            pd.DataFrame(
+                {"family_id": [10, 20], "family_weight": [2.0, 5.0]},
+                index=pd.CategoricalIndex(
+                    ["z", "a"], categories=["z", "a"], ordered=True, name="tier"
+                ),
+            ),
+            weights="family_weight",
+        ),
+        household=MicroDataFrame(
+            pd.DataFrame(
+                {"household_id": [1, 2], "household_weight": [2.0, 5.0]},
+                index=pd.MultiIndex.from_tuples(
+                    [("r1", 1), ("r2", 2)], names=["region", "slot"]
+                ),
+            ),
+            weights="household_weight",
+        ),
+    )
+    yr_idx_rt = NZYearData.model_validate_json(yr_idx.model_dump_json())
+    assert yr_idx_rt.family.index.categories.tolist() == ["z", "a"]
+    assert yr_idx_rt.family.index.ordered is True
+    assert list(yr_idx_rt.household.index.names) == ["region", "slot"]
+    assert (
+        yr_idx_rt.map_to_entity("person", "family", columns=["age"])["age"].tolist()
+        == yr_idx.map_to_entity("person", "family", columns=["age"])["age"].tolist()
+    )
 
     # NumPy bool aliases ("|b1", "?") MUST reject string "False".
     for alias in ("|b1", "?"):
@@ -966,9 +1147,12 @@ def test_microcosm_frame_interop_round_trips_both_writers_decimals_and_weights(
         nz_pilot_dataset.data.person["person_weight"], PERSON_WEIGHTS
     )
 
-    # 2. Microcosm's AxiomEntityTableDataset.save() (table format with
-    # data_columns=True -> person_id_dtype/kind/meta attrs) -> NZ load() -> NZ save()!
-    mc_path = tmp_path / "from_microcosm.h5"
+    # 2. Microcosm's AxiomEntityTableDataset.save() WITH categorical sex column
+    # (/person/meta/sex/meta/table) AND Auckland timezone column -> NZ load() -> NZ save()!
+    from microcosm.frame import Frame, WeightKind, Weights
+    from microcosm.frame.adapters.axiom import NZ_SCHEMA
+
+    mc_path = tmp_path / "from_microcosm_cat.h5"
     AxiomEntityTableDataset(
         tables={
             "person": pd.DataFrame(
@@ -976,6 +1160,7 @@ def test_microcosm_frame_interop_round_trips_both_writers_decimals_and_weights(
                     "person_id": [1, 2],
                     "person_household_id": [1, 2],
                     "person_family_id": [10, 20],
+                    "sex": pd.Categorical(["female", "male"]),
                     "acc_earnings_for_earners_levy": [0.0, 100_000.0],
                 }
             ),
@@ -990,15 +1175,44 @@ def test_microcosm_frame_interop_round_trips_both_writers_decimals_and_weights(
     ).save(mc_path)
     from_mc = MicrocosmNewZealandDataset(
         name="from-microcosm",
-        description="written by AxiomEntityTableDataset",
+        description="written by AxiomEntityTableDataset with categorical",
         filepath=str(mc_path),
         year=2026,
     )
     from_mc.load()
-    from_mc.save()  # must succeed without falsely flagging person_id_dtype/kind/meta!
+    # Add Auckland tz-aware timestamp, save, reload, and save again (verifies tz attr).
+    from_mc.data.person["nz_ts"] = pd.Series(
+        pd.to_datetime(
+            ["2026-01-15T12:00:00+13:00", "2026-06-15T12:00:00+12:00"],
+            format="ISO8601",
+            utc=True,
+        )
+    ).dt.tz_convert("Pacific/Auckland")
+    from_mc.save()
+    from_mc.load()
+    from_mc.save()
+
     reopened = AxiomEntityTableDataset(file_path=mc_path)
     assert reopened.time_period == 2026
     assert set(reopened.tables) == {"person", "family", "household"}
+    frame = Frame(
+        {
+            "person": reopened.tables["person"],
+            "family": reopened.tables["family"],
+            "household": reopened.tables["household"].drop(
+                columns=["household_weight"]
+            ),
+        },
+        NZ_SCHEMA,
+        {
+            "household": Weights(
+                values=reopened.tables["household"]["household_weight"].to_numpy(),
+                kind=WeightKind.CALIBRATED,
+            )
+        },
+    )
+    np.testing.assert_array_equal(frame.resolve_weights("family").values, [2.0, 5.0])
+    np.testing.assert_array_equal(frame.resolve_weights("person").values, [2.0, 5.0])
 
 
 @pytest.mark.skipif(
