@@ -5,14 +5,25 @@ via ``microcosm-frame`` (``NZ_SCHEMA`` + ``NZ_NESTING``) and ``axiom-rules-engin
 for the explicit New Zealand 2026-27 tax year (``2026-04-01`` to ``2027-03-31``,
 identified by dataset time period ``2026``).
 
+Requirements (source-only dependencies, not yet on PyPI; currently Python 3.14):
+
+- ``tables`` (PyTables) for pandas HDF5 entity-table I/O
+- ``microcosm-frame[axiom]`` from ``PolicyEngine/microcosm``
+  (``packages/microcosm-frame``)
+- ``axiom-rules-engine`` Python wrapper (``<axiom-rules-engine>/python``) and
+  compiled PyO3 dense extension built with
+  ``maturin build --release --manifest-path <axiom-rules-engine>/python-ext/Cargo.toml``
+- A local checkout of ``TheAxiomFoundation/rulespec-nz`` passed as
+  ``RULESPEC_NZ_ROOT``
+
 The output is intentionally in memory (``filepath=None``) so it cannot overwrite
 the input artifact; set a distinct output filepath explicitly before saving.
 
-Usage::
+Usage (inside an environment with the source dependencies installed)::
 
     MICROCOSM_NZ_DATASET=.../microcosm_nz_2026.h5 \\
     RULESPEC_NZ_ROOT=.../rulespec-nz \\
-    uv run python examples/new_zealand_axiom_pilot.py
+    python examples/new_zealand_axiom_pilot.py
 """
 
 import os

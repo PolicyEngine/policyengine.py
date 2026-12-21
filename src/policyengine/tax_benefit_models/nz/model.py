@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import pandas as pd
 from microdf import MicroDataFrame
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from policyengine.core import TaxBenefitModel, TaxBenefitModelVersion
 
@@ -30,6 +30,7 @@ from .datasets import (
     MicrocosmNewZealandDataset,
     NZYearData,
     _entities_with_household_weights,
+    _serialize_microdataframe,
 )
 
 if TYPE_CHECKING:
@@ -247,6 +248,26 @@ def _validate_modules_and_outputs(
     return validated_modules, resolved_outputs
 
 
+def _input_tables_sha256(
+    person: pd.DataFrame,
+    family: pd.DataFrame,
+    household: pd.DataFrame,
+) -> str:
+    """Hash effective in-memory input tables deterministically for run provenance."""
+    payload = {
+        "person": _serialize_microdataframe(MicroDataFrame(person)),
+        "family": _serialize_microdataframe(MicroDataFrame(family)),
+        "household": _serialize_microdataframe(MicroDataFrame(household)),
+    }
+    canonical = json.dumps(
+        payload,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return sha256(canonical).hexdigest()
+
+
 class AxiomNewZealandPilot(TaxBenefitModelVersion):
     """Multi-module Axiom New Zealand model version over Microcosm-NZ tables."""
 
@@ -278,6 +299,17 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
         kwargs["id"] = f"{nz_model.id}@{version}"
         super().__init__(**kwargs)
 
+    @model_validator(mode="after")
+    def _validate_deserialized_configuration(self) -> "AxiomNewZealandPilot":
+        if self.period is not None:
+            nz_tax_year_bounds(self.period)
+        validated_modules, resolved_outputs = _validate_modules_and_outputs(
+            self.modules, self.output_variables
+        )
+        self.modules = validated_modules
+        self.output_variables = resolved_outputs
+        return self
+
     def _assert_runtime_provenance_unchanged(self) -> None:
         current_provenance = _build_runtime_provenance(
             Path(self.rulespec_root), self.modules
@@ -297,6 +329,10 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
         self, simulation: "Simulation", cached: "Simulation"
     ) -> bool:
         """Pilot simulations are always recomputed rather than served from cache."""
+        return False
+
+    def _should_cache_output(self) -> bool:
+        """Do not insert pilot snapshots into the shared in-memory Simulation cache."""
         return False
 
     def run(self, simulation: "Simulation") -> "Simulation":
@@ -341,6 +377,13 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             )
         if dataset.data is None:
             dataset.load()
+        # Re-check after lazy load() restores policyengine_is_output_dataset from HDF5.
+        if dataset.is_output_dataset:
+            raise ValueError(
+                "AxiomNewZealandPilot cannot run over a derived output dataset; "
+                "pass the input MicrocosmNewZealandDataset instead so outputs "
+                "from different policy periods are never mixed."
+            )
         assert dataset.data is not None
 
         person, family, household = _entities_with_household_weights(
@@ -348,6 +391,13 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             pd.DataFrame(dataset.data.family),
             pd.DataFrame(dataset.data.household),
         )
+
+        source_file_sha256 = (
+            _sha256_file(Path(dataset.filepath))
+            if dataset.filepath is not None and Path(dataset.filepath).is_file()
+            else None
+        )
+        input_tables_sha256 = _input_tables_sha256(person, family, household)
 
         policy_period = self.period if self.period is not None else dataset.year
         start_date, end_date, period_kind = nz_tax_year_bounds(policy_period)
@@ -359,12 +409,6 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
                 kind=WeightKind.CALIBRATED,
             )
         }
-        entity_tables: dict[str, pd.DataFrame] = {
-            "person": person,
-            "family": family,
-            "household": household,
-        }
-
         frame = Frame(
             {
                 "person": person.drop(columns=["person_weight"]),
@@ -374,6 +418,19 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             NZ_SCHEMA,
             weights,
         )
+        # Resolve effective family and person weights through Microcosm's Frame contract.
+        family = family.assign(
+            family_weight=frame.resolve_weights("family").values.copy()
+        )
+        person = person.assign(
+            person_weight=frame.resolve_weights("person").values.copy()
+        )
+
+        entity_tables: dict[str, pd.DataFrame] = {
+            "person": person,
+            "family": family,
+            "household": household,
+        }
 
         rulespec_root = Path(self.rulespec_root)
         assert self.output_variables is not None
@@ -422,6 +479,10 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
                     "kind": period_kind,
                 },
                 "model_version": self.version,
+                "inputs": {
+                    "source_file_sha256": source_file_sha256,
+                    "input_tables_sha256": input_tables_sha256,
+                },
                 "configuration": {
                     "modules": list(self.modules),
                     "output_variables": deepcopy(self.output_variables),

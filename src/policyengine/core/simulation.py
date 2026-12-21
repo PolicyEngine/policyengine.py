@@ -6,7 +6,13 @@ from datetime import datetime
 from typing import Any, Optional, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializeAsAny,
+    field_validator,
+    model_validator,
+)
 
 from .cache import LRUCache
 from .dataset import Dataset
@@ -80,7 +86,7 @@ class Simulation(BaseModel):
             "retention-rate elasticity of 1 by default."
         ),
     )
-    dataset: Dataset = None
+    dataset: Optional[SerializeAsAny[Dataset]] = None
 
     scoping_strategy: Optional[ScopingStrategy] = Field(
         default=None,
@@ -96,15 +102,33 @@ class Simulation(BaseModel):
         ),
     )
 
-    tax_benefit_model_version: TaxBenefitModelVersion = None
+    tax_benefit_model_version: Optional[SerializeAsAny[TaxBenefitModelVersion]] = None
 
-    output_dataset: Optional[Dataset] = None
+    output_dataset: Optional[SerializeAsAny[Dataset]] = None
 
-    @field_serializer("dataset", "output_dataset", mode="wrap")
-    def _serialize_dataset_field(self, value: Any, handler: Any, info: Any) -> Any:
-        if value is not None and getattr(value, "_serialize_subclass_fields", False):
-            return value.model_dump(mode=info.mode)
-        return handler(value)
+    @field_validator("dataset", "output_dataset", mode="before")
+    @classmethod
+    def _validate_dataset_subclass(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("dataset_kind") == "microcosm_nz":
+            from policyengine.tax_benefit_models.nz.datasets import (
+                MicrocosmNewZealandDataset,
+            )
+
+            return MicrocosmNewZealandDataset.model_validate(value)
+        return value
+
+    @field_validator("tax_benefit_model_version", mode="before")
+    @classmethod
+    def _validate_model_version_subclass(cls, value: Any) -> Any:
+        if (
+            isinstance(value, dict)
+            and isinstance(value.get("model"), dict)
+            and value["model"].get("id") == "axiom-rulespec-nz"
+        ):
+            from policyengine.tax_benefit_models.nz.model import AxiomNewZealandPilot
+
+            return AxiomNewZealandPilot.model_validate(value)
+        return value
 
     spm: Optional[SPMSelection] = Field(
         default=None,
@@ -238,18 +262,19 @@ class Simulation(BaseModel):
             self.run()
             self.save()
 
-        # Cache a snapshot: changing this Simulation's selection then running
-        # it again must not overwrite the receipt for an earlier cache key.
-        _cache.add(
-            cache_key,
-            self.model_copy(
-                update={
-                    "spm_receipt": self.spm_receipt.model_copy(deep=True)
-                    if self.spm_receipt is not None
-                    else None
-                }
-            ),
-        )
+        if self.tax_benefit_model_version._should_cache_output():
+            # Cache a snapshot: changing this Simulation's selection then running
+            # it again must not overwrite the receipt for an earlier cache key.
+            _cache.add(
+                cache_key,
+                self.model_copy(
+                    update={
+                        "spm_receipt": self.spm_receipt.model_copy(deep=True)
+                        if self.spm_receipt is not None
+                        else None
+                    }
+                ),
+            )
 
     def save(self):
         """Save the simulation's output dataset."""
