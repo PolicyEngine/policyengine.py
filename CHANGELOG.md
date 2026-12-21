@@ -1,3 +1,10 @@
+## [6.28.6] - 2026-12-21
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261219T200441Z-ec078bb0` (microcosm_uk_2024_25, policyengine-uk 3.0.1) into the PolicyEngine bundle manifest.
+
+
 ## [6.28.5] - 2026-12-18
 
 ### Changed
