@@ -937,7 +937,14 @@ def test_the_workflow_runs_on_tuesdays_and_fridays_and_by_hand():
     assert set(on) == {"schedule", "workflow_dispatch"}
     assert on["schedule"] == [{"cron": "17 6 * * 2,5"}]
     inputs = on["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"country", "model_version", "check", "core_version"}
+    assert set(inputs) == {
+        "country",
+        "model_version",
+        "check",
+        "core_version",
+        "us_model_version",
+        "uk_model_version",
+    }
     assert inputs["country"]["type"] == "choice"
     assert inputs["country"]["options"] == ["both", "us", "uk"]
     assert inputs["country"]["default"] == "both"
