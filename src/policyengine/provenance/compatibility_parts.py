@@ -13,9 +13,11 @@ with its metadata, and loaded through .py in a process of its own, which
 returns its memory before the next one starts. The check's sample is then run
 from one more such file, which holds only the sampled households.
 
-Every row of the source must be in exactly one part. A person whose household
-is not in the file, or a unit whose members live in two households, would
-otherwise be left out or loaded twice without any part failing.
+Every row of the source must be in exactly one part, so the check refuses a
+person whose household is not in the file, a unit with no people, and a unit
+whose people live in more than one household, wherever the parts divide the
+file. Otherwise such rows would be left out or loaded twice without any
+part's load failing.
 
 Only entity-table files (one pandas table per entity, or per entity and year)
 can be split. They are read a slice of rows at a time.
@@ -48,8 +50,9 @@ from policyengine.provenance.regional_input_surface import (
 )
 from policyengine.utils.entity_utils import _resolve_id_column
 
-#: The largest file loaded whole, and the largest part of a larger one. .py
-#: needs five to six times a file's size in memory to load it.
+#: The largest file loaded whole, and the average size of a larger one's parts,
+#: which hold equal numbers of households. .py needs five to six times a
+#: file's size in memory to load it.
 PART_BYTES = 1_500_000_000
 #: The rows read at a time. This bounds the memory numeric columns need; pandas
 #: decodes the whole of a "fixed" table's text column for each slice of it.
@@ -148,6 +151,19 @@ def _matching_rows(
     return matching, TableRows(_tally(matching[f"{entity}_id"]), _total(tallies))
 
 
+def _require_one_household(
+    people: pd.DataFrame, unit_column: str, household_column: str, key: str
+) -> None:
+    households_per_unit = people.groupby(unit_column)[household_column].nunique()
+    shared = int((households_per_unit > 1).sum())
+    if shared:
+        raise CompatibilityProbeError(
+            f"{shared:,} of the units in {key} have people in more than one "
+            "household. A file loaded in parts needs each unit within one "
+            "household."
+        )
+
+
 def write_households(
     source: Path,
     destination: Path,
@@ -156,7 +172,9 @@ def write_households(
 ) -> dict[str, TableRows]:
     """Write these households, the people in them and those people's units.
 
-    Returns each table's rows, written and in ``source``.
+    Returns each table's rows, written and in ``source``. Raises
+    ``CompatibilityProbeError`` when a unit's people live in more than one of
+    these households.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     household_ids = list(household_ids)
@@ -167,22 +185,22 @@ def write_households(
     ):
         for keys in _tables_by_period(stored, entities).values():
             person_columns = stored.select(keys["person"], start=0, stop=0)
+            household_column = _resolve_id_column(person_columns, "household")
             people, table_rows[keys["person"]] = _matching_rows(
-                stored,
-                keys["person"],
-                "person",
-                _resolve_id_column(person_columns, "household"),
-                household_ids,
+                stored, keys["person"], "person", household_column, household_ids
             )
             for entity, key in keys.items():
                 if entity == "person":
                     rows = people
                 else:
-                    ids = (
-                        household_ids
-                        if entity == "household"
-                        else people[_resolve_id_column(people, entity)]
-                    )
+                    if entity == "household":
+                        ids = household_ids
+                    else:
+                        unit_column = _resolve_id_column(people, entity)
+                        _require_one_household(
+                            people, unit_column, household_column, key
+                        )
+                        ids = people[unit_column]
                     rows, table_rows[key] = _matching_rows(
                         stored, key, entity, f"{entity}_id", ids
                     )
@@ -312,6 +330,8 @@ def load_every_part(
         if completed.returncode:
             detail = " | ".join((completed.stderr or "").strip().splitlines()[-3:])
             raise CompatibilityProbeError(f"{label} does not load: {detail}")
+        if not result_path.is_file():
+            raise CompatibilityProbeError(f"{label} ended without a result.")
         result = json.loads(result_path.read_text())
         for key, (part_written, part_stored) in result["tables"].items():
             written.setdefault(key, []).append(RowTally(*part_written))

@@ -185,9 +185,11 @@ A file up to 1.5 GB is loaded whole. A larger one, such as the US local-area
 file, needs more memory than a standard GitHub-hosted runner has, so it is
 split by household into parts of about 1.5 GB or less. Each part is loaded in
 a process of its own, one after another, and the sample is run from a file
-that holds only those households. Every row must be in exactly one part: the
-check fails when a person's household is missing, or when a unit's members live
-in two households. A pass doesn't show that a machine can load the file whole.
+that holds only those households. Every row must be in exactly one part, so
+such a file fails the check when a person's household is missing, when a unit
+has no people, or when a unit's people live in more than one household. A file
+loaded whole isn't checked for these. A pass doesn't show that a machine can
+load the file whole.
 
 A pass writes the record to `--output`: the build, named by the SHA-256 of
 its `release_manifest.json`; the model, named by its wheel's SHA-256; the

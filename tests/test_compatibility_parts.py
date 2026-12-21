@@ -131,6 +131,31 @@ def test_a_long_table_is_read_a_slice_at_a_time(tmp_path, monkeypatch, rows_per_
         assert sorted(store["person"]["person_household_id"]) == [2, 2, 5, 5, 9, 9]
 
 
+def test_a_written_file_keeps_each_tables_format_and_indexed_columns(tmp_path):
+    source = tmp_path / "source.h5"
+    with pd.HDFStore(source, mode="w") as store:
+        for entity, table in us_tables().items():
+            if entity == "person":
+                store.put(entity, table, format="fixed")
+            else:
+                store.put(entity, table, format="table", data_columns=[f"{entity}_id"])
+        store.put("_time_period", pd.Series([2024]), format="table")
+    destination = tmp_path / "some.h5"
+
+    write_households(source, destination, US_ENTITIES, [2, 5, 9])
+
+    with (
+        pd.HDFStore(source, mode="r") as stored,
+        pd.HDFStore(destination, mode="r") as written,
+    ):
+        for entity in US_ENTITIES:
+            stored_table = stored.get_storer(entity)
+            written_table = written.get_storer(entity)
+            assert written_table.is_table == stored_table.is_table, entity
+            if stored_table.is_table:
+                assert written_table.data_columns == [f"{entity}_id"]
+
+
 def test_a_written_file_keeps_the_files_metadata(tmp_path):
     source = write_us_source(tmp_path / "source.h5")
     with h5py.File(source, "r+") as file:
@@ -297,6 +322,42 @@ def test_a_part_shows_its_progress_before_and_after_it_is_loaded(
         assert "GB of memory at most" in progress
 
 
+def test_progress_is_written_out_as_soon_as_it_is_printed(tmp_path, monkeypatch):
+    """It reaches the job's log through a pipe, which keeps what is printed
+    until it is flushed, and a lost runner flushes nothing."""
+    source = write_us_source(tmp_path / "source.h5")
+    print_options = []
+    monkeypatch.setattr(
+        compatibility_parts,
+        "print",
+        lambda *text, **options: print_options.append(options),
+        raising=False,
+    )
+
+    load_part(
+        part_request(tmp_path, source, 1),
+        load_country=lambda country: (reading_loader([]), None),
+    )
+
+    assert print_options == [{"flush": True}, {"flush": True}]
+
+
+@pytest.mark.parametrize(
+    ("platform", "peak_bytes"), [("linux", 2_048_000), ("darwin", 2_000)]
+)
+def test_peak_memory_is_given_in_bytes(monkeypatch, platform, peak_bytes):
+    """The system reports kilobytes on Linux, GitHub's runners, and bytes on
+    macOS."""
+    import resource
+
+    monkeypatch.setattr(
+        resource, "getrusage", lambda who: SimpleNamespace(ru_maxrss=2_000)
+    )
+    monkeypatch.setattr(compatibility_parts.sys, "platform", platform)
+
+    assert compatibility_parts._peak_memory_bytes() == peak_bytes
+
+
 def test_a_loader_that_changes_household_ids_is_refused(tmp_path):
     """Core stores IDs as 32-bit integers, so a larger one would not survive."""
     source = write_us_source(tmp_path / "source.h5")
@@ -350,19 +411,42 @@ def test_every_part_is_loaded_in_a_process_of_its_own(tmp_path):
 
 def test_a_part_that_does_not_load_fails_the_check(tmp_path):
     source = write_us_source(tmp_path / "source.h5")
+    error = (
+        "Traceback (most recent call last):\n"
+        '  File "datasets.py", line 80, in create_datasets\n'
+        "    county = County(value)\n"
+        "ValueError: unknown county 'ATLANTIS'\n"
+    )
 
     def run(command, **options):
+        # Without this the child's error would not reach this process.
+        assert options["stderr"] == subprocess.PIPE
         if json.loads(Path(command[-1]).read_text())["part"] == 2:
-            return subprocess.CompletedProcess(
-                command, 1, "", "Traceback\nValueError: unknown county 'ATLANTIS'\n"
-            )
+            return subprocess.CompletedProcess(command, 1, None, error)
         return in_this_process([])(command, **options)
 
     with pytest.raises(CompatibilityProbeError) as refusal:
         load_every_part(source, "us", 2024, 3, tmp_path / "parts", run=run)
 
     assert "part 2 of 3" in str(refusal.value)
-    assert "unknown county 'ATLANTIS'" in str(refusal.value)
+    for shown in error.splitlines()[-3:]:
+        assert shown.strip() in str(refusal.value)
+
+
+def test_a_part_that_ends_without_a_result_fails_the_check(tmp_path):
+    source = write_us_source(tmp_path / "source.h5")
+
+    with pytest.raises(CompatibilityProbeError, match="part 1 of 3.*without a result"):
+        load_every_part(
+            source,
+            "us",
+            2024,
+            3,
+            tmp_path / "parts",
+            run=lambda command, **options: subprocess.CompletedProcess(
+                command, 0, None, ""
+            ),
+        )
 
 
 def test_a_part_stopped_by_the_system_says_memory_may_have_run_out(tmp_path):
@@ -395,19 +479,30 @@ def tax_unit_in_two_households(tables):
     people.loc[people["person_household_id"] == 9, "person_tax_unit_id"] = 101
 
 
+def tax_unit_in_two_households_of_one_part(tables):
+    # Households 1 and 2 are both in the first part. Without household 2's own
+    # tax unit, every row is still written exactly once.
+    people = tables["person"]
+    people.loc[people["person_household_id"] == 2, "person_tax_unit_id"] = 101
+    tax_units = tables["tax_unit"]
+    tables["tax_unit"] = tax_units[tax_units["tax_unit_id"] != 102]
+
+
 @pytest.mark.parametrize(
     ("break_links", "table"),
     [
         (person_without_a_household, "person"),
         (tax_unit_without_people, "tax_unit"),
         (tax_unit_in_two_households, "tax_unit"),
+        (tax_unit_in_two_households_of_one_part, "tax_unit"),
     ],
 )
 def test_a_row_that_is_not_in_exactly_one_part_fails_the_check(
     tmp_path, break_links, table
 ):
     """Splitting a file leaves such rows out, or loads them twice, so no
-    part's own load would show the fault."""
+    part's own load would show the fault. The check refuses them wherever the
+    parts divide the file."""
     tables = us_tables()
     break_links(tables)
     source = write_us_source(tmp_path / "source.h5", tables=tables)
