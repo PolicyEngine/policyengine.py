@@ -4,8 +4,8 @@ New Zealand runs on the Axiom rules engine: statutes and regulations encoded
 as RuleSpec YAML in ``TheAxiomFoundation/rulespec-nz``, compiled and executed
 by ``axiom-rules-engine``, and driven over Microcosm-NZ 3-entity tables
 (``person``, ``family``, ``household``) through the ``microcosm.frame`` Axiom
-adapter (``NZ_SCHEMA``) with explicit New Zealand tax-year period bounds
-(1 April to 31 March, ``period_kind="tax_year"``).
+adapter (``NZ_SCHEMA`` + ``NZ_NESTING``) with explicit New Zealand tax-year
+period bounds (1 April to 31 March, ``period_kind="tax_year"``).
 
 Like ``tax_benefit_models.be``, this integration is opt-in and stays outside
 the managed US/UK release machinery until New Zealand has a jointly versioned
@@ -14,7 +14,6 @@ certified release bundle.
 
 import json
 from copy import deepcopy
-from dataclasses import dataclass
 from hashlib import sha256
 from importlib import metadata as importlib_metadata
 from importlib.util import find_spec
@@ -23,7 +22,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import pandas as pd
 from microdf import MicroDataFrame
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from policyengine.core import TaxBenefitModel, TaxBenefitModelVersion
 
@@ -40,10 +39,15 @@ INCOME_TAX_BEFORE_CREDITS = "individual_income_tax_before_credits"
 ACC_EARNERS_LEVY_INCLUDING_GST = "acc_standard_earners_levy_including_gst"
 ACC_EARNERS_LEVY_EXCLUDING_GST = "acc_standard_earners_levy_excluding_gst"
 
+_NATIVE_EXTENSION_SUFFIXES: frozenset[str] = frozenset(
+    {".so", ".pyd", ".dll", ".dylib"}
+)
 
-@dataclass(frozen=True)
-class NZModuleBinding:
+
+class NZModuleBinding(BaseModel):
     """Declarative binding from a rulespec-nz YAML module to a Microcosm entity."""
+
+    model_config = ConfigDict(frozen=True)
 
     module_id: str
     rulespec_path: str
@@ -52,23 +56,12 @@ class NZModuleBinding:
     description: str
 
 
+# Note: familyboost_tax_credit (Income Tax Act 2007 Subpart MH) is a quarterly
+# credit and is intentionally omitted here until quarterly execution and
+# four-quarter aggregation are implemented.
 NZ_MODULE_BINDINGS: dict[str, NZModuleBinding] = {
     binding.module_id: binding
     for binding in (
-        NZModuleBinding(
-            module_id="income_tax_schedule_1",
-            rulespec_path="nz/statutes/income_tax/schedule_1/individual_income_tax.yaml",
-            entity="person",
-            default_outputs=(INCOME_TAX_BEFORE_CREDITS,),
-            description="Income Tax Act 2007 Schedule 1 marginal tax bands.",
-        ),
-        NZModuleBinding(
-            module_id="individual_credits",
-            rulespec_path="nz/statutes/income_tax/credits/individual_credits.yaml",
-            entity="person",
-            default_outputs=("independent_earner_tax_credit",),
-            description="Independent Earner Tax Credit (LC 13) and individual credits.",
-        ),
         NZModuleBinding(
             module_id="acc_earners_levy",
             rulespec_path="nz/regulations/acc/earners_levy.yaml",
@@ -78,6 +71,23 @@ NZ_MODULE_BINDINGS: dict[str, NZModuleBinding] = {
                 ACC_EARNERS_LEVY_EXCLUDING_GST,
             ),
             description="ACC Earners' Levy Regulations 2025 standard levy.",
+        ),
+        NZModuleBinding(
+            module_id="income_tax_schedule_1",
+            rulespec_path="nz/statutes/income_tax/schedule_1/individual_income_tax.yaml",
+            entity="person",
+            default_outputs=(INCOME_TAX_BEFORE_CREDITS,),
+            description=(
+                "Income Tax Act 2007 Schedule 1 marginal tax bands "
+                "(requires person.taxable_income)."
+            ),
+        ),
+        NZModuleBinding(
+            module_id="individual_credits",
+            rulespec_path="nz/statutes/income_tax/credits/individual_credits.yaml",
+            entity="person",
+            default_outputs=("independent_earner_tax_credit",),
+            description="Independent Earner Tax Credit (LC 13) and individual credits.",
         ),
         NZModuleBinding(
             module_id="main_benefits_rates",
@@ -131,13 +141,6 @@ NZ_MODULE_BINDINGS: dict[str, NZModuleBinding] = {
             description="Accommodation Supplement entitlement gates and weekly payment.",
         ),
         NZModuleBinding(
-            module_id="familyboost_tax_credit",
-            rulespec_path="nz/statutes/income_tax/familyboost_tax_credit/core.yaml",
-            entity="person",
-            default_outputs=("familyboost_tax_credit",),
-            description="FamilyBoost early childhood education tax credit.",
-        ),
-        NZModuleBinding(
             module_id="childcare_assistance",
             rulespec_path="nz/regulations/social_security/childcare_assistance/core.yaml",
             entity="person",
@@ -150,28 +153,29 @@ NZ_MODULE_BINDINGS: dict[str, NZModuleBinding] = {
     )
 }
 
-DEFAULT_NZ_MODULES: tuple[str, ...] = (
-    "income_tax_schedule_1",
-    "acc_earners_levy",
-)
+# Only modules whose inputs exist directly on the closed Microcosm-NZ export
+# contract belong in DEFAULT_NZ_MODULES. Modules requiring caller-prepared
+# inputs (such as person.taxable_income for income_tax_schedule_1) are opt-in.
+DEFAULT_NZ_MODULES: tuple[str, ...] = ("acc_earners_levy",)
 
 
-def nz_tax_year_bounds(tax_year_end: int) -> tuple[str, str, str]:
+def nz_tax_year_bounds(tax_year_start: int) -> tuple[str, str, str]:
     """Return explicit ``(start, end, period_kind)`` bounds for a NZ tax year.
 
-    New Zealand's tax year runs from 1 April to 31 March and is identified by
-    its ending calendar year (for example, ``2027`` -> ``2026-04-01`` through
-    ``2027-03-31``, ``period_kind="tax_year"``).
+    Matches Microcosm's NZ export contract (``_period.dataset_time_period``),
+    which identifies each 1 April to 31 March tax year by its starting calendar
+    year (for example, ``2026`` -> ``2026-04-01`` through ``2027-03-31``,
+    ``period_kind="tax_year"`` for TY2026-27).
     """
-    if isinstance(tax_year_end, bool) or not isinstance(tax_year_end, int):
+    if isinstance(tax_year_start, bool) or not isinstance(tax_year_start, int):
         raise ValueError(
-            f"New Zealand tax_year_end must be an integer, got {tax_year_end!r}."
+            f"New Zealand tax_year_start must be an integer, got {tax_year_start!r}."
         )
-    if tax_year_end < 1900 or tax_year_end > 2200:
+    if tax_year_start < 1900 or tax_year_start > 2200:
         raise ValueError(
-            f"New Zealand tax_year_end out of supported range: {tax_year_end}."
+            f"New Zealand tax_year_start out of supported range: {tax_year_start}."
         )
-    return (f"{tax_year_end - 1}-04-01", f"{tax_year_end}-03-31", "tax_year")
+    return (f"{tax_year_start}-04-01", f"{tax_year_start + 1}-03-31", "tax_year")
 
 
 class AxiomNewZealand(TaxBenefitModel):
@@ -274,9 +278,10 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
         kwargs["id"] = f"{nz_model.id}@{version}"
         super().__init__(**kwargs)
 
-    def run(self, simulation: "Simulation") -> "Simulation":
-        rulespec_root = Path(self.rulespec_root)
-        current_provenance = _build_runtime_provenance(rulespec_root, self.modules)
+    def _assert_runtime_provenance_unchanged(self) -> None:
+        current_provenance = _build_runtime_provenance(
+            Path(self.rulespec_root), self.modules
+        )
         if current_provenance != self.runtime_provenance:
             raise RuntimeError(
                 "The RuleSpec/Axiom runtime changed after this New Zealand "
@@ -284,12 +289,56 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
                 "AxiomNewZealandPilot so its content identity matches the code "
                 "that will execute."
             )
+
+    def _validate_cached_output(self) -> None:
+        self._assert_runtime_provenance_unchanged()
+
+    def _matches_cached_output(
+        self, simulation: "Simulation", cached: "Simulation"
+    ) -> bool:
+        """Pilot simulations are always recomputed rather than served from cache."""
+        return False
+
+    def run(self, simulation: "Simulation") -> "Simulation":
+        self._assert_runtime_provenance_unchanged()
+
+        # Fail closed on simulation controls this pilot does not implement.
+        if simulation.policy is not None:
+            raise NotImplementedError(
+                "AxiomNewZealandPilot does not support Simulation.policy "
+                "reforms; run against a reform rulespec-nz checkout instead."
+            )
+        if simulation.dynamic is not None:
+            raise NotImplementedError(
+                "AxiomNewZealandPilot does not support Simulation.dynamic "
+                "behavioural overlays."
+            )
+        if simulation.scoping_strategy is not None:
+            raise NotImplementedError(
+                "AxiomNewZealandPilot does not support Simulation.scoping_strategy."
+            )
+        if simulation.extra_variables:
+            raise NotImplementedError(
+                "AxiomNewZealandPilot does not support Simulation.extra_variables; "
+                "pass output_variables to AxiomNewZealandPilot instead."
+            )
+
         Frame, WeightKind, Weights, NZ_SCHEMA, NZ_NESTING, AxiomEngine, AxiomPeriod = (
             _load_axiom_runtime()
         )
 
         dataset = simulation.dataset
-        assert isinstance(dataset, MicrocosmNewZealandDataset)
+        if not isinstance(dataset, MicrocosmNewZealandDataset):
+            raise TypeError(
+                "AxiomNewZealandPilot requires a MicrocosmNewZealandDataset, "
+                f"got {type(dataset).__name__}."
+            )
+        if dataset.is_output_dataset:
+            raise ValueError(
+                "AxiomNewZealandPilot cannot run over a derived output dataset; "
+                "pass the input MicrocosmNewZealandDataset instead so outputs "
+                "from different policy periods are never mixed."
+            )
         if dataset.data is None:
             dataset.load()
         assert dataset.data is not None
@@ -326,6 +375,7 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             weights,
         )
 
+        rulespec_root = Path(self.rulespec_root)
         assert self.output_variables is not None
         for module_id in self.modules:
             binding = NZ_MODULE_BINDINGS[module_id]
@@ -470,6 +520,68 @@ def _module_sha256(module_name: str) -> str:
     return _sha256_file(path)
 
 
+def _native_extension_sha256(module_name: str) -> str:
+    """Hash the compiled native extension binary in both wheel/package and
+    single-file extension layouts (never hashing only a maturin ``__init__.py`` shim).
+    """
+    try:
+        spec = find_spec(module_name)
+    except (ImportError, ModuleNotFoundError) as error:
+        raise ImportError(
+            f"The New Zealand pilot cannot locate native module {module_name!r}."
+        ) from error
+    if spec is None:
+        raise ImportError(
+            f"The New Zealand pilot cannot locate native module {module_name!r}."
+        )
+
+    locations = getattr(spec, "submodule_search_locations", None)
+    if locations:
+        roots = sorted(Path(location).resolve() for location in locations)
+        files = [
+            (root_index, root, path)
+            for root_index, root in enumerate(roots)
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+            and path.suffix.lower() in ({".py"} | _NATIVE_EXTENSION_SUFFIXES)
+        ]
+        binaries = [
+            path
+            for _, _, path in files
+            if path.suffix.lower() in _NATIVE_EXTENSION_SUFFIXES
+        ]
+        if not binaries:
+            raise ImportError(
+                f"Native package {module_name!r} has no compiled extension binary "
+                f"under {[str(r) for r in roots]}."
+            )
+        digest = sha256()
+        for root_index, root, path in files:
+            relative = f"{root_index}/{path.relative_to(root).as_posix()}".encode()
+            payload = path.read_bytes()
+            digest.update(len(relative).to_bytes(8, "big"))
+            digest.update(relative)
+            digest.update(len(payload).to_bytes(8, "big"))
+            digest.update(payload)
+        return digest.hexdigest()
+
+    if not spec.origin:
+        raise ImportError(
+            f"Native module {module_name!r} has no hashable binary origin."
+        )
+    origin_path = Path(spec.origin)
+    if not origin_path.is_file():
+        raise ImportError(
+            f"Native module {module_name!r} has no hashable file at {origin_path}."
+        )
+    if origin_path.suffix.lower() not in _NATIVE_EXTENSION_SUFFIXES:
+        raise ImportError(
+            f"Native module {module_name!r} resolved to non-binary file {origin_path}; "
+            "refusing to hash only a Python shim."
+        )
+    return _sha256_file(origin_path)
+
+
 def _package_tree_sha256(package_name: str) -> str:
     try:
         spec = find_spec(package_name)
@@ -545,7 +657,7 @@ def _build_runtime_provenance(
             "axiom_python_version": _distribution_version("axiom-rules-engine"),
             "axiom_python_sha256": _module_sha256("axiom_rules_engine.dense"),
             "axiom_dense_version": _distribution_version("axiom-rules-engine-dense"),
-            "axiom_dense_sha256": _module_sha256("axiom_rules_engine_dense"),
+            "axiom_dense_sha256": _native_extension_sha256("axiom_rules_engine_dense"),
         },
     }
 

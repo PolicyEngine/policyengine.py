@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Optional, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_serializer, model_validator
 
 from .cache import LRUCache
 from .dataset import Dataset
@@ -99,6 +99,12 @@ class Simulation(BaseModel):
     tax_benefit_model_version: TaxBenefitModelVersion = None
 
     output_dataset: Optional[Dataset] = None
+
+    @field_serializer("dataset", "output_dataset", mode="wrap")
+    def _serialize_dataset_field(self, value: Any, handler: Any, info: Any) -> Any:
+        if value is not None and getattr(value, "_serialize_subclass_fields", False):
+            return value.model_dump(mode=info.mode)
+        return handler(value)
 
     spm: Optional[SPMSelection] = Field(
         default=None,
