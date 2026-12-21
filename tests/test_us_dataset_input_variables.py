@@ -9,6 +9,11 @@ response) calculate in a copy of the simulation, after deleting from the copy
 every stored value whose variable is not listed
 (PolicyEngine/policyengine.py#781).
 
+For the same reason it has to convert the stored Social Security benefits to
+reported amounts itself. policyengine-us converts the benefits a simulation is
+built with, and applies a benefit reform to them. It treats a benefit stored
+later as final, so a reform would not change it.
+
 Each test builds one single adult living alone in Wake County, North
 Carolina, in 2026, and runs it through ``Simulation(dataset=...)``. The first
 checks the country simulations' ``input_variables`` directly. The others
@@ -66,10 +71,27 @@ HIGHER_RATE_WITH_LABOR_SUPPLY_RESPONSES = {
         REFORM_PERIOD: 0.25
     },
 }
-#: Inputs policyengine-us's ``Microsimulation.__init__`` adds to a
-#: simulation's ``input_variables`` beyond the dataset's columns: it copies the
-#: stored Social Security retirement benefit to its reported-amount input.
-POLICYENGINE_US_ADDED_INPUTS = {"social_security_retirement_reported"}
+#: A disabled worker. policyengine-us applies a benefit-formula reform to a
+#: disability benefit without needing any dates.
+DISABLED_WORKER = {"age": 55, "social_security_disability": 18_000.0}
+#: Halves the factor on the lowest band of a worker's average earnings, for
+#: people who already receive benefits too.
+HALVED_FIRST_BENEFIT_FACTOR = {
+    "gov.contrib.ssa.pia.in_effect": {REFORM_PERIOD: True},
+    "gov.contrib.ssa.pia.recompute_existing": {REFORM_PERIOD: True},
+    "gov.contrib.ssa.pia.factors.start_year": {REFORM_PERIOD: 1983},
+    "gov.contrib.ssa.pia.factors.first": {REFORM_PERIOD: 0.45},
+}
+SOCIAL_SECURITY_BENEFITS = {
+    "social_security_retirement": 10_000.0,
+    "social_security_disability": 8_000.0,
+    "social_security_survivors": 6_000.0,
+    "social_security_dependents": 4_000.0,
+}
+TEN_PERCENT_BENEFIT_REDUCTION = {
+    "gov.contrib.ssa.benefit_levers.across_the_board.rate": {REFORM_PERIOD: -0.1},
+    "gov.contrib.ssa.benefit_levers.across_the_board.start_year": {REFORM_PERIOD: YEAR},
+}
 
 
 def _one_adult_dataset(person_inputs: dict[str, float]) -> PolicyEngineUSDataset:
@@ -157,9 +179,9 @@ def _situation_person_values(
     }
 
 
-def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
-    monkeypatch,
-):
+@pytest.fixture
+def built_simulations(monkeypatch):
+    """The country simulations ``run`` builds: the reform's baseline, then the reform."""
     built_simulations = []
     build_simulation_from_dataset = PolicyEngineUSLatest._build_simulation_from_dataset
 
@@ -171,6 +193,12 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
     monkeypatch.setattr(
         PolicyEngineUSLatest, "_build_simulation_from_dataset", build_and_keep
     )
+    return built_simulations
+
+
+def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
+    built_simulations,
+):
     simulation = Simulation(
         dataset=_one_adult_dataset(RETIREE),
         tax_benefit_model_version=pe.us.model,
@@ -178,11 +206,8 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
     )
     simulation.run()
 
-    # ``run`` builds the reform's baseline first, then the reform.
     baseline, reform = built_simulations
     assert baseline is reform.baseline
-    # Recording the dataset's columns keeps what the list already held.
-    assert POLICYENGINE_US_ADDED_INPUTS <= set(reform.input_variables)
     for country_simulation in (baseline, reform):
         variables = country_simulation.tax_benefit_system.variables
         stored_columns = {
@@ -201,7 +226,13 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
             "state_fips",
             "county_fips",
         } <= stored_columns
-        missing = stored_columns - set(country_simulation.input_variables)
+        # policyengine-us lists a stored Social Security benefit as a reported
+        # amount, which a benefit reform can change.
+        stored_inputs = {
+            f"{column}_reported" if column in SOCIAL_SECURITY_BENEFITS else column
+            for column in stored_columns
+        }
+        missing = stored_inputs - set(country_simulation.input_variables)
         assert not missing, (
             f"{country_simulation.branch_name}: stored dataset columns missing "
             f"from input_variables: {sorted(missing)}"
@@ -234,3 +265,35 @@ def test_labor_supply_response_matches_policyengine_us():
     # earnings.
     assert from_situation[response] < 0
     assert from_dataset[response] == pytest.approx(from_situation[response], abs=0.01)
+
+
+def test_benefit_formula_reform_changes_a_stored_disability_benefit(built_simulations):
+    benefit = "social_security_disability"
+    from_situation = _situation_person_values(
+        DISABLED_WORKER, (benefit,), reform=HALVED_FIRST_BENEFIT_FACTOR
+    )
+    from_dataset = _dataset_person_values(
+        DISABLED_WORKER, (benefit,), policy=HALVED_FIRST_BENEFIT_FACTOR
+    )
+
+    assert 0 < from_situation[benefit] < DISABLED_WORKER[benefit]
+    assert from_dataset[benefit] == pytest.approx(from_situation[benefit], abs=0.01)
+    # Under current law the same person keeps the stored benefit.
+    baseline, reform = built_simulations
+    assert baseline is reform.baseline
+    assert baseline.calculate(benefit, YEAR).tolist() == [DISABLED_WORKER[benefit]]
+
+
+def test_across_the_board_reduction_changes_every_stored_social_security_benefit():
+    inputs = {"age": 67, **SOCIAL_SECURITY_BENEFITS}
+    outputs = (*SOCIAL_SECURITY_BENEFITS, "social_security")
+    from_situation = _situation_person_values(
+        inputs, outputs, reform=TEN_PERCENT_BENEFIT_REDUCTION
+    )
+    from_dataset = _dataset_person_values(
+        inputs, outputs, policy=TEN_PERCENT_BENEFIT_REDUCTION
+    )
+
+    for benefit, stored in SOCIAL_SECURITY_BENEFITS.items():
+        assert from_situation[benefit] == pytest.approx(0.9 * stored, abs=0.01)
+    assert from_dataset == pytest.approx(from_situation, abs=0.01)

@@ -590,12 +590,20 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         ``microsim.input_variables``, which policyengine-core fills only at
         construction, before any of them is stored.
 
+        Stored Social Security benefits become reported amounts, to which the
+        engine applies a benefit reform, and are listed under those names. The
+        engine converts the benefits a simulation is built with, and treats one
+        stored later as final.
+
         Returns:
             The legacy input renames applied, ``{legacy: live}``.
         """
         import numpy as np
         from policyengine_core.simulations.simulation_builder import (
             SimulationBuilder,
+        )
+        from policyengine_us.tools.social_security_inputs import (
+            migrate_social_security_inputs,
         )
         from spm_calculator.policyengine_adapter import validate_policyengine_inputs
 
@@ -743,7 +751,10 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         # The loop above skips columns the engine does not define, including
         # stored inputs it has since renamed. The tables are already in the
         # simulation's entity order.
-        return apply_legacy_input_renames(microsim, {dataset.year: stored_tables})
+        renames = apply_legacy_input_renames(microsim, {dataset.year: stored_tables})
+        # ``run`` builds a reform's baseline with its own call to this method.
+        migrate_social_security_inputs(microsim, include_baseline=False)
+        return renames
 
 
 def _us_runtime_versions() -> dict[str, str]:

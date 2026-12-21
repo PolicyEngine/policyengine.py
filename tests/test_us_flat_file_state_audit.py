@@ -39,32 +39,32 @@ from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
     STATE_LABELS,
 )
 
-# Source declaration inventories from policyengine-us 2.145.3. Record the
+# Source declaration inventories from policyengine-us 2.230.2. Record the
 # sorted variable-name digests rather than duplicating thousands of names.
 # Formula bodies and effective dates can change without changing either digest.
 _VARIABLE_DECLARATIONS = (
-    6382,
-    "75ee3a7c868d7643ffd3d4ca03ba2e1e127a88e5ad43ca3fc860f86c12003f0c",
+    7100,
+    "7a420d405e776ec404e0f0038c8fb4e6e7b135250de45bd716bf3954068fff2d",
 )
 _REFORM_ONLY_DECLARATIONS = (
-    200,
-    "000c33c0f5466490c7c5786a2b19e79ac8a43d6274cc7723ae37c77ebcbf383f",
+    202,
+    "bc556dc9afd122c0e0eb4113bfc20c62aca81b30014c5bc990bbc3f664886659",
 )
 
 # Single-return form inventories (source declarations, including reforms).
 _RECOGNIZED_RETURN_FORMS = (
-    130,
-    "0560947e33f30ecb1c1226e47267bf8ca985a6df33167f31dc4c9f603c7b7704",
+    150,
+    "549e263bc8b0ee3c9a1efde3d6810750a178d2f804ea9a63e38949d0dd8ce7fd",
 )
 _OTHER_RETURN_FORMS = (
-    397,
-    "b214ae1a1de8ebde14c7845c07bed4d736b55768084d0b9c4e39f1b33ba62a30",
+    583,
+    "1d37fd8b263e5b21a53ecd94a6c50978afe1094b29061aa435ff7f64f4f420dd",
 )
 
 # Signed terms and periods of fixed observations and their components.
 _FIXED_OBSERVATION_DEFINITIONS = (
-    53,
-    "5ab3ffed1f0c724f6f778ac2f62252a50079e9f23e6bc8a5a94ef936a265c584",
+    59,
+    "49cd81201370909c0d411f23a58ef0c76ba5785af7b16342a730569c51ae3f8e",
 )
 
 # Class factories are outside the source class declarations.
@@ -579,8 +579,8 @@ def test_every_bundled_fixed_observation_is_audited():
     assert "eitc" not in observed
     assert "spm_unit_state_fips" not in observed
     assert sum(counts.values()) == len(variables)
-    assert counts["keep_adds"] == 34
-    assert counts["keep_pass"] == 15
+    assert counts["keep_adds"] == 35
+    assert counts["keep_pass"] == 20
     assert counts["keep_sum"] == 4
     assert counts["keep_member_sum"] == 0
 
