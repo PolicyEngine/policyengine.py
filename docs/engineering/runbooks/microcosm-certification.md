@@ -130,6 +130,8 @@ them. Never run the full test suite locally for a certification.
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
 | `--output-dir PATH` | Where the command log, the pull request body, the compatibility check's downloads and, with `--in-place`, the list of changed files go (default: the folder that holds the worktree or checkout). |
+| `--check-only national\|local-area` | With `--in-place`: run this build's compatibility check alone, write its result to `<output dir>/national.json` or `<output dir>/local-area.json`, and stop. Changes nothing in the checkout. |
+| `--check-results DIR` | Certify on the results `--check-only` wrote for each build, and run no check. A result that is missing, or is for another build or core, is refused. |
 | `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same builds and model. |
 | `--push` / `--open-pr` | Push the branch; open a draft pull request (needs `--push`). |
 | `--pr-base BRANCH` | The branch the draft pull request merges into (default: `main`). |
@@ -225,17 +227,27 @@ release against both countries' pinned builds and model versions.
   national build, local-area build and model version. So a core version is
   checked again once any of those six pins changes. A core version that
   can't be planned fails the run, but the model checks still run.
-- For each remaining country, a job runs `scripts/bundle.py certify-build
-  --in-place` on the national and local-area builds the bundle pins, with
-  that model version. The checkout holds no GitHub token while the check
-  runs. A pass then commits the files `certify-build` lists to branch
+- Each build is then checked in a job of its own, side by side:
+  `scripts/bundle.py certify-build --check-only national` or `local-area`,
+  with the version being checked. The jobs run on GitHub's standard runners. The
+  US local-area file is too large to load whole there, so its job loads it
+  [a part at a time](../skills/data-certification.md). Its log shows each
+  part's households, memory, free disk space and time, once when the part is
+  written and once when it is loaded, so the log of a lost runner shows how
+  far it got. A job that runs out of memory stops only its
+  own build's check.
+- For each remaining country, a job then runs `certify-build --in-place
+  --check-results` on the national and local-area builds the bundle pins, with
+  that model version and their checks' results. The checkout holds no GitHub
+  token while it runs. A pass then commits the files `certify-build` lists to branch
   `certify/<country>/<national build>/<local-area build>/<model package>-<version>` and opens a
   draft pull request with the body `certify-build` wrote, using the GitHub
   App's token so the pull request's own workflows run. A person reviews and
   merges it as in Step 3. Earlier certification pull requests stay open, so
   any version that passed can still be chosen.
-- For the core version, one job runs beside the model checks, in one
-  checkout. It runs `certify-build --in-place --core-version <version>` for
+- For the core version, one job certifies on the results of both countries'
+  build checks, in one checkout. It runs `certify-build --in-place
+  --check-results --core-version <version>` for
   the US with the US model version and builds the bundle pins, and commits
   the result in the checkout without pushing it. It then does the same for
   the UK on top of that commit, so the second run starts from a checkout
@@ -248,14 +260,18 @@ release against both countries' pinned builds and model versions.
   Step 3, for each country.
 - A failure opens or comments on the issue "Model compatibility check
   failed: US" (or UK); the next pass closes it, and a cancelled run leaves
-  it as it is. A certification step that runs longer than 270 minutes fails
-  and counts as a failure.
+  it as it is. A build's check that fails, loses its runner or runs longer
+  than 150 minutes counts as a failure, and the issue names the build. To run
+  only the failed checks again, choose **Re-run failed jobs** on the run's
+  page. The checks that passed keep their results. The certifying jobs run
+  again too, and one that already has its pull request does nothing.
+- Nothing is certified when `main`'s pins change after the run was planned,
+  because that would move them back. The job fails, says which pins changed
+  and leaves the issue as it is; start the workflow again.
 - A failed core check opens or comments on the issue "policyengine-core
-  compatibility check failed", which names the step (setup, certification,
-  commit or pull request) and the country that failed; the next pass closes
-  it, and a cancelled run leaves it as it is. Each country's core
-  certification step that runs longer than 150 minutes fails and counts as
-  a failure.
+  compatibility check failed", which names the step (a build's check, setup,
+  certification, commit or pull request) and the country that failed; the next
+  pass closes it, and a cancelled run leaves it as it is.
 - One run goes at a time; later runs wait in a queue.
 
 ### Running it on a pull request's branch
