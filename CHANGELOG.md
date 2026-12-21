@@ -1,3 +1,11 @@
+## [6.28.9] - 2026-12-21
+
+### Changed
+
+- Certify the US populace data release `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z` (microcosm_us_2024, policyengine-us 2.230.2) into the PolicyEngine bundle manifest.
+- policyengine-us is pinned at 2.230.2, and the two pinned US builds are certified for it. Social Security benefit reforms (the settings under `gov.contrib.ssa`) now change the benefits stored in a dataset; before, a dataset run ignored them.
+
+
 ## [6.28.8] - 2026-12-21
 
 ### Changed
