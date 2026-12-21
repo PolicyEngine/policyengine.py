@@ -5,7 +5,7 @@
 Fridays, and by hand for a named model or core version. It checks each
 country's newest model release (the model check) and the newest
 ``policyengine-core`` release against both countries' pinned builds and model
-versions (the core check). It uses four commands:
+versions (the core check). It uses five commands:
 
 ``plan``
     For each country, choose the model version to check: the newest
@@ -27,12 +27,25 @@ versions (the core check). It uses four commands:
     a country release that needs another core version.
     A failed core lookup is named ``core`` in ``unplanned``, and the model
     checks still run. ``--check models`` or ``--check core`` plans one kind.
+    A run started by hand from a branch other than main (``--ref``) plans one
+    check, of that branch's pins, and names that branch, so a pass is
+    committed there and opens no pull request.
+    The ``build_checks`` output lists every build those checks need, one job
+    each.
+
+``build-checks``
+    Write the results those jobs passed on to files, for ``certify-build
+    --check-results``. A job that failed, or lost its runner, passed on
+    nothing: name its build in the ``failed`` output and fail. Fail as well
+    when the checkout's pins are not the planned ones (``changed_pins``).
+    When the certification already has its pull request, as after "Re-run
+    failed jobs", write ``certified`` and nothing else.
 
 ``report``
     Keep one open issue per country while its model check fails, and one for
     the core check: open it on the first failure, comment on it at each
     later failure, and close it when a run passes. A cancelled run changes
-    nothing.
+    nothing, and neither does a run on a branch other than main.
 
 ``core-body``
     Write the core check's pull request body: the core versions and the six
@@ -64,6 +77,7 @@ BUNDLE_PATH = REPO_ROOT / "src" / "policyengine" / "data" / "bundle" / "manifest
 COUNTRIES = ("us", "uk")
 COUNTRY_LABELS = {"us": "US", "uk": "UK"}
 BRANCH_PREFIX = "certify"
+MAIN_BRANCH = "main"
 ISSUE_TITLE = "Model compatibility check failed: {label}"
 CORE_PACKAGE = "policyengine-core"
 CORE_ISSUE_TITLE = "policyengine-core compatibility check failed"
@@ -71,6 +85,8 @@ CHECKS = ("all", "models", "core")
 #: Each country's pins the core check names in its branch, in this order.
 CORE_BRANCH_PINS = ("national_build", "local_area_build", "model_version")
 OUTCOMES = ("passed", "failed", "cancelled")
+#: Each country's builds, as certify-build --check-only names them.
+BUILD_KINDS = ("national", "local-area")
 PYPI_TIMEOUT_SECONDS = 60
 
 _VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
@@ -90,6 +106,22 @@ def _check_name(kind: str, value: str) -> str:
     if not _NAME.fullmatch(value) or ".." in value:
         raise ValueError(f"The {kind} {value!r} is not a plain name.")
     return value
+
+
+def target_branch_of(ref: str) -> Optional[str]:
+    """The branch a run started from ``ref`` commits its result to.
+
+    ``None`` for main: each result gets its own branch and pull request. Any
+    other branch takes the result itself. ``ref`` is the full name GitHub
+    gives a run (``GITHUB_REF``); a tag or a pull request's merge commit has
+    no branch to commit to and is refused.
+    """
+
+    prefix = "refs/heads/"
+    branch = ref.removeprefix(prefix)
+    if not ref.startswith(prefix) or not branch:
+        raise ValueError(f"Start the run from a branch, not {ref!r}.")
+    return None if branch == MAIN_BRANCH else branch
 
 
 def release_and_build(manifest_uri: str) -> tuple[str, str]:
@@ -131,6 +163,7 @@ def plan_countries(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]] = None,
+    target_branch: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """One entry per country: what to check, or why the country is left out.
 
@@ -145,6 +178,8 @@ def plan_countries(
     ``branch_exists`` says the branch was pushed without one (a run whose
     pull request step failed after the push): the push would fail, so the
     version waits until someone opens that pull request or deletes the branch.
+    Neither holds back a run with a ``target_branch``: it commits to that
+    branch and makes no other, so only a version the branch pins is left out.
     """
 
     unknown = [country for country in countries if country not in COUNTRIES]
@@ -168,6 +203,7 @@ def plan_countries(
                     newest_version=newest_version,
                     pull_request_exists=pull_request_exists,
                     branch_exists=branch_exists,
+                    target_branch=target_branch,
                 )
             )
         except Exception as error:
@@ -215,6 +251,7 @@ def _plan_country(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]],
+    target_branch: Optional[str],
 ) -> dict[str, Any]:
     model_package = _check_name(
         "model package", bundle["countries"][country]["model_package"]
@@ -228,12 +265,14 @@ def _plan_country(
     national_build = builds["national_build"]
     local_area_release = builds["local_area_release"]
     local_area_build = builds["local_area_build"]
-    branch = certification_branch(
+    branch = target_branch or certification_branch(
         country, national_build, local_area_build, model_package, version
     )
 
     if version == pinned_version:
         action, reason = "skip", "already_pinned"
+    elif target_branch is not None:
+        action, reason = "check", None
     elif pull_request_exists(branch):
         action, reason = "skip", "pull_request_exists"
     elif branch_exists is not None and branch_exists(branch):
@@ -245,12 +284,14 @@ def _plan_country(
         "country": country,
         "model_package": model_package,
         "pinned_version": pinned_version,
+        "pinned_core_version": bundle["packages"][CORE_PACKAGE]["version"],
         "model_version": version,
         "national_release": national_release,
         "national_build": national_build,
         "local_area_release": local_area_release,
         "local_area_build": local_area_build,
         "branch": branch,
+        "opens_pull_request": target_branch is None,
         "action": action,
         "reason": reason,
     }
@@ -286,6 +327,7 @@ def plan_core(
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]] = None,
     model_versions: Optional[Mapping[str, str]] = None,
+    target_branch: Optional[str] = None,
 ) -> dict[str, Any]:
     """The core check's entry: what to check, or why it is left out.
 
@@ -297,9 +339,11 @@ def plan_core(
 
     The check is left out when the bundle pins the core version and no
     country's version moves, when its branch already has a pull request, or
-    when ``branch_exists`` says the branch was pushed without one. A failed
-    lookup gives the action ``error`` with the error as its reason; a named
-    version that is not a plain release number is refused.
+    when ``branch_exists`` says the branch was pushed without one. With a
+    ``target_branch``, as for a model version, only versions that branch
+    already pins are left out. A failed lookup gives the action ``error``
+    with the error as its reason; a named version that is not a plain
+    release number is refused.
     """
 
     if core_version is not None:
@@ -315,6 +359,7 @@ def plan_core(
             newest_version=newest_version,
             pull_request_exists=pull_request_exists,
             branch_exists=branch_exists,
+            target_branch=target_branch,
         )
     except Exception as error:
         # As for a country: the model checks still run, and the plan job
@@ -334,6 +379,7 @@ def _plan_core(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]],
+    target_branch: Optional[str],
 ) -> dict[str, Any]:
     pinned_core = _check_version(bundle["packages"][CORE_PACKAGE]["version"], "core")
     version = _check_version(
@@ -354,10 +400,12 @@ def _plan_core(
         }
         if model_version != pinned_model:
             countries[country]["pinned_model_version"] = pinned_model
-    branch = core_certification_branch(version, countries)
+    branch = target_branch or core_certification_branch(version, countries)
 
     if version == pinned_core and not _moving_countries(countries):
         action, reason = "skip", "already_pinned"
+    elif target_branch is not None:
+        action, reason = "check", None
     elif pull_request_exists(branch):
         action, reason = "skip", "pull_request_exists"
     elif branch_exists is not None and branch_exists(branch):
@@ -372,6 +420,7 @@ def _plan_core(
         "pinned_core_version": pinned_core,
         "countries": countries,
         "branch": branch,
+        "opens_pull_request": target_branch is None,
         "action": action,
         "reason": reason,
     }
@@ -382,6 +431,94 @@ def _moving_countries(countries: Mapping[str, Mapping[str, str]]) -> list[str]:
 
     return [
         country for country in COUNTRIES if "pinned_model_version" in countries[country]
+    ]
+
+
+def build_label(country: str, kind: str) -> str:
+    return f"{COUNTRY_LABELS[country]} {kind} build"
+
+
+def plan_build_checks(
+    entries: Iterable[Mapping[str, Any]], core: Optional[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The builds to check, one per job: both of each planned country's for its
+    model version, and both countries' for a planned core version.
+
+    ``result`` names the job output that passes the check's result on.
+    """
+
+    planned = [(entry["country"], entry, "") for entry in entries]
+    if core is not None and core["action"] == "check":
+        planned += [
+            (country, core["countries"][country], core["core_version"])
+            for country in COUNTRIES
+        ]
+    return [
+        {
+            "country": country,
+            "build": kind,
+            **{
+                name: pins[name]
+                for name in (
+                    "model_version",
+                    "national_release",
+                    "national_build",
+                    "local_area_release",
+                    "local_area_build",
+                )
+            },
+            "core_version": core_version,
+            "label": f"{build_label(country, kind)}, "
+            + (
+                f"{CORE_PACKAGE} {core_version}"
+                if core_version
+                else f"{pins['model_package']} {pins['model_version']}"
+            ),
+            "result": ("core_" if core_version else "")
+            + f"{country}_{kind.replace('-', '_')}",
+        }
+        for country, pins, core_version in planned
+        for kind in BUILD_KINDS
+    ]
+
+
+def changed_pins(entry: Mapping[str, Any], bundle: Mapping[str, Any]) -> list[str]:
+    """The pins a planned entry was based on that ``bundle`` no longer has.
+
+    A model check is based on its own country's pins and the core's, a core
+    check on both countries' and the core's. A country version that a core
+    check moves is based on the one it moves from.
+    """
+
+    core = bundle["packages"][CORE_PACKAGE]["version"]
+    compared = [(CORE_PACKAGE, entry["pinned_core_version"], core)]
+    planned = (
+        {
+            country: {
+                **pins,
+                "model_version": pins.get(
+                    "pinned_model_version", pins["model_version"]
+                ),
+            }
+            for country, pins in entry["countries"].items()
+        }
+        if _is_core(entry)
+        else {entry["country"]: {**entry, "model_version": entry["pinned_version"]}}
+    )
+    for country, pins in planned.items():
+        model_package = bundle["countries"][country]["model_package"]
+        current = {
+            "model_version": bundle["packages"][model_package]["version"],
+            **_pinned_builds(bundle, country),
+        }
+        compared += [
+            (f"{COUNTRY_LABELS[country]} {name}", pins[name], current[name])
+            for name in CORE_BRANCH_PINS
+        ]
+    return [
+        f"{name} was {before}, now {after}"
+        for name, before, after in compared
+        if before != after
     ]
 
 
@@ -443,7 +580,10 @@ def remote_branch_exists(branch: str) -> bool:
 
 
 def outcome_of(
-    certify_outcome: str, pull_request_outcome: str, job_status: str = ""
+    certify_outcome: str,
+    pull_request_outcome: str,
+    job_status: str = "",
+    failed_build_checks: str = "",
 ) -> tuple[str, Optional[str]]:
     """``passed``, ``failed`` or ``cancelled``, and the step that failed.
 
@@ -451,13 +591,16 @@ def outcome_of(
     the job's status is ``success``, ``failure`` or ``cancelled``. A skipped
     certification step means an earlier step (setup) failed, or the job was
     cancelled before certification began. A skipped pull request step after
-    a passing check means the App token step failed.
+    a passing check means the App token step failed. ``failed_build_checks``
+    names the builds whose own jobs passed on no result.
     """
 
     if certify_outcome == "success" and pull_request_outcome == "success":
         return "passed", None
     if "cancelled" in (certify_outcome, pull_request_outcome, job_status):
         return "cancelled", None
+    if failed_build_checks:
+        return "failed", f"compatibility check of the {failed_build_checks}"
     if certify_outcome == "failure":
         return "failed", "certification"
     if certify_outcome != "success":
@@ -473,14 +616,17 @@ def core_outcome_of(
     uk_commit: str,
     pull_request: str,
     job_status: str = "",
+    failed_build_checks: str = "",
 ) -> tuple[str, Optional[str], Optional[str]]:
     """``passed``, ``failed`` or ``cancelled`` for a core check, and the step
     and country that failed.
 
-    The core job checks and commits the US, then the UK on top of it, then
+    The core job certifies and commits the US, then the UK on top of it, then
     opens the pull request. The first step that did not succeed failed; a
-    skipped first check means setup failed, and a skipped pull request step
-    after both commits means the App token step failed.
+    skipped first certification means setup failed, and a skipped pull request
+    step after both commits means the App token step failed.
+    ``failed_build_checks`` names the builds whose own jobs passed on no
+    result, which can be both countries'.
     """
 
     stages: list[tuple[Optional[str], str, str]] = [
@@ -494,6 +640,9 @@ def core_outcome_of(
         return "passed", None, None
     if "cancelled" in (*(outcome for _, _, outcome in stages), job_status):
         return "cancelled", None, None
+    if failed_build_checks:
+        step = f"compatibility check of the {failed_build_checks}"
+        return "failed", step, None
     for index, (country, step, outcome) in enumerate(stages):
         if outcome == "success":
             continue
@@ -881,6 +1030,23 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             "--us-model-version and --uk-model-version name a country's version "
             "for the core check: each needs --check core."
         )
+    target_branch = target_branch_of(args.ref)
+    if target_branch is not None and args.ref_protected == "true":
+        # The App that pushes may skip the review the branch's rules ask for.
+        raise ValueError(
+            f"{target_branch!r} is protected. Start the run from a pull "
+            "request's branch instead."
+        )
+    one_check = args.check == "core" or (
+        args.check == "models" and args.country != "both"
+    )
+    if target_branch is not None and not one_check:
+        # The checks run side by side, and each would push to the branch: the
+        # second push would be refused after a long check.
+        raise ValueError(
+            f"A run on {target_branch!r} makes one certification: choose check "
+            "core, or check models with one country."
+        )
     bundle = json.loads(Path(BUNDLE_PATH).read_text())
     countries = list(COUNTRIES) if args.country == "both" else [args.country]
 
@@ -896,6 +1062,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             newest_version=newest_pypi_version,
             pull_request_exists=pull_request_from,
             branch_exists=remote_branch_exists,
+            target_branch=target_branch,
         )
     core = None
     if args.check in ("all", "core"):
@@ -907,6 +1074,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             newest_version=newest_pypi_version,
             pull_request_exists=pull_request_from,
             branch_exists=remote_branch_exists,
+            target_branch=target_branch,
         )
     to_check = [entry for entry in entries if entry["action"] == "check"]
     unplanned = [entry["country"] for entry in entries if entry["action"] == "error"]
@@ -920,6 +1088,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             "core_entry": json.dumps(core, separators=(",", ":"), sort_keys=True),
             "core_any": (
                 "true" if core is not None and core["action"] == "check" else "false"
+            ),
+            "build_checks": json.dumps(
+                plan_build_checks(to_check, core), separators=(",", ":"), sort_keys=True
             ),
             "unplanned": ",".join(unplanned),
         },
@@ -935,6 +1106,50 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_build_checks(args: argparse.Namespace) -> int:
+    entry = json.loads(args.entry)
+    # The plan chose a branch with no pull request, so this run made it.
+    if entry["opens_pull_request"] and pull_request_exists(
+        args.repository, entry["branch"]
+    ):
+        _write_outputs(args.github_output, {"certified": "true"})
+        print(
+            f"{entry['branch']} already has a pull request, so nothing is left to do."
+        )
+        return 0
+    failed = []
+    for given in args.result:
+        name, _, result = given.partition("=")
+        country, _, kind = name.partition("/")
+        if country not in COUNTRIES or kind not in BUILD_KINDS:
+            raise ValueError(f"{name!r} is not a country's build, such as us/national.")
+        try:
+            json.loads(result)
+        except ValueError:
+            failed.append(build_label(country, kind))
+            continue
+        path = Path(args.results_dir) / country / f"{kind}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(result + "\n")
+    if failed:
+        names = ", ".join(failed)
+        _write_outputs(args.github_output, {"failed": names})
+        print(
+            f"::error::No passing compatibility check of the {names}. "
+            "Its own job in this run says why."
+        )
+        return 1
+    changed = ", ".join(changed_pins(entry, json.loads(Path(BUNDLE_PATH).read_text())))
+    if changed:
+        _write_outputs(args.github_output, {"changed_pins": changed})
+        print(
+            f"::error::The bundle's pins changed after this run was planned: {changed}. "
+            "Nothing was certified. Start the workflow again."
+        )
+        return 1
+    return 0
+
+
 def _outcome(args: argparse.Namespace) -> tuple[str, Optional[str]]:
     if args.outcome is not None:
         return args.outcome, args.failed_step
@@ -942,6 +1157,7 @@ def _outcome(args: argparse.Namespace) -> tuple[str, Optional[str]]:
         args.certify_outcome or "",
         args.pull_request_outcome or "",
         args.job_status or "",
+        args.failed_build_checks or "",
     )
 
 
@@ -955,6 +1171,7 @@ def _core_outcome(args: argparse.Namespace) -> tuple[str, Optional[str], Optiona
         uk_commit=args.uk_commit_outcome or "",
         pull_request=args.pull_request_outcome or "",
         job_status=args.job_status or "",
+        failed_build_checks=args.failed_build_checks or "",
     )
 
 
@@ -964,6 +1181,12 @@ def _is_core(entry: Mapping[str, Any]) -> bool:
 
 def _cmd_report(args: argparse.Namespace) -> int:
     entry = json.loads(args.entry)
+    # A job planned before branch runs existed has no such key, and ran on main.
+    if not entry.get("opens_pull_request", True):
+        # The issues say whether main's pins pass. Whoever started the run
+        # sees a branch's result in the run itself.
+        print(f"This run is on {entry['branch']}, so it changes no failure issue.")
+        return 0
     if _is_core(entry):
         outcome, failed_step, failed_country = _core_outcome(args)
         report_core(
@@ -1031,6 +1254,10 @@ def _add_outcome_options(parser: argparse.ArgumentParser) -> None:
         "--job-status",
         help="The job's status (success, failure or cancelled), with the steps' outcomes",
     )
+    parser.add_argument(
+        "--failed-build-checks",
+        help="The builds whose own check jobs did not pass, with the steps' outcomes",
+    )
     parser.add_argument("--pull-request", help="The certification pull request's URL")
     parser.add_argument("--run-url", required=True)
     # The core check's steps, in the order the core job runs them.
@@ -1076,9 +1303,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             help=f"Move the {COUNTRY_LABELS[country]} model to this version in the "
             "core check, instead of keeping its pinned one (--check core)",
         )
+    plan.add_argument(
+        "--ref",
+        default=f"refs/heads/{MAIN_BRANCH}",
+        help="The full name of the branch the run started from (GITHUB_REF). "
+        "Any branch but main takes the result itself, and the run makes one "
+        "check: core, or models with one country",
+    )
+    plan.add_argument(
+        "--ref-protected",
+        choices=("true", "false"),
+        default="false",
+        help="Whether rules protect that branch (GITHUB_REF_PROTECTED). A "
+        "protected branch other than main is refused",
+    )
     plan.add_argument("--repository", required=True, help="owner/name")
     plan.add_argument("--github-output", help="Append the outputs to this file")
     plan.set_defaults(handler=_cmd_plan)
+
+    build_checks = commands.add_parser(
+        "build-checks", help="Write the build checks' results for certify-build"
+    )
+    build_checks.add_argument(
+        "--entry", required=True, help="The planned check's entry, as JSON"
+    )
+    build_checks.add_argument("--repository", required=True, help="owner/name")
+    build_checks.add_argument(
+        "--result",
+        action="append",
+        required=True,
+        metavar="COUNTRY/BUILD=RESULT",
+        help="What one build's job passed on, empty when it did not pass: "
+        "us/national=<JSON>",
+    )
+    build_checks.add_argument("--results-dir", required=True)
+    build_checks.add_argument("--github-output", help="Append the outputs to this file")
+    build_checks.set_defaults(handler=_cmd_build_checks)
 
     report_command = commands.add_parser(
         "report", help="Open, update or close the country's failure issue"

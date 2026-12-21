@@ -49,8 +49,8 @@ class TestUKModel:
         assert (
             uk_latest.default_dataset_uri
             == "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/"
-            "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/microcosm_uk_2024_25.h5"
-            "@18b2cf65b66df5c19ffe23e9b081eeeaf37f837b"
+            "uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/microcosm_uk_2024_25.h5"
+            "@59008639a8e8021b7f2a4cb3e3ba64c018e9b610"
         )
 
     def test_has_hundreds_of_parameters(self):

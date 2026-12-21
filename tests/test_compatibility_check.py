@@ -922,6 +922,7 @@ class TestProbe:
         )
         created = []
         simulated = []
+        (tmp_path / "source.h5").write_bytes(b"read by create_datasets")
 
         def create_datasets(datasets, years, data_folder, allow_unmanaged):
             created.append((datasets, years, data_folder, allow_unmanaged))
