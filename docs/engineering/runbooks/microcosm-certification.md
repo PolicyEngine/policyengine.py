@@ -277,10 +277,12 @@ version on the pinned core, use `check: models` with `model_version` instead.
   with no changes. When the UK certificate names the previous core, the US
   run leaves that comparison to the UK run, whose strict check covers both
   countries (see the notes under Options). Only when both countries pass does it push the branch
-  and open one draft pull request, titled "Move policyengine-core to
-  <version> for both countries' pinned builds", whose body holds both
-  countries' `certify-build` bodies. The title and the body also name each
-  country version that moves. A person reviews and merges it as in
+  and open one draft pull request, whose body holds both countries'
+  `certify-build` bodies. Its title names each package that moves, such as
+  "Move policyengine-core to <version> for both countries' pinned builds", or
+  "Move policyengine-core to <version> and policyengine-uk to <version> for
+  both countries' pinned builds" when a UK version is named too. The body also
+  names each country version that moves. A person reviews and merges it as in
   Step 3, for each country.
 - A failure opens or comments on the issue "Model compatibility check
   failed: US" (or UK); the next pass closes it, and a cancelled run leaves
@@ -313,7 +315,8 @@ Scheduled runs, and runs started from `main`, work on `main` as described
 above. A run started from any other branch differs in these ways:
 
 - It checks out the branch, so the check uses the branch's code and the builds
-  and versions the branch pins.
+  and versions the branch pins, apart from a country version named for a core
+  check.
 - It makes one certification: `check: core`, or `check: models` with a single
   `country`. Anything else fails the planning job, because jobs that run side
   by side can't both push to one branch. For both countries' models, run it

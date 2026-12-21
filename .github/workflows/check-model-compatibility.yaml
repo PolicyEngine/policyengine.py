@@ -52,7 +52,8 @@
 #
 # Scheduled runs, and runs started by hand from main, work on main as above. A
 # run started by hand from another branch ("Use workflow from") checks that
-# branch instead: its code, its pinned builds and its pinned versions. A pass
+# branch instead: its code, its pinned builds and its pinned versions, apart
+# from a country version named for a core check. A pass
 # commits the certification to that branch, so a pull request can move a pin
 # itself. It opens no pull request, writes certify-build's pull request body to
 # the run's summary, and leaves the issues alone. It makes one certification:
