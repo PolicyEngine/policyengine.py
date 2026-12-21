@@ -9,8 +9,8 @@ from uuid import uuid4
 from pydantic import (
     BaseModel,
     Field,
-    SerializeAsAny,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -86,7 +86,7 @@ class Simulation(BaseModel):
             "retention-rate elasticity of 1 by default."
         ),
     )
-    dataset: Optional[SerializeAsAny[Dataset]] = None
+    dataset: Dataset = None
 
     scoping_strategy: Optional[ScopingStrategy] = Field(
         default=None,
@@ -102,9 +102,9 @@ class Simulation(BaseModel):
         ),
     )
 
-    tax_benefit_model_version: Optional[SerializeAsAny[TaxBenefitModelVersion]] = None
+    tax_benefit_model_version: TaxBenefitModelVersion = None
 
-    output_dataset: Optional[SerializeAsAny[Dataset]] = None
+    output_dataset: Optional[Dataset] = None
 
     @field_validator("dataset", "output_dataset", mode="before")
     @classmethod
@@ -129,6 +129,45 @@ class Simulation(BaseModel):
 
             return AxiomNewZealandPilot.model_validate(value)
         return value
+
+    @model_serializer(mode="wrap")
+    def _serialize_opt_in_subclasses(self, handler: Any, info: Any) -> Any:
+        """Preserve subclass fields for opt-in models (such as NZ) without
+        altering US/UK/Belgium base-class serialization, while strictly honoring
+        nested ``include`` and ``exclude`` filters.
+        """
+        result = handler(self)
+        if not isinstance(result, dict):
+            return result
+        include_spec = info.include
+        exclude_spec = info.exclude
+        for field_name in ("dataset", "output_dataset", "tax_benefit_model_version"):
+            if field_name not in result:
+                continue
+            value = getattr(self, field_name, None)
+            if value is None or not getattr(value, "_serialize_subclass_fields", False):
+                continue
+            sub_include: Any = None
+            if isinstance(include_spec, dict) and field_name in include_spec:
+                nested = include_spec[field_name]
+                if nested is not True:
+                    sub_include = nested
+            sub_exclude: Any = None
+            if isinstance(exclude_spec, dict) and field_name in exclude_spec:
+                nested = exclude_spec[field_name]
+                if nested is True:
+                    continue
+                sub_exclude = nested
+            result[field_name] = value.model_dump(
+                mode=info.mode,
+                include=sub_include,
+                exclude=sub_exclude,
+                by_alias=info.by_alias,
+                exclude_unset=info.exclude_unset,
+                exclude_defaults=info.exclude_defaults,
+                exclude_none=info.exclude_none,
+            )
+        return result
 
     spm: Optional[SPMSelection] = Field(
         default=None,

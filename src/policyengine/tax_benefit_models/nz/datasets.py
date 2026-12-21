@@ -12,36 +12,44 @@ If ``family.family_household_id`` is present it must match every member's
 ``NZ_SCHEMA`` frames), each family's household is derived from ``person``
 membership and every family must nest in exactly one household. Every
 household and family must contain at least one person, group IDs must be
-strictly increasing, non-structural column names must belong to a single
-entity, and total household weight must be strictly positive. Legacy files
-carrying redundant ``person_weight`` or ``family_weight`` columns are accepted
-only when every value matches the effective household weight exactly.
+strictly increasing, structural and non-structural columns must belong to their
+owning entity, and total household weight must be strictly positive. Legacy
+files carrying redundant ``person_weight`` or ``family_weight`` columns are
+accepted only when every value matches the effective household weight exactly.
 """
 
+import datetime
 import json
 import os
 import re
 import tempfile
 import warnings
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Optional
 
 import numpy as np
 import pandas as pd
 from microdf import MicroDataFrame
-from pydantic import ConfigDict, Field, PrivateAttr, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_serializer,
+)
 
 from policyengine.core import Dataset, YearData
 
 _PYTABLES_FRAME_TABLE_CODEC_ATTR = "_microcosm_frame_table_codec"
 _PYTABLES_FRAME_TABLE_CODEC_VERSION = 1
 _PYTABLES_CATEGORICAL_CODEC_ATTR = "_policyengine_nz_categorical_codec"
-_PYTABLES_DECIMAL_CODEC_ATTR = "_policyengine_nz_decimal_codec"
-_KNOWN_HDF5_KEYS: frozenset[str] = frozenset(
-    {"/person", "/family", "/household", "/_time_period"}
+_KNOWN_TOP_GROUPS: frozenset[str] = frozenset(
+    {"person", "family", "household", "_time_period"}
 )
-_PANDAS_INTERNAL_ATTRS: frozenset[str] = frozenset(
+_PANDAS_GROUP_ATTRS_TABLE: frozenset[str] = frozenset(
     {
         "data_columns",
         "encoding",
@@ -50,14 +58,37 @@ _PANDAS_INTERNAL_ATTRS: frozenset[str] = frozenset(
         "info",
         "levels",
         "nan_rep",
-        "nblocks",
-        "ndim",
         "non_index_axes",
         "pandas_type",
         "pandas_version",
         "table_type",
-        "transposed",
         "values_cols",
+    }
+)
+_PANDAS_GROUP_ATTRS_FIXED: frozenset[str] = frozenset(
+    {
+        "encoding",
+        "errors",
+        "index_variety",
+        "name",
+        "nblocks",
+        "ndim",
+        "pandas_type",
+        "pandas_version",
+        "transposed",
+    }
+)
+_PANDAS_LEAF_ATTRS: frozenset[str] = frozenset(
+    {
+        "dtype",
+        "index_kind",
+        "kind",
+        "name",
+        "transposed",
+        "value_type",
+        "values_dtype",
+        "values_kind",
+        "values_meta",
     }
 )
 _PANDAS_VARIETY_ATTR_RE = re.compile(r"^(?:axis\d+|block\d+_items)_variety$")
@@ -65,7 +96,6 @@ _MANAGED_TABLE_ATTRS: frozenset[str] = frozenset(
     {
         _PYTABLES_FRAME_TABLE_CODEC_ATTR,
         _PYTABLES_CATEGORICAL_CODEC_ATTR,
-        _PYTABLES_DECIMAL_CODEC_ATTR,
     }
 )
 _MANAGED_PERIOD_ATTRS: frozenset[str] = frozenset(
@@ -75,58 +105,78 @@ _MANAGED_PERIOD_ATTRS: frozenset[str] = frozenset(
         "policyengine_is_output_dataset",
     }
 )
-_STRUCTURAL_COLUMNS: frozenset[str] = frozenset(
-    {
-        "person_id",
-        "person_household_id",
-        "person_family_id",
-        "person_weight",
-        "family_id",
-        "family_household_id",
-        "family_weight",
-        "household_id",
-        "household_weight",
-    }
-)
+_STRUCTURAL_OWNER: dict[str, str] = {
+    "person_id": "person",
+    "person_household_id": "person",
+    "person_family_id": "person",
+    "person_weight": "person",
+    "family_id": "family",
+    "family_household_id": "family",
+    "family_weight": "family",
+    "household_id": "household",
+    "household_weight": "household",
+}
 
 
-def _is_pandas_internal_attr(name: str) -> bool:
-    return name in _PANDAS_INTERNAL_ATTRS or bool(_PANDAS_VARIETY_ATTR_RE.match(name))
+def _sha256_file(path: Path) -> str:
+    return sha256(path.read_bytes()).hexdigest()
 
 
-def _unmanaged_attrs(attrs: Any, allowed: frozenset[str]) -> list[str]:
-    names = list(getattr(attrs, "_v_attrnamesuser", ()))
-    return sorted(
-        name
-        for name in names
-        if name not in allowed and not _is_pandas_internal_attr(name)
-    )
+def _is_pandas_group_attr(name: str, pandas_type: Optional[str]) -> bool:
+    if _PANDAS_VARIETY_ATTR_RE.match(name):
+        return True
+    if pandas_type in {"frame_table", "series_table"}:
+        return name in _PANDAS_GROUP_ATTRS_TABLE
+    if pandas_type in {"frame", "series"}:
+        return name in _PANDAS_GROUP_ATTRS_FIXED
+    return name in _PANDAS_GROUP_ATTRS_TABLE or name in _PANDAS_GROUP_ATTRS_FIXED
 
 
 def _inspect_unmanaged_hdf5_content(store: pd.HDFStore) -> dict[str, list[str]]:
-    """Return any extra HDF5 keys or unmanaged user attributes in ``store``."""
+    """Inspect the full underlying PyTables HDF5 tree for unmanaged nodes or attrs."""
     unmanaged: dict[str, list[str]] = {}
-    extra_keys = sorted(key for key in store.keys() if key not in _KNOWN_HDF5_KEYS)
-    if extra_keys:
-        unmanaged["extra_keys"] = extra_keys
+    handle = getattr(store, "_handle", None)
+    if handle is None:
+        return unmanaged
 
-    root = getattr(store, "root", None)
-    if root is not None:
-        root_attrs = _unmanaged_attrs(getattr(root, "_v_attrs", None), frozenset())
-        if root_attrs:
-            unmanaged["root_attrs"] = root_attrs
-
-    for key in sorted(key for key in store.keys() if key in _KNOWN_HDF5_KEYS):
-        storer = store.get_storer(key)
-        if storer is None:
+    extra_nodes: list[str] = []
+    for node in handle.walk_nodes("/"):
+        pathname: str = node._v_pathname
+        attrs = node._v_attrs
+        user_attrs = sorted(getattr(attrs, "_v_attrnamesuser", ()))
+        if pathname == "/":
+            if user_attrs:
+                unmanaged["root_attrs"] = user_attrs
             continue
-        allowed = (
-            _MANAGED_PERIOD_ATTRS if key == "/_time_period" else _MANAGED_TABLE_ATTRS
-        )
-        extra_attrs = _unmanaged_attrs(storer.attrs, allowed)
-        if extra_attrs:
-            unmanaged[f"attrs:{key}"] = extra_attrs
 
+        parts = [p for p in pathname.split("/") if p]
+        top = parts[0]
+        if top not in _KNOWN_TOP_GROUPS:
+            if len(parts) == 1:
+                extra_nodes.append(pathname)
+            continue
+
+        if len(parts) == 1:
+            pandas_type = getattr(attrs, "pandas_type", None)
+            if isinstance(pandas_type, bytes):
+                pandas_type = pandas_type.decode("utf-8", errors="ignore")
+            managed = (
+                _MANAGED_PERIOD_ATTRS if top == "_time_period" else _MANAGED_TABLE_ATTRS
+            )
+            extra = [
+                a
+                for a in user_attrs
+                if a not in managed and not _is_pandas_group_attr(a, pandas_type)
+            ]
+            if extra:
+                unmanaged[f"attrs:{pathname}"] = extra
+        else:
+            extra = [a for a in user_attrs if a not in _PANDAS_LEAF_ATTRS]
+            if extra:
+                unmanaged[f"attrs:{pathname}"] = extra
+
+    if extra_nodes:
+        unmanaged["extra_nodes"] = sorted(extra_nodes)
     return unmanaged
 
 
@@ -154,7 +204,7 @@ def _validate_unique_column_ownership(
     family: pd.DataFrame,
     household: pd.DataFrame,
 ) -> None:
-    """Reject non-structural columns duplicated across entities (Microcosm Frame rule)."""
+    """Reject columns duplicated across entities or structural columns on the wrong entity."""
     owners: dict[str, str] = {}
     for entity_name, table in (
         ("person", person),
@@ -163,8 +213,12 @@ def _validate_unique_column_ownership(
     ):
         for col in table.columns:
             name = str(col)
-            if name in _STRUCTURAL_COLUMNS:
-                continue
+            expected_owner = _STRUCTURAL_OWNER.get(name)
+            if expected_owner is not None and expected_owner != entity_name:
+                raise ValueError(
+                    f"New Zealand structural column {name!r} belongs on entity "
+                    f"{expected_owner!r}, not {entity_name!r}."
+                )
             if name in owners:
                 raise ValueError(
                     f"New Zealand column {name!r} appears on multiple entities "
@@ -364,6 +418,38 @@ def _is_decimal_object_series(series: pd.Series) -> bool:
     return True
 
 
+def _validate_json_scalar_categories(categories: list[Any], label: str) -> list[Any]:
+    normalized: list[Any] = []
+    for raw in categories:
+        val = raw.item() if isinstance(raw, np.generic) else raw
+        if not isinstance(val, (str, int, float, bool)):
+            raise ValueError(
+                f"New Zealand categorical {label!r} contains unsupported category "
+                f"{val!r} ({type(val).__name__}); only JSON scalar categories are supported."
+            )
+        if isinstance(val, float) and not np.isfinite(val):
+            raise ValueError(
+                f"New Zealand categorical {label!r} contains non-finite category {val!r}."
+            )
+        normalized.append(val)
+    return normalized
+
+
+def _validate_categorical_values_against_categories(
+    values: Any, categories: list[Any], label: str
+) -> None:
+    allowed = set(categories)
+    for raw in values:
+        if pd.isna(raw):
+            continue
+        val = raw.item() if isinstance(raw, np.generic) else raw
+        if val not in allowed:
+            raise ValueError(
+                f"New Zealand categorical {label!r} contains value {val!r} "
+                f"absent from declared categories {categories!r}."
+            )
+
+
 def _validate_nullable_bool_codec(
     raw_codec: Any, key: str, columns: pd.Index
 ) -> tuple[str, ...]:
@@ -429,12 +515,11 @@ def _put_nz_hdf_table(store: pd.HDFStore, key: str, table: pd.DataFrame) -> None
     Fixed format avoids PyTables' ``nan_rep="nan"`` string corruption, avoids
     creating ``/<entity>/meta/<col>/meta`` sub-keys that break Microcosm's
     ``AxiomEntityTableDataset`` reader on categoricals, and preserves exact
-    ``Decimal`` and Microcosm-compatible nullable-boolean columns.
+    ``Decimal`` objects directly for both PolicyEngine and Microcosm readers.
     """
     columns_out: dict[Any, Any] = {}
     missing_bool_columns: list[str] = []
     categorical_specs: dict[str, dict[str, Any]] = {}
-    decimal_columns: list[str] = []
 
     for column in table.columns:
         series = table[column]
@@ -462,27 +547,18 @@ def _put_nz_hdf_table(store: pd.HDFStore, key: str, table: pd.DataFrame) -> None
                     copy=False,
                 )
         elif isinstance(series.dtype, pd.CategoricalDtype):
+            categories = _validate_json_scalar_categories(
+                series.cat.categories.tolist(), col_name
+            )
             categorical_specs[col_name] = {
-                "categories": [
-                    v.item() if isinstance(v, np.generic) else v
-                    for v in series.cat.categories.tolist()
-                ],
+                "categories": categories,
                 "ordered": bool(series.cat.ordered),
             }
             columns_out[column] = series.astype(object)
-        elif _is_decimal_object_series(series):
-            decimal_columns.append(col_name)
-            encoded = [
-                None if pd.isna(v) else str(v) for v in series.to_numpy(dtype=object)
-            ]
-            columns_out[column] = pd.Series(
-                encoded,
-                index=series.index,
-                name=series.name,
-                dtype=object,
-                copy=False,
-            )
         else:
+            # Validate mixed Decimal columns fail-fast; pure Decimal object
+            # columns are stored natively in fixed format for Microcosm interop.
+            _is_decimal_object_series(series)
             columns_out[column] = series
 
     materialized = pd.DataFrame(columns_out, index=table.index)
@@ -510,24 +586,17 @@ def _put_nz_hdf_table(store: pd.HDFStore, key: str, table: pd.DataFrame) -> None
             _PYTABLES_CATEGORICAL_CODEC_ATTR,
             json.dumps(categorical_specs, sort_keys=True, separators=(",", ":")),
         )
-    if decimal_columns:
-        setattr(
-            attrs,
-            _PYTABLES_DECIMAL_CODEC_ATTR,
-            json.dumps(decimal_columns, separators=(",", ":")),
-        )
 
 
 def _read_nz_hdf_table(store: pd.HDFStore, key: str) -> pd.DataFrame:
-    """Read an entity table from HDF5 and restore nullable-boolean, categorical,
-    and exact-decimal codecs strictly.
+    """Read an entity table from HDF5 and restore nullable-boolean and categorical
+    codecs strictly.
     """
     table = store[key]
     attrs = store.get_storer(key).attrs
     raw_bool_codec = getattr(attrs, _PYTABLES_FRAME_TABLE_CODEC_ATTR, None)
     raw_cat_codec = getattr(attrs, _PYTABLES_CATEGORICAL_CODEC_ATTR, None)
-    raw_dec_codec = getattr(attrs, _PYTABLES_DECIMAL_CODEC_ATTR, None)
-    if raw_bool_codec is None and raw_cat_codec is None and raw_dec_codec is None:
+    if raw_bool_codec is None and raw_cat_codec is None:
         return table
 
     columns_out: dict[Any, Any] = {col: table[col] for col in table.columns}
@@ -539,35 +608,28 @@ def _read_nz_hdf_table(store: pd.HDFStore, key: str) -> pd.DataFrame:
             )
     if raw_cat_codec is not None:
         cat_specs = json.loads(str(raw_cat_codec))
+        if not isinstance(cat_specs, dict):
+            raise ValueError(
+                f"New Zealand table {key!r} has malformed categorical codec metadata."
+            )
         for column, spec in cat_specs.items():
             if column not in columns_out:
                 raise ValueError(
                     f"New Zealand table {key!r} categorical codec names "
                     f"absent column {column!r}."
                 )
+            categories = _validate_json_scalar_categories(
+                spec["categories"], f"{key}.{column}"
+            )
+            _validate_categorical_values_against_categories(
+                columns_out[column].to_numpy(dtype=object),
+                categories,
+                f"{key}.{column}",
+            )
             columns_out[column] = pd.Categorical(
                 columns_out[column],
-                categories=spec["categories"],
+                categories=categories,
                 ordered=bool(spec["ordered"]),
-            )
-    if raw_dec_codec is not None:
-        dec_cols = json.loads(str(raw_dec_codec))
-        for column in dec_cols:
-            if column not in columns_out:
-                raise ValueError(
-                    f"New Zealand table {key!r} decimal codec names "
-                    f"absent column {column!r}."
-                )
-            series = columns_out[column]
-            decoded = [
-                None if pd.isna(v) else Decimal(str(v))
-                for v in series.to_numpy(dtype=object)
-            ]
-            columns_out[column] = pd.Series(
-                decoded,
-                index=series.index,
-                name=series.name,
-                dtype=object,
             )
     return pd.DataFrame(columns_out, index=table.index)
 
@@ -595,12 +657,51 @@ def _parse_single_integer_period(series: Any, key: str) -> int:
     return int(raw)
 
 
+def _canonical_json_scalar(value: Any) -> Any:
+    if pd.isna(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        return value.isoformat()
+    if isinstance(value, pd.Timedelta):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
 def _serialize_index(index: pd.Index) -> dict[str, Any]:
+    if isinstance(index, pd.MultiIndex):
+        return {
+            "kind": "multi",
+            "levels": [_serialize_index(level) for level in index.levels],
+            "codes": [code.tolist() for code in index.codes],
+            "names": list(index.names),
+        }
+    if isinstance(index, pd.CategoricalIndex):
+        categories = _validate_json_scalar_categories(
+            index.categories.tolist(), str(index.name or "index")
+        )
+        return {
+            "kind": "category",
+            "categories": categories,
+            "ordered": bool(index.ordered),
+            "values": [_canonical_json_scalar(v) for v in index.tolist()],
+            "name": index.name,
+        }
+    if isinstance(index, pd.DatetimeIndex):
+        return {
+            "kind": "datetime",
+            "values": [_canonical_json_scalar(v) for v in index.tolist()],
+            "name": index.name,
+            "dtype": str(index.dtype),
+        }
     return {
-        "values": [
-            None if pd.isna(v) else (v.item() if isinstance(v, np.generic) else v)
-            for v in index.tolist()
-        ],
+        "kind": "plain",
+        "values": [_canonical_json_scalar(v) for v in index.tolist()],
         "name": index.name,
         "dtype": str(index.dtype),
     }
@@ -609,17 +710,69 @@ def _serialize_index(index: pd.Index) -> dict[str, Any]:
 def _deserialize_index(spec: Optional[dict[str, Any]], length: int) -> pd.Index:
     if spec is None:
         return pd.RangeIndex(length)
-    values = spec["values"]
-    if len(values) != length:
-        raise ValueError(
-            f"Serialized index length {len(values)} does not match table length {length}."
+    kind = spec.get("kind", "plain")
+    if kind == "multi":
+        levels = [
+            _deserialize_index(level_spec, len(level_spec["values"]))
+            for level_spec in spec["levels"]
+        ]
+        codes = spec["codes"]
+        if codes and len(codes[0]) != length:
+            raise ValueError(
+                f"Serialized MultiIndex length {len(codes[0])} does not match "
+                f"table length {length}."
+            )
+        return pd.MultiIndex(levels=levels, codes=codes, names=spec.get("names"))
+    if kind == "category":
+        values = spec["values"]
+        if len(values) != length:
+            raise ValueError(
+                f"Serialized CategoricalIndex length {len(values)} does not match "
+                f"table length {length}."
+            )
+        categories = _validate_json_scalar_categories(
+            spec["categories"], str(spec.get("name") or "index")
         )
-    dtype = spec.get("dtype")
-    name = spec.get("name")
-    return pd.Index(values, dtype=dtype, name=name)
+        _validate_categorical_values_against_categories(
+            values, categories, str(spec.get("name") or "index")
+        )
+        return pd.CategoricalIndex(
+            values,
+            categories=categories,
+            ordered=bool(spec.get("ordered", False)),
+            name=spec.get("name"),
+        )
+    if kind == "datetime":
+        values = spec["values"]
+        if len(values) != length:
+            raise ValueError(
+                f"Serialized DatetimeIndex length {len(values)} does not match "
+                f"table length {length}."
+            )
+        return pd.DatetimeIndex(pd.to_datetime(values), name=spec.get("name"))
+    if kind == "plain":
+        values = spec["values"]
+        if len(values) != length:
+            raise ValueError(
+                f"Serialized index length {len(values)} does not match "
+                f"table length {length}."
+            )
+        return pd.Index(values, dtype=spec.get("dtype"), name=spec.get("name"))
+    raise ValueError(f"Unsupported serialized New Zealand index kind {kind!r}.")
 
 
-def _serialize_microdataframe(frame: MicroDataFrame) -> dict[str, Any]:
+class _NZSerializedTable(BaseModel):
+    """Pydantic model for a JSON-serialized entity table so nested include/exclude
+    filters operate natively through pydantic-core.
+    """
+
+    columns: list[str]
+    dtypes: dict[str, Any]
+    data: dict[str, list[Any]]
+    index: dict[str, Any]
+
+
+def _serialize_microdataframe(frame: MicroDataFrame) -> _NZSerializedTable:
     df = pd.DataFrame(frame)
     dtypes: dict[str, Any] = {}
     columns_data: dict[str, list[Any]] = {}
@@ -627,40 +780,52 @@ def _serialize_microdataframe(frame: MicroDataFrame) -> dict[str, Any]:
         series = df[col]
         col_name = str(col)
         if isinstance(series.dtype, pd.CategoricalDtype):
+            categories = _validate_json_scalar_categories(
+                series.cat.categories.tolist(), col_name
+            )
             dtypes[col_name] = {
                 "kind": "category",
-                "categories": [
-                    v.item() if isinstance(v, np.generic) else v
-                    for v in series.cat.categories.tolist()
-                ],
+                "categories": categories,
                 "ordered": bool(series.cat.ordered),
             }
             columns_data[col_name] = [
-                None if pd.isna(v) else (v.item() if isinstance(v, np.generic) else v)
-                for v in series.tolist()
+                _canonical_json_scalar(v) for v in series.tolist()
             ]
         elif isinstance(series.dtype, pd.BooleanDtype):
             dtypes[col_name] = "boolean"
             columns_data[col_name] = [
                 None if pd.isna(v) else bool(v) for v in series.tolist()
             ]
+        elif pd.api.types.is_datetime64_any_dtype(series.dtype):
+            dtypes[col_name] = {"kind": "datetime", "dtype": str(series.dtype)}
+            columns_data[col_name] = [
+                _canonical_json_scalar(v) for v in series.tolist()
+            ]
         elif _is_decimal_object_series(series):
             dtypes[col_name] = "decimal"
             columns_data[col_name] = [
                 None if pd.isna(v) else str(v) for v in series.to_numpy(dtype=object)
             ]
+        elif series.dtype == object and any(
+            isinstance(v, (pd.Timestamp, datetime.datetime, datetime.date))
+            for v in series.to_numpy(dtype=object)
+            if not pd.isna(v)
+        ):
+            dtypes[col_name] = "date_object"
+            columns_data[col_name] = [
+                _canonical_json_scalar(v) for v in series.to_numpy(dtype=object)
+            ]
         else:
             dtypes[col_name] = str(series.dtype)
             columns_data[col_name] = [
-                None if pd.isna(v) else (v.item() if isinstance(v, np.generic) else v)
-                for v in series.tolist()
+                _canonical_json_scalar(v) for v in series.tolist()
             ]
-    return {
-        "columns": [str(c) for c in df.columns],
-        "dtypes": dtypes,
-        "data": columns_data,
-        "index": _serialize_index(df.index),
-    }
+    return _NZSerializedTable(
+        columns=[str(c) for c in df.columns],
+        dtypes=dtypes,
+        data=columns_data,
+        index=_serialize_index(df.index),
+    )
 
 
 def _deserialize_microdataframe(value: Any, weight_column: str) -> MicroDataFrame:
@@ -670,6 +835,8 @@ def _deserialize_microdataframe(value: Any, weight_column: str) -> MicroDataFram
         if weight_column in value.columns:
             return MicroDataFrame(value, weights=weight_column)
         return MicroDataFrame(value)
+    if isinstance(value, _NZSerializedTable):
+        value = value.model_dump()
     if not isinstance(value, dict) or not {"columns", "dtypes", "data"} <= set(value):
         raise ValueError(
             "Serialized New Zealand entity table must contain 'columns', "
@@ -685,11 +852,15 @@ def _deserialize_microdataframe(value: Any, weight_column: str) -> MicroDataFram
         if expected_len is None:
             expected_len = len(col_values)
         if isinstance(dtype_spec, dict) and dtype_spec.get("kind") == "category":
+            categories = _validate_json_scalar_categories(dtype_spec["categories"], col)
+            _validate_categorical_values_against_categories(col_values, categories, col)
             cols[col] = pd.Categorical(
                 col_values,
-                categories=dtype_spec["categories"],
+                categories=categories,
                 ordered=bool(dtype_spec.get("ordered", False)),
             )
+        elif isinstance(dtype_spec, dict) and dtype_spec.get("kind") == "datetime":
+            cols[col] = pd.to_datetime(pd.Series(col_values))
         elif dtype_spec == "boolean":
             checked: list[Any] = []
             for item in col_values:
@@ -703,9 +874,28 @@ def _deserialize_microdataframe(value: Any, weight_column: str) -> MicroDataFram
                         f"non-boolean value {item!r}."
                     )
             cols[col] = pd.array(checked, dtype="boolean")
+        elif dtype_spec in ("bool", "bool_"):
+            checked_bools: list[bool] = []
+            for item in col_values:
+                if isinstance(item, bool):
+                    checked_bools.append(item)
+                else:
+                    raise ValueError(
+                        f"Serialized boolean column {col!r} contains "
+                        f"non-boolean value {item!r}."
+                    )
+            cols[col] = pd.Series(checked_bools, dtype=bool)
         elif dtype_spec == "decimal":
             cols[col] = pd.Series(
                 [None if v is None else Decimal(str(v)) for v in col_values],
+                dtype=object,
+            )
+        elif dtype_spec == "date_object":
+            cols[col] = pd.Series(
+                [
+                    None if v is None else datetime.date.fromisoformat(str(v))
+                    for v in col_values
+                ],
                 dtype=object,
             )
         else:
@@ -742,9 +932,49 @@ class NZYearData(YearData):
     def _validate_household(cls, value: Any) -> MicroDataFrame:
         return _deserialize_microdataframe(value, "household_weight")
 
-    @field_serializer("person", "family", "household")
-    def _serialize_entity_table(self, value: MicroDataFrame) -> dict[str, Any]:
-        return _serialize_microdataframe(value)
+    @model_serializer(mode="wrap")
+    def _serialize_year_data(self, handler: Any, info: Any) -> dict[str, Any]:
+        """Serialize entity tables through ``_NZSerializedTable`` so nested
+        ``include`` and ``exclude`` filters apply to table fields natively.
+        """
+        include_spec = info.include
+        exclude_spec = info.exclude
+        out: dict[str, Any] = {}
+        for entity_name in ("person", "family", "household"):
+            if include_spec is not None:
+                if isinstance(include_spec, set) and entity_name not in include_spec:
+                    continue
+                if isinstance(include_spec, dict) and entity_name not in include_spec:
+                    continue
+            if exclude_spec is not None:
+                if isinstance(exclude_spec, set) and entity_name in exclude_spec:
+                    continue
+                if (
+                    isinstance(exclude_spec, dict)
+                    and exclude_spec.get(entity_name) is True
+                ):
+                    continue
+            sub_include: Any = None
+            if isinstance(include_spec, dict) and entity_name in include_spec:
+                nested = include_spec[entity_name]
+                if nested is not True:
+                    sub_include = nested
+            sub_exclude: Any = None
+            if isinstance(exclude_spec, dict) and entity_name in exclude_spec:
+                nested = exclude_spec[entity_name]
+                if nested is not True:
+                    sub_exclude = nested
+            serialized_table = _serialize_microdataframe(getattr(self, entity_name))
+            out[entity_name] = serialized_table.model_dump(
+                mode=info.mode,
+                include=sub_include,
+                exclude=sub_exclude,
+                by_alias=info.by_alias,
+                exclude_unset=info.exclude_unset,
+                exclude_defaults=info.exclude_defaults,
+                exclude_none=info.exclude_none,
+            )
+        return out
 
     @property
     def entity_data(self) -> dict[str, MicroDataFrame]:
@@ -768,9 +998,11 @@ class MicrocosmNewZealandDataset(Dataset):
     data: Optional[NZYearData] = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     policy_period: Optional[int] = None
+    source_file_sha256: Optional[str] = None
 
     _unmanaged_hdf5_content: dict[str, list[str]] = PrivateAttr(default_factory=dict)
 
+    _serialize_subclass_fields: ClassVar[bool] = True
     _TIME_PERIOD_KEY: ClassVar[str] = "_time_period"
     _METADATA_ATTRIBUTE: ClassVar[str] = "policyengine_metadata_json"
     _POLICY_PERIOD_ATTRIBUTE: ClassVar[str] = "policyengine_policy_period"
@@ -781,7 +1013,9 @@ class MicrocosmNewZealandDataset(Dataset):
             raise ValueError(
                 "Cannot load a New Zealand pilot dataset without a filepath."
             )
-        with pd.HDFStore(self.filepath, mode="r") as store:
+        filepath = Path(self.filepath)
+        file_sha256 = _sha256_file(filepath)
+        with pd.HDFStore(filepath, mode="r") as store:
             unmanaged = _inspect_unmanaged_hdf5_content(store)
             if f"/{self._TIME_PERIOD_KEY}" not in store.keys():
                 raise ValueError(
@@ -835,6 +1069,7 @@ class MicrocosmNewZealandDataset(Dataset):
             person, family, household
         )
         self._unmanaged_hdf5_content = unmanaged
+        self.source_file_sha256 = file_sha256
         self.data = NZYearData(
             person=MicroDataFrame(person, weights="person_weight"),
             family=MicroDataFrame(family, weights="family_weight"),
@@ -918,6 +1153,7 @@ class MicrocosmNewZealandDataset(Dataset):
                     bool(self.is_output_dataset),
                 )
             os.replace(tmp_path, filepath)
+            self.source_file_sha256 = _sha256_file(filepath)
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise

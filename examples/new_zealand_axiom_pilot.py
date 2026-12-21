@@ -7,19 +7,22 @@ identified by dataset time period ``2026``).
 
 Requirements (source-only dependencies, not yet on PyPI; currently Python 3.14):
 
-- ``tables`` (PyTables) for pandas HDF5 entity-table I/O
-- ``microcosm-frame[axiom]`` from ``PolicyEngine/microcosm``
-  (``packages/microcosm-frame``)
-- ``axiom-rules-engine`` Python wrapper (``<axiom-rules-engine>/python``) and
-  compiled PyO3 dense extension built with
-  ``maturin build --release --manifest-path <axiom-rules-engine>/python-ext/Cargo.toml``
-- A local checkout of ``TheAxiomFoundation/rulespec-nz`` passed as
-  ``RULESPEC_NZ_ROOT``
+.. code-block:: bash
+
+    pip install tables
+    pip install <microcosm>/packages/microcosm-graph
+    pip install "<microcosm>/packages/microcosm-frame[axiom]"
+    pip install <axiom-rules-engine>/python
+    maturin build --release --manifest-path <axiom-rules-engine>/python-ext/Cargo.toml
+    pip install <axiom-rules-engine>/python-ext/target/wheels/axiom_rules_engine_dense-*.whl
+
+You also need a local checkout of ``TheAxiomFoundation/rulespec-nz`` passed as
+``RULESPEC_NZ_ROOT``.
 
 The output is intentionally in memory (``filepath=None``) so it cannot overwrite
 the input artifact; set a distinct output filepath explicitly before saving.
 
-Usage (inside an environment with the source dependencies installed)::
+Usage (inside the environment prepared above)::
 
     MICROCOSM_NZ_DATASET=.../microcosm_nz_2026.h5 \\
     RULESPEC_NZ_ROOT=.../rulespec-nz \\

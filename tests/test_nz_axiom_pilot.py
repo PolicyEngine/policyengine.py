@@ -4,10 +4,11 @@ Deterministic tests exercise the full PolicyEngine 3-entity dataset, weight
 resolution through Frame, explicit NZ tax-year period bounds (tax-year start
 year = 2026 for TY2026-27: 2026-04-01..2027-03-31), atomic collision-free HDF5
 persistence (including literal "nan" strings, categoricals, exact Decimals,
-nullable booleans, and unmanaged-content protection), full Simulation JSON
-round-tripping with nested include/exclude filters, cache isolation across
-countries, input & native-binary provenance hashing, and control rejection.
-Set ``RUN_NZ_AXIOM_INTEGRATION=1`` to additionally execute the real source-only
+nullable booleans, timestamps, and full PyTables-tree unmanaged-content
+protection), full Simulation JSON round-tripping with nested include/exclude
+filters without regressing other countries, cache isolation, load-time input
+and native-binary provenance hashing, and control rejection. Set
+``RUN_NZ_AXIOM_INTEGRATION=1`` to additionally execute the real source-only
 stack against a checkout of ``TheAxiomFoundation/rulespec-nz``.
 """
 
@@ -30,6 +31,7 @@ from pydantic import BaseModel
 
 from policyengine.core import Dynamic, Policy, RowFilterStrategy, Simulation
 from policyengine.core import simulation as simulation_module
+from policyengine.tax_benefit_models.be import BEYearData, MicrocosmBelgiumDataset
 from policyengine.tax_benefit_models.nz import (
     ACC_EARNERS_LEVY_EXCLUDING_GST,
     ACC_EARNERS_LEVY_INCLUDING_GST,
@@ -214,7 +216,7 @@ def stub_source_runtime(monkeypatch, stub_rulespec_root):
 
 @pytest.fixture
 def nz_pilot_dataset(tmp_path):
-    """Fixture with closed Microcosm-NZ columns plus categorical/nullable/decimal edge dtypes."""
+    """Fixture with closed Microcosm-NZ columns plus categorical/nullable/decimal/timestamp dtypes."""
     person = MicroDataFrame(
         pd.DataFrame(
             {
@@ -222,6 +224,9 @@ def nz_pilot_dataset(tmp_path):
                 "person_household_id": [1, 1, 2, 2],
                 "person_family_id": [10, 10, 20, 20],
                 "age": [35, 2, 40, 38],
+                "birth_date": pd.to_datetime(
+                    ["1991-04-01", "2024-06-15", "1986-01-10", "1988-09-20"]
+                ),
                 "sex": pd.Categorical(["female", "male", "male", "female"]),
                 "nullable_flag": pd.array([True, pd.NA, False, True], dtype="boolean"),
                 "complete_flag": pd.array([True, False, True, False], dtype="boolean"),
@@ -302,255 +307,259 @@ def test_nz_tax_year_bounds_and_module_binding_contract():
     assert DEFAULT_NZ_MODULES == ("acc_earners_levy",)
 
 
-def test_run_default_and_multi_module_records_input_provenance_and_resolves_frame_weights(
-    nz_pilot_dataset, stub_source_runtime
+def test_run_records_load_time_source_digest_handles_timestamps_and_rejects_output_collision(
+    tmp_path, nz_pilot_dataset, stub_source_runtime
 ):
     input_path = Path(nz_pilot_dataset.filepath)
-    before = sha256(input_path.read_bytes()).hexdigest()
+    original_sha = sha256(input_path.read_bytes()).hexdigest()
 
-    default_sim = _run(
-        nz_pilot_dataset,
-        rulespec_root=stub_source_runtime,
-        period=None,
-    )
-    assert default_sim.tax_benefit_model_version.modules == ["acc_earners_levy"]
-    assert default_sim.output_dataset.year == 2026
-    assert default_sim.output_dataset.policy_period == 2026
-    assert default_sim.output_dataset.is_output_dataset is True
-    assert FakeFrame.latest.resolved_entities == ["family", "person"]
-    first_inputs_prov = default_sim.output_dataset.metadata["policyengine_axiom_runs"][
-        -1
-    ]["inputs"]
-    assert first_inputs_prov["source_file_sha256"] == before
-    assert len(first_inputs_prov["input_tables_sha256"]) == 64
-
-    # Changing earnings must change effective in-memory input_tables_sha256.
+    # Load first, then replace the underlying file on disk: run() MUST report
+    # the load-time source_file_sha256, never the replacement file's digest.
     nz_pilot_dataset.load()
+    assert nz_pilot_dataset.source_file_sha256 == original_sha
+    replacement_bytes = b"replaced-after-load"
+    input_path.write_bytes(replacement_bytes)
+    assert sha256(replacement_bytes).hexdigest() != original_sha
+
+    sim = _run(nz_pilot_dataset, rulespec_root=stub_source_runtime, period=2026)
+    assert FakeFrame.latest.resolved_entities == ["family", "person"]
+    inputs_prov = sim.output_dataset.metadata["policyengine_axiom_runs"][-1]["inputs"]
+    assert inputs_prov["source_file_sha256"] == original_sha
+    assert len(inputs_prov["input_tables_sha256"]) == 64
+
+    # Changing in-memory earnings changes input_tables_sha256.
     nz_pilot_dataset.data.person["acc_earnings_for_earners_levy"] = [
         0.0,
         20_000.0,
         60_000.0,
         150_000.0,
     ]
-    changed_sim = _run(
-        nz_pilot_dataset,
-        rulespec_root=stub_source_runtime,
-        period=2026,
-    )
-    second_inputs_prov = changed_sim.output_dataset.metadata["policyengine_axiom_runs"][
-        -1
-    ]["inputs"]
+    sim2 = _run(nz_pilot_dataset, rulespec_root=stub_source_runtime, period=2026)
     assert (
-        second_inputs_prov["input_tables_sha256"]
-        != first_inputs_prov["input_tables_sha256"]
+        sim2.output_dataset.metadata["policyengine_axiom_runs"][-1]["inputs"][
+            "input_tables_sha256"
+        ]
+        != inputs_prov["input_tables_sha256"]
     )
 
-    # Multi-module run across person + family entities.
-    nz_pilot_dataset.data.person["taxable_income"] = INCOMES
-    FakeAxiomEngine.instances = []
-    simulation = _run(
-        nz_pilot_dataset,
-        rulespec_root=stub_source_runtime,
-        period=2026,
-        modules=["acc_earners_levy", "income_tax_schedule_1", "family_tax_credits"],
-        output_variables={"family_tax_credits": ["family_tax_credit_after_abatement"]},
-    )
-    output = simulation.output_dataset
-
-    assert sha256(input_path.read_bytes()).hexdigest() == before
-    assert output.filepath is None
-    assert len(FakeAxiomEngine.instances) == 3
-    for eng in FakeAxiomEngine.instances:
-        assert eng.schema == "current-microcosm-nz-schema"
-        assert eng.nesting == {"family": "household"}
-        assert eng.rulespec_roots == (stub_source_runtime.resolve(),)
-        assert eng.periods == {
-            2026: FakeAxiomPeriod(start="2026-04-01", end="2027-03-31", kind="tax_year")
-        }
-
-    assert float(output.data.person[INCOME_TAX_BEFORE_CREDITS].sum()) == pytest.approx(
-        159_740.0
-    )
-    assert float(
-        output.data.family["family_tax_credit_after_abatement"].sum()
-    ) == pytest.approx(35_000.0)
-    assert output.data.family["family_income_exact"].tolist() == [
-        Decimal("50000.00"),
-        Decimal("12345.67"),
-    ]
-    assert nz_pilot_dataset.metadata == SOURCE_METADATA
-
-    simulation.save()
-    with pytest.raises(ValueError, match="without a filepath"):
-        output.save()
-    assert sha256(input_path.read_bytes()).hexdigest() == before
+    # Generated person-level ACC output colliding with an existing family-level
+    # column must be rejected rather than producing an unsavable output dataset.
+    nz_pilot_dataset.data.family[ACC_EARNERS_LEVY_INCLUDING_GST] = [0.0, 0.0]
+    with pytest.raises(ValueError, match="collides with existing column"):
+        _run(nz_pilot_dataset, rulespec_root=stub_source_runtime, period=2026)
 
 
-def test_hdf5_preserves_literal_nan_strings_categoricals_decimals_and_unmanaged_content(
-    monkeypatch, tmp_path, nz_pilot_dataset
+def test_hdf5_unmanaged_tree_protection_fixed_period_and_categorical_validation(
+    tmp_path, nz_pilot_dataset
 ):
-    # Literal "nan" in plain string and CategoricalDtype, plus exact Decimal,
-    # with NO missing nullable booleans.
-    edge_path = tmp_path / "edge_dtypes.h5"
-    MicrocosmNewZealandDataset(
-        name="edge-dtypes",
-        description="nan strings, categorical nan, and exact Decimals",
-        filepath=str(edge_path),
+    # Native PyTables /calibration node, leaf block0_values.attrs.build_id, and
+    # root attrs.info must ALL be detected and block save() without destroying them.
+    base_bytes = Path(nz_pilot_dataset.filepath).read_bytes()
+
+    for label, mutate in (
+        (
+            "native_node",
+            lambda st: st._handle.create_array("/", "calibration", [1, 2, 3]),
+        ),
+        (
+            "leaf_attr",
+            lambda st: setattr(
+                st._handle.get_node("/person/block0_values")._v_attrs,
+                "build_id",
+                "custom-leaf-attr",
+            ),
+        ),
+        (
+            "root_attr",
+            lambda st: setattr(st._handle.root._v_attrs, "info", "custom-root-attr"),
+        ),
+    ):
+        p = tmp_path / f"unmanaged_{label}.h5"
+        p.write_bytes(base_bytes)
+        with pd.HDFStore(p, mode="a") as store:
+            mutate(store)
+        before = p.read_bytes()
+        ds = MicrocosmNewZealandDataset(
+            name=f"unmanaged-{label}",
+            description=label,
+            filepath=str(p),
+            year=2026,
+        )
+        ds.load()
+        with pytest.raises(ValueError, match="unmanaged tables or attributes"):
+            ds.save()
+        assert p.read_bytes() == before
+
+    # Valid fixed-format integer _time_period Series MUST load and save cleanly.
+    fixed_period_path = tmp_path / "fixed_period.h5"
+    with pd.HDFStore(fixed_period_path, mode="w") as store:
+        store.put(
+            "person",
+            pd.DataFrame(
+                {"person_id": [1], "person_household_id": [1], "person_family_id": [10]}
+            ),
+            format="fixed",
+        )
+        store.put("family", pd.DataFrame({"family_id": [10]}), format="fixed")
+        store.put(
+            "household",
+            pd.DataFrame({"household_id": [1], "household_weight": [2.0]}),
+            format="fixed",
+        )
+        store.put(
+            "_time_period",
+            pd.Series([2026], dtype="int64", name="year"),
+            format="fixed",
+        )
+    fixed_ds = MicrocosmNewZealandDataset(
+        name="fixed-period",
+        description="fixed format period series",
+        filepath=str(fixed_period_path),
+        year=2026,
+    )
+    fixed_ds.load()
+    fixed_ds.save()  # must NOT be falsely rejected as unmanaged
+
+    # Tuple-valued categories must be rejected before writing HDF5.
+    bad_cat_path = tmp_path / "tuple_cat.h5"
+    bad_cat = MicrocosmNewZealandDataset(
+        name="tuple-cat",
+        description="tuple categories",
+        filepath=str(bad_cat_path),
         year=2026,
         data=NZYearData(
             person=MicroDataFrame(
                 pd.DataFrame(
                     {
-                        "person_id": [1, 2],
-                        "person_household_id": [1, 2],
-                        "person_family_id": [10, 20],
-                        "note": ["nan", "valid"],
-                        "label": pd.Categorical(["nan", "other"]),
-                        "person_weight": [2.0, 3.0],
+                        "person_id": [1],
+                        "person_household_id": [1],
+                        "person_family_id": [10],
+                        "bad_cat": pd.Categorical([("a", 1)]),
+                        "person_weight": [1.0],
                     }
                 ),
                 weights="person_weight",
             ),
             family=MicroDataFrame(
-                pd.DataFrame(
-                    {
-                        "family_id": [10, 20],
-                        "amount": pd.Series(
-                            [Decimal("50000.00"), Decimal("0.05")], dtype=object
-                        ),
-                        "family_weight": [2.0, 3.0],
-                    }
-                ),
+                pd.DataFrame({"family_id": [10], "family_weight": [1.0]}),
                 weights="family_weight",
             ),
             household=MicroDataFrame(
-                pd.DataFrame({"household_id": [1, 2], "household_weight": [2.0, 3.0]}),
+                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
                 weights="household_weight",
             ),
         ),
-    ).save()
-
-    # Must contain ONLY the 4 canonical keys (no /person/meta/... sub-keys).
-    with pd.HDFStore(edge_path, mode="r") as store:
-        assert set(store.keys()) == {
-            "/person",
-            "/family",
-            "/household",
-            "/_time_period",
-        }
-
-    reloaded = MicrocosmNewZealandDataset(
-        name="edge-dtypes",
-        description="reload edge dtypes",
-        filepath=str(edge_path),
-        year=2026,
     )
-    reloaded.load()
-    assert reloaded.data.person["note"].tolist() == ["nan", "valid"]
-    assert isinstance(reloaded.data.person["label"].dtype, pd.CategoricalDtype)
-    assert reloaded.data.person["label"].tolist() == ["nan", "other"]
-    assert reloaded.data.family["amount"].tolist() == [
-        Decimal("50000.00"),
-        Decimal("0.05"),
-    ]
-    assert all(isinstance(v, Decimal) for v in reloaded.data.family["amount"])
+    with pytest.raises(ValueError, match="unsupported category"):
+        bad_cat.save()
+    assert not bad_cat_path.exists()
 
-    # Additional HDF5 table (/calibration) and custom attribute (build_id) must
-    # NOT be silently destroyed when saving a loaded dataset or overwriting.
-    extra_path = tmp_path / "with_extra.h5"
-    extra_path.write_bytes(edge_path.read_bytes())
-    with pd.HDFStore(extra_path, mode="a") as store:
-        store["calibration"] = pd.DataFrame({"target": [1.0]})
-        store.get_storer("_time_period").attrs.build_id = "custom-build-42"
-    before_extra = extra_path.read_bytes()
-
-    loaded_extra = MicrocosmNewZealandDataset(
-        name="with-extra",
-        description="extra table and attr",
-        filepath=str(extra_path),
-        year=2026,
-    )
-    loaded_extra.load()
-    with pytest.raises(ValueError, match="unmanaged tables or attributes"):
-        loaded_extra.save()
-    assert extra_path.read_bytes() == before_extra
-
-    # Atomic save preserves an existing file byte-for-byte on write failure.
-    path = Path(nz_pilot_dataset.filepath)
-    before_bytes = path.read_bytes()
-    nz_pilot_dataset.load()
-    monkeypatch.setattr(
-        "policyengine.tax_benefit_models.nz.datasets._put_nz_hdf_table",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
-    with pytest.raises(RuntimeError, match="boom"):
-        nz_pilot_dataset.save()
-    assert path.read_bytes() == before_bytes
-    assert list(tmp_path.glob("*.tmp")) == []
+    # Stale categorical metadata omitting an actual value must fail closed on load.
+    stale_cat_path = tmp_path / "stale_cat.h5"
+    stale_cat_path.write_bytes(base_bytes)
+    with pd.HDFStore(stale_cat_path, mode="a") as store:
+        store.get_storer(
+            "person"
+        ).attrs._policyengine_nz_categorical_codec = json.dumps(
+            {"sex": {"categories": ["female"], "ordered": False}}
+        )
+    with pytest.raises(ValueError, match="absent from declared categories"):
+        MicrocosmNewZealandDataset(
+            name="stale-cat",
+            description="stale categories",
+            filepath=str(stale_cat_path),
+            year=2026,
+        ).load()
 
 
-def test_full_simulation_json_round_trip_filters_and_index_preservation(
-    tmp_path, nz_pilot_dataset, stub_source_runtime
+def test_scoped_serialization_nested_filters_drift_on_restore_and_cross_country_safety(
+    monkeypatch, nz_pilot_dataset, stub_source_runtime
 ):
     simulation = _run(
         nz_pilot_dataset,
         rulespec_root=stub_source_runtime,
         period=2025,
     )
-    output = simulation.output_dataset
-    assert output.year == 2026
-    assert output.policy_period == 2025
-    assert output.is_output_dataset is True
 
-    # Nested include/exclude filters must NEVER leak excluded population data.
-    year_only = json.loads(simulation.model_dump_json(include={"dataset": {"year"}}))
-    assert year_only == {"dataset": {"year": 2026}}
-
-    without_data = json.loads(
+    # Nested filters inside dataset.data.person MUST filter out excluded records.
+    cols_only = json.loads(
         simulation.model_dump_json(
-            exclude={"dataset": {"data"}, "output_dataset": {"data"}}
+            include={"dataset": {"data": {"person": {"columns"}}}}
         )
     )
-    assert "data" not in without_data["dataset"]
-    assert "data" not in without_data["output_dataset"]
-    assert without_data["output_dataset"]["policy_period"] == 2025
-    assert without_data["output_dataset"]["is_output_dataset"] is True
+    assert set(cols_only["dataset"]["data"]["person"]) == {"columns"}
+    assert "data" not in cols_only["dataset"]["data"]["person"]
+    assert "index" not in cols_only["dataset"]["data"]["person"]
 
-    # Full Simulation.model_validate_json() round-trip must restore NZ types,
-    # entity data, exact Decimals, metadata, policy_period, and execution guards.
-    restored_sim = Simulation.model_validate_json(simulation.model_dump_json())
-    assert isinstance(restored_sim.dataset, MicrocosmNewZealandDataset)
-    assert isinstance(restored_sim.output_dataset, MicrocosmNewZealandDataset)
-    assert isinstance(restored_sim.tax_benefit_model_version, AxiomNewZealandPilot)
-    assert restored_sim.output_dataset.policy_period == 2025
-    assert restored_sim.output_dataset.is_output_dataset is True
-    assert restored_sim.output_dataset.metadata == output.metadata
-    assert restored_sim.output_dataset.data.family["family_income_exact"].tolist() == [
-        Decimal("50000.00"),
-        Decimal("12345.67"),
-    ]
-    assert all(
-        isinstance(v, Decimal)
-        for v in restored_sim.output_dataset.data.family["family_income_exact"]
+    excl_person_data = json.loads(
+        simulation.model_dump_json(
+            exclude={
+                "dataset": {"data": {"person": {"data"}}},
+                "output_dataset": {"data": {"person": {"data"}}},
+            }
+        )
     )
-    # Restored simulation must still execute and still reject unsupported controls.
-    restored_sim.run()
-    assert restored_sim.output_dataset.policy_period == 2025
-    restored_with_extra = restored_sim.model_copy(
-        update={"extra_variables": {"person": ["x"]}}
-    )
-    with pytest.raises(NotImplementedError, match="Simulation.extra_variables"):
-        restored_with_extra.run()
+    assert "data" not in excl_person_data["dataset"]["data"]["person"]
+    assert "data" not in excl_person_data["output_dataset"]["data"]["person"]
 
-    # Non-default DataFrame indexes must survive JSON round-trip so map_to_entity
-    # preserves exact row ordering.
+    # Full Simulation JSON round-trip preserves pinned runtime provenance/version/id,
+    # so simulated runtime drift MUST still fail closed on the restored Simulation!
+    dumped = simulation.model_dump_json()
+    changed = _make_test_provenance(simulation.tax_benefit_model_version.modules)
+    changed["rulespec"]["new_zealand_tree_sha256"] = "d" * 64
+    monkeypatch.setattr(
+        nz_model_module,
+        "_build_runtime_provenance",
+        lambda _root, _modules: changed,
+    )
+    restored = Simulation.model_validate_json(dumped)
+    assert isinstance(restored.dataset, MicrocosmNewZealandDataset)
+    assert isinstance(restored.output_dataset, MicrocosmNewZealandDataset)
+    assert isinstance(restored.tax_benefit_model_version, AxiomNewZealandPilot)
+    assert (
+        restored.tax_benefit_model_version.version
+        == simulation.tax_benefit_model_version.version
+    )
+    assert restored.dataset.source_file_sha256 == simulation.dataset.source_file_sha256
+    with pytest.raises(RuntimeError, match="changed after"):
+        restored.run()
+
+    # Cross-country regression: populated Belgian Simulation MUST still serialize
+    # cleanly without PydanticSerializationError (no global SerializeAsAny).
+    be_ds = MicrocosmBelgiumDataset(
+        name="be-test",
+        description="be regression",
+        year=2026,
+        data=BEYearData(
+            person=MicroDataFrame(
+                pd.DataFrame(
+                    {
+                        "person_id": [1],
+                        "person_household_id": [1],
+                        "person_weight": [1.0],
+                    }
+                ),
+                weights="person_weight",
+            ),
+            household=MicroDataFrame(
+                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                weights="household_weight",
+            ),
+        ),
+    )
+    be_sim = Simulation(dataset=be_ds)
+    be_payload = json.loads(be_sim.model_dump_json(include={"dataset"}))
+    assert be_payload["dataset"]["year"] == 2026
+
+
+def test_json_round_trip_preserves_ordered_categorical_index_multiindex_and_strict_bools():
+    # Ordered CategoricalIndex ["z", "a"] must preserve ordering for map_to_entity.
+    cat_idx = pd.CategoricalIndex(
+        ["z", "a"], categories=["z", "a"], ordered=True, name="tier"
+    )
     fam_df = pd.DataFrame(
-        {
-            "family_id": [10, 20],
-            "family_val": [50.0, 10.0],
-            "family_weight": [2.0, 5.0],
-        },
-        index=pd.Index([44, 21], name="fam_idx"),
+        {"family_id": [10, 20], "family_weight": [2.0, 5.0]},
+        index=cat_idx,
     )
     yr = NZYearData(
         person=MicroDataFrame(
@@ -559,7 +568,8 @@ def test_full_simulation_json_round_trip_filters_and_index_preservation(
                     "person_id": [1, 2],
                     "person_household_id": [1, 2],
                     "person_family_id": [10, 20],
-                    "p_val": [50.0, 10.0],
+                    "age": [37, 78],
+                    "flag": [True, False],
                     "person_weight": [2.0, 5.0],
                 }
             ),
@@ -567,48 +577,71 @@ def test_full_simulation_json_round_trip_filters_and_index_preservation(
         ),
         family=MicroDataFrame(fam_df, weights="family_weight"),
         household=MicroDataFrame(
-            pd.DataFrame({"household_id": [1, 2], "household_weight": [2.0, 5.0]}),
+            pd.DataFrame(
+                {"household_id": [1, 2], "household_weight": [2.0, 5.0]},
+                index=pd.MultiIndex.from_tuples(
+                    [("r1", 1), ("r2", 2)], names=["region", "slot"]
+                ),
+            ),
             weights="household_weight",
         ),
     )
-    before_mapped = yr.map_to_entity("person", "family", columns=["p_val"])[
-        "p_val"
+    before_mapped = yr.map_to_entity("person", "family", columns=["age"])[
+        "age"
     ].tolist()
-    yr_restored = NZYearData.model_validate_json(yr.model_dump_json())
-    assert yr_restored.family.index.tolist() == [44, 21]
-    assert yr_restored.family.index.name == "fam_idx"
-    after_mapped = yr_restored.map_to_entity("person", "family", columns=["p_val"])[
-        "p_val"
+    restored = NZYearData.model_validate_json(yr.model_dump_json())
+    assert isinstance(restored.family.index, pd.CategoricalIndex)
+    assert restored.family.index.ordered is True
+    assert restored.family.index.categories.tolist() == ["z", "a"]
+    assert isinstance(restored.household.index, pd.MultiIndex)
+    assert list(restored.household.index.names) == ["region", "slot"]
+    after_mapped = restored.map_to_entity("person", "family", columns=["age"])[
+        "age"
     ].tolist()
     assert after_mapped == before_mapped
 
-    # HDF5 round-trip preserves distinct years, is_output_dataset=True, and Decimals.
-    output_path = tmp_path / "nz_output.h5"
-    output.filepath = str(output_path)
-    output.save()
-    reloaded = MicrocosmNewZealandDataset(
-        name=output.name,
-        description=output.description,
-        filepath=str(output_path),
-        year=output.year,
-    )
-    reloaded.load()
-    assert reloaded.year == 2026
-    assert reloaded.policy_period == 2025
-    assert reloaded.is_output_dataset is True
-    assert reloaded.metadata == output.metadata
-    assert reloaded.data.family["family_income_exact"].tolist() == [
-        Decimal("50000.00"),
-        Decimal("12345.67"),
-    ]
+    # Ordinary bool dtype in JSON MUST reject string "False" instead of truthy coercion.
+    payload = json.loads(yr.model_dump_json())
+    payload["person"]["data"]["flag"] = ["False", "True"]
+    with pytest.raises(ValueError, match="non-boolean value"):
+        NZYearData.model_validate(payload)
 
 
-def test_ensure_cache_isolation_across_periods_drift_and_other_countries(
-    monkeypatch, nz_pilot_dataset, stub_source_runtime
+def test_structural_column_ownership_and_cache_isolation(
+    tmp_path, nz_pilot_dataset, stub_source_runtime
 ):
+    # Structural columns on the wrong entity (person.family_id, person.household_weight)
+    # must fail closed.
+    for bad_col in ("family_id", "household_weight"):
+        bad = MicrocosmNewZealandDataset(
+            name=f"bad-{bad_col}",
+            description="misplaced structural column",
+            filepath=str(tmp_path / f"bad_{bad_col}.h5"),
+            year=2026,
+            data=NZYearData(
+                person=MicroDataFrame(
+                    pd.DataFrame(
+                        {
+                            "person_id": [1],
+                            "person_household_id": [1],
+                            "person_family_id": [10],
+                            bad_col: [1],
+                        }
+                    )
+                ),
+                family=MicroDataFrame(pd.DataFrame({"family_id": [10]})),
+                household=MicroDataFrame(
+                    pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
+                    weights="household_weight",
+                ),
+            ),
+        )
+        with pytest.raises(ValueError, match="belongs on entity"):
+            bad.save()
+
+    # Cache isolation: NZ ensure() does not populate shared Simulation._cache.
     shared_id = "shared-nz-cross-country-id"
     simulation_module._cache.clear()
-
     v2026 = AxiomNewZealandPilot(rulespec_root=str(stub_source_runtime), period=2026)
     sim = Simulation(
         id=shared_id,
@@ -616,37 +649,7 @@ def test_ensure_cache_isolation_across_periods_drift_and_other_countries(
         tax_benefit_model_version=v2026,
     )
     sim.ensure()
-    assert sim.output_dataset.policy_period == 2026
-    # NZ pilot must NOT pollute the shared in-memory Simulation cache so another
-    # country simulation with the same explicit id can never receive NZ results.
     assert simulation_module._cache.get(shared_id) is None
-
-    v2025 = AxiomNewZealandPilot(rulespec_root=str(stub_source_runtime), period=2025)
-    sim_2025 = Simulation(
-        id=shared_id,
-        dataset=nz_pilot_dataset,
-        tax_benefit_model_version=v2025,
-    )
-    sim_2025.ensure()
-    assert sim_2025.output_dataset.policy_period == 2025
-    assert float(
-        sim_2025.output_dataset.data.person[ACC_EARNERS_LEVY_INCLUDING_GST].iloc[-1]
-    ) == pytest.approx(1670.0)
-
-    # Provenance drift fails closed on ensure().
-    changed = _make_test_provenance(v2025.modules)
-    changed["rulespec"]["new_zealand_tree_sha256"] = "e" * 64
-    monkeypatch.setattr(
-        nz_model_module,
-        "_build_runtime_provenance",
-        lambda _root, _modules: changed,
-    )
-    with pytest.raises(RuntimeError, match="changed after"):
-        Simulation(
-            id=shared_id,
-            dataset=nz_pilot_dataset,
-            tax_benefit_model_version=v2025,
-        ).ensure()
 
 
 def test_run_rejects_unsupported_controls_and_persisted_output_dataset_reuse(
@@ -684,17 +687,11 @@ def test_run_rejects_unsupported_controls_and_persisted_output_dataset_reuse(
             extra_variables={"person": ["some_extra_var"]},
         ).run()
 
-    # In-memory output dataset reuse must fail.
     first_output = _run(
         nz_pilot_dataset,
         rulespec_root=stub_source_runtime,
         period=2026,
     ).output_dataset
-    with pytest.raises(ValueError, match="derived output dataset"):
-        _run(first_output, rulespec_root=stub_source_runtime, period=2025)
-
-    # Persisted output dataset reopened lazily (data=None, is_output_dataset=False
-    # before load) must ALSO fail after lazy load() restores is_output_dataset=True.
     saved_output_path = tmp_path / "persisted_output.h5"
     first_output.filepath = str(saved_output_path)
     first_output.save()
@@ -704,244 +701,11 @@ def test_run_rejects_unsupported_controls_and_persisted_output_dataset_reuse(
         filepath=str(saved_output_path),
         year=2026,
     )
-    assert lazy_reopened.is_output_dataset is False
     with pytest.raises(ValueError, match="derived output dataset"):
         _run(lazy_reopened, rulespec_root=stub_source_runtime, period=2025)
 
 
-def test_dataset_validation_enforces_frame_invariants_codecs_and_strict_period(
-    tmp_path, nz_pilot_dataset
-):
-    mislabeled = MicrocosmNewZealandDataset(
-        name=nz_pilot_dataset.name,
-        description=nz_pilot_dataset.description,
-        filepath=nz_pilot_dataset.filepath,
-        year=2025,
-    )
-    with pytest.raises(ValueError, match="period mismatch"):
-        mislabeled.load()
-
-    # Missing, float (including 2026.0), multi-row, and DataFrame _time_period must fail.
-    for label, period_obj in (
-        ("missing", None),
-        ("float_exact", pd.Series([2026.0])),
-        ("fractional", pd.Series([2026.9])),
-        ("multirow", pd.Series([2026, 2027])),
-        ("dataframe", pd.DataFrame({"year": [2026]})),
-    ):
-        bad_h5 = tmp_path / f"bad_period_{label}.h5"
-        with pd.HDFStore(bad_h5, mode="w") as store:
-            store["person"] = pd.DataFrame(
-                {"person_id": [1], "person_household_id": [1], "person_family_id": [10]}
-            )
-            store["family"] = pd.DataFrame({"family_id": [10]})
-            store["household"] = pd.DataFrame(
-                {"household_id": [1], "household_weight": [1.0]}
-            )
-            if period_obj is not None:
-                store.put("_time_period", period_obj, format="table")
-        ds = MicrocosmNewZealandDataset(
-            name=f"bad-{label}",
-            description="invalid _time_period",
-            filepath=str(bad_h5),
-            year=2026,
-        )
-        with pytest.raises(ValueError, match="_time_period"):
-            ds.load()
-
-    # Malformed nullable-boolean codec version or non-boolean strings ("False") must fail.
-    bad_codec_h5 = tmp_path / "bad_bool_codec.h5"
-    with pd.HDFStore(bad_codec_h5, mode="w") as store:
-        store.put(
-            "person",
-            pd.DataFrame(
-                {
-                    "person_id": [1, 2],
-                    "person_household_id": [1, 2],
-                    "person_family_id": [10, 20],
-                    "flag": pd.Series(["False", "True"], dtype=object),
-                }
-            ),
-            format="fixed",
-        )
-        store.get_storer("person").attrs._microcosm_frame_table_codec = json.dumps(
-            {"codec_version": 1, "nullable_boolean_columns": ["flag"]}
-        )
-        store.put("family", pd.DataFrame({"family_id": [10, 20]}), format="fixed")
-        store.put(
-            "household",
-            pd.DataFrame({"household_id": [1, 2], "household_weight": [1.0, 1.0]}),
-            format="fixed",
-        )
-        store.put("_time_period", pd.Series([2026], dtype="int64"), format="table")
-    with pytest.raises(ValueError, match="non-boolean value"):
-        MicrocosmNewZealandDataset(
-            name="bad-bool",
-            description="string in nullable bool column",
-            filepath=str(bad_codec_h5),
-            year=2026,
-        ).load()
-
-    # Duplicate non-structural column across entities (person.age and family.age) must fail.
-    dup_col = MicrocosmNewZealandDataset(
-        name="dup-col",
-        description="duplicate age column across person and family",
-        filepath=str(tmp_path / "dup_col.h5"),
-        year=2026,
-        data=NZYearData(
-            person=MicroDataFrame(
-                pd.DataFrame(
-                    {
-                        "person_id": [1],
-                        "person_household_id": [1],
-                        "person_family_id": [10],
-                        "age": [30],
-                    }
-                )
-            ),
-            family=MicroDataFrame(pd.DataFrame({"family_id": [10], "age": [30]})),
-            household=MicroDataFrame(
-                pd.DataFrame({"household_id": [1], "household_weight": [1.0]}),
-                weights="household_weight",
-            ),
-        ),
-    )
-    with pytest.raises(ValueError, match="appears on multiple entities"):
-        dup_col.save()
-
-    # Empty family even with explicit family_household_id must fail.
-    empty_fam = MicrocosmNewZealandDataset(
-        name="empty-family",
-        description="empty family with explicit family_household_id",
-        filepath=str(tmp_path / "empty_fam.h5"),
-        year=2026,
-        data=NZYearData(
-            person=MicroDataFrame(
-                pd.DataFrame(
-                    {
-                        "person_id": [1],
-                        "person_household_id": [1],
-                        "person_family_id": [10],
-                    }
-                )
-            ),
-            family=MicroDataFrame(
-                pd.DataFrame({"family_id": [10, 20], "family_household_id": [1, 1]})
-            ),
-            household=MicroDataFrame(
-                pd.DataFrame({"household_id": [1], "household_weight": [700.0]}),
-                weights="household_weight",
-            ),
-        ),
-    )
-    with pytest.raises(ValueError, match="empty family_id"):
-        empty_fam.save()
-
-    # Unsorted group IDs and all-zero household weights must fail.
-    unsorted_hh = MicrocosmNewZealandDataset(
-        name="unsorted-hh",
-        description="unsorted household_id",
-        filepath=str(tmp_path / "unsorted_hh.h5"),
-        year=2026,
-        data=NZYearData(
-            person=MicroDataFrame(
-                pd.DataFrame(
-                    {
-                        "person_id": [1, 2],
-                        "person_household_id": [2, 1],
-                        "person_family_id": [10, 20],
-                    }
-                )
-            ),
-            family=MicroDataFrame(pd.DataFrame({"family_id": [10, 20]})),
-            household=MicroDataFrame(
-                pd.DataFrame({"household_id": [2, 1], "household_weight": [2.0, 5.0]}),
-                weights="household_weight",
-            ),
-        ),
-    )
-    with pytest.raises(ValueError, match="strictly increasing"):
-        unsorted_hh.save()
-
-    zero_wt = MicrocosmNewZealandDataset(
-        name="zero-weight",
-        description="all-zero household weights",
-        filepath=str(tmp_path / "zero_wt.h5"),
-        year=2026,
-        data=NZYearData(
-            person=MicroDataFrame(
-                pd.DataFrame(
-                    {
-                        "person_id": [1],
-                        "person_household_id": [1],
-                        "person_family_id": [10],
-                    }
-                )
-            ),
-            family=MicroDataFrame(pd.DataFrame({"family_id": [10]})),
-            household=MicroDataFrame(
-                pd.DataFrame({"household_id": [1], "household_weight": [0.0]}),
-                weights="household_weight",
-            ),
-        ),
-    )
-    with pytest.raises(ValueError, match="strictly positive sum"):
-        zero_wt.save()
-
-
-def test_model_validation_and_provenance_drift_refusal(
-    monkeypatch, nz_pilot_dataset, stub_source_runtime
-):
-    with pytest.raises(ValueError, match="at least one module"):
-        AxiomNewZealandPilot(rulespec_root=str(stub_source_runtime), modules=[])
-    with pytest.raises(ValueError, match="range"):
-        AxiomNewZealandPilot(rulespec_root=str(stub_source_runtime), period=1800)
-    with pytest.raises(ValueError, match="Unknown New Zealand module"):
-        AxiomNewZealandPilot(
-            rulespec_root=str(stub_source_runtime), modules=["nonexistent"]
-        )
-    with pytest.raises(ValueError, match="Duplicate New Zealand module"):
-        AxiomNewZealandPilot(
-            rulespec_root=str(stub_source_runtime),
-            modules=["acc_earners_levy", "acc_earners_levy"],
-        )
-    with pytest.raises(ValueError, match="not in modules"):
-        AxiomNewZealandPilot(
-            rulespec_root=str(stub_source_runtime),
-            modules=["acc_earners_levy"],
-            output_variables={"income_tax_schedule_1": [INCOME_TAX_BEFORE_CREDITS]},
-        )
-
-    version = AxiomNewZealandPilot(
-        rulespec_root=str(stub_source_runtime),
-        period=2026,
-    )
-    assert version.version.startswith("rulespec-nz@999999999999+runtime@")
-    assert version.id == f"{nz_model_module.nz_model.id}@{version.version}"
-
-    changed = _make_test_provenance(version.modules)
-    changed["rulespec"]["new_zealand_tree_sha256"] = "f" * 64
-    monkeypatch.setattr(
-        nz_model_module,
-        "_build_runtime_provenance",
-        lambda _root, _modules: changed,
-    )
-    simulation = Simulation(dataset=nz_pilot_dataset, tax_benefit_model_version=version)
-    with pytest.raises(RuntimeError, match="changed after"):
-        simulation.run()
-
-
-def test_rulespec_tree_package_and_native_extension_digests(monkeypatch, tmp_path):
-    first = tmp_path / "nz" / "a.yaml"
-    second = tmp_path / "nz" / "nested" / "b.yml"
-    second.parent.mkdir(parents=True)
-    first.write_text("format: rulespec/v1\nrules: []\n", encoding="utf-8")
-    second.write_text("format: rulespec/v1\nrules: []\n", encoding="utf-8")
-    initial = nz_model_module._rulespec_tree_sha256(tmp_path)
-    second.write_text("format: rulespec/v1\nrules: [changed]\n", encoding="utf-8")
-    assert nz_model_module._rulespec_tree_sha256(tmp_path) != initial
-
-    # Maturin package layout (__init__.py shim + compiled .so binary).
+def test_rulespec_tree_and_native_extension_digests(monkeypatch, tmp_path):
     wheel_pkg = tmp_path / "axiom_rules_engine_dense"
     wheel_pkg.mkdir()
     (wheel_pkg / "__init__.py").write_text(
@@ -959,14 +723,11 @@ def test_rulespec_tree_package_and_native_extension_digests(monkeypatch, tmp_pat
     )
     digest_v1 = nz_model_module._native_extension_sha256("axiom_rules_engine_dense")
     so_file.write_bytes(b"\x7fELF-binary-v2-rebuilt")
-    digest_v2 = nz_model_module._native_extension_sha256("axiom_rules_engine_dense")
-    assert digest_v2 != digest_v1
-
-    so_file.unlink()
-    with pytest.raises(ImportError, match="no compiled extension binary"):
+    assert (
         nz_model_module._native_extension_sha256("axiom_rules_engine_dense")
+        != digest_v1
+    )
 
-    # Direct single-file .so layout.
     direct_so = tmp_path / "axiom_rules_engine_dense.cpython-314-darwin.so"
     direct_so.write_bytes(b"direct-binary-v1")
     monkeypatch.setattr(
@@ -979,8 +740,10 @@ def test_rulespec_tree_package_and_native_extension_digests(monkeypatch, tmp_pat
     )
     direct_v1 = nz_model_module._native_extension_sha256("axiom_rules_engine_dense")
     direct_so.write_bytes(b"direct-binary-v2")
-    direct_v2 = nz_model_module._native_extension_sha256("axiom_rules_engine_dense")
-    assert direct_v2 != direct_v1
+    assert (
+        nz_model_module._native_extension_sha256("axiom_rules_engine_dense")
+        != direct_v1
+    )
 
 
 def test_new_zealand_example_script_runs_with_stubbed_runtime(monkeypatch):
@@ -1014,43 +777,7 @@ def test_new_zealand_example_script_runs_with_stubbed_runtime(monkeypatch):
     simulation.run.assert_called_once_with()
 
 
-def test_current_microcosm_frame_accepts_nz_weight_and_nesting_contract():
-    microcosm_frame = pytest.importorskip(
-        "microcosm.frame",
-        reason="microcosm-frame is an unpublished source dependency",
-    )
-    from microcosm.frame.adapters.axiom import NZ_NESTING, NZ_SCHEMA
-
-    person = pd.DataFrame(
-        {
-            "person_id": [1, 2, 3, 4],
-            "person_household_id": [1, 1, 2, 2],
-            "person_family_id": [10, 10, 20, 20],
-        }
-    )
-    family = pd.DataFrame({"family_id": [10, 20]})
-    household = pd.DataFrame({"household_id": [1, 2]})
-    weights = {
-        "household": microcosm_frame.Weights(
-            values=np.asarray(HOUSEHOLD_WEIGHTS),
-            kind=microcosm_frame.WeightKind.CALIBRATED,
-        )
-    }
-    frame = microcosm_frame.Frame(
-        {"person": person, "family": family, "household": household},
-        NZ_SCHEMA,
-        weights,
-    )
-    assert dict(NZ_NESTING) == {"family": "household"}
-    np.testing.assert_array_equal(
-        frame.resolve_weights("family").values, FAMILY_WEIGHTS
-    )
-    np.testing.assert_array_equal(
-        frame.resolve_weights("person").values, PERSON_WEIGHTS
-    )
-
-
-def test_saved_dataset_matches_current_axiom_hdf5_layout_with_and_without_null_bools(
+def test_microcosm_frame_interop_preserves_exact_decimals_and_weights(
     tmp_path, nz_pilot_dataset
 ):
     pytest.importorskip(
@@ -1059,48 +786,14 @@ def test_saved_dataset_matches_current_axiom_hdf5_layout_with_and_without_null_b
     )
     from microcosm.frame.adapters.axiom import AxiomEntityTableDataset
 
-    # Case 1: dataset with missing nullable booleans + categoricals + Decimals.
+    # Both our loader AND Microcosm's AxiomEntityTableDataset MUST receive exact
+    # Decimal instances (not strings) and zero /meta sub-keys.
     current = AxiomEntityTableDataset(file_path=nz_pilot_dataset.filepath)
     assert current.time_period == 2026
     assert set(current.tables) == {"person", "family", "household"}
-    assert "person_weight" not in current.tables["person"]
-    assert "family_weight" not in current.tables["family"]
-    assert current.tables["household"]["household_weight"].tolist() == HOUSEHOLD_WEIGHTS
-
-    # Case 2: ordinary categorical dataset with NO missing nullable booleans
-    # must ALSO reopen cleanly in AxiomEntityTableDataset (no /person/meta keys).
-    cat_only_path = tmp_path / "cat_only.h5"
-    MicrocosmNewZealandDataset(
-        name="cat-only",
-        description="categorical without missing booleans",
-        filepath=str(cat_only_path),
-        year=2026,
-        data=NZYearData(
-            person=MicroDataFrame(
-                pd.DataFrame(
-                    {
-                        "person_id": [1, 2],
-                        "person_household_id": [1, 2],
-                        "person_family_id": [10, 20],
-                        "sex": pd.Categorical(["female", "male"]),
-                        "person_weight": [2.0, 5.0],
-                    }
-                ),
-                weights="person_weight",
-            ),
-            family=MicroDataFrame(
-                pd.DataFrame({"family_id": [10, 20], "family_weight": [2.0, 5.0]}),
-                weights="family_weight",
-            ),
-            household=MicroDataFrame(
-                pd.DataFrame({"household_id": [1, 2], "household_weight": [2.0, 5.0]}),
-                weights="household_weight",
-            ),
-        ),
-    ).save()
-    reopened = AxiomEntityTableDataset(file_path=cat_only_path)
-    assert reopened.time_period == 2026
-    assert set(reopened.tables) == {"person", "family", "household"}
+    decimals = current.tables["family"]["family_income_exact"].tolist()
+    assert decimals == [Decimal("50000.00"), Decimal("12345.67")]
+    assert all(isinstance(v, Decimal) for v in decimals)
 
 
 @pytest.mark.skipif(

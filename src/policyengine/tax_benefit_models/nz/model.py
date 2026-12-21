@@ -255,9 +255,15 @@ def _input_tables_sha256(
 ) -> str:
     """Hash effective in-memory input tables deterministically for run provenance."""
     payload = {
-        "person": _serialize_microdataframe(MicroDataFrame(person)),
-        "family": _serialize_microdataframe(MicroDataFrame(family)),
-        "household": _serialize_microdataframe(MicroDataFrame(household)),
+        "person": _serialize_microdataframe(MicroDataFrame(person)).model_dump(
+            mode="json"
+        ),
+        "family": _serialize_microdataframe(MicroDataFrame(family)).model_dump(
+            mode="json"
+        ),
+        "household": _serialize_microdataframe(MicroDataFrame(household)).model_dump(
+            mode="json"
+        ),
     }
     canonical = json.dumps(
         payload,
@@ -272,6 +278,7 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
     """Multi-module Axiom New Zealand model version over Microcosm-NZ tables."""
 
     country_code: ClassVar[str] = "nz"
+    _serialize_subclass_fields: ClassVar[bool] = True
 
     rulespec_root: str
     period: Optional[int] = None
@@ -279,36 +286,53 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
     output_variables: Optional[dict[str, list[str]]] = None
     runtime_provenance: dict[str, Any]
 
-    def __init__(self, **kwargs: Any) -> None:
-        rulespec_root = Path(kwargs["rulespec_root"]).expanduser().resolve()
-        if kwargs.get("period") is not None:
-            nz_tax_year_bounds(kwargs["period"])
-        raw_modules = list(kwargs.get("modules", DEFAULT_NZ_MODULES))
-        raw_outputs = kwargs.get("output_variables")
+    @model_validator(mode="before")
+    @classmethod
+    def _populate_content_identity(cls, values: Any) -> Any:
+        if not isinstance(values, dict):
+            return values
+        data = dict(values)
+        if "rulespec_root" not in data:
+            return data
+        rulespec_root = Path(data["rulespec_root"]).expanduser().resolve()
+        if data.get("period") is not None:
+            nz_tax_year_bounds(data["period"])
+        raw_modules = list(data.get("modules", DEFAULT_NZ_MODULES))
+        raw_outputs = data.get("output_variables")
         validated_modules, resolved_outputs = _validate_modules_and_outputs(
             raw_modules, raw_outputs
         )
-        runtime_provenance = _build_runtime_provenance(rulespec_root, validated_modules)
-        version = _provenance_version(runtime_provenance)
-        kwargs["rulespec_root"] = str(rulespec_root)
-        kwargs["modules"] = validated_modules
-        kwargs["output_variables"] = resolved_outputs
-        kwargs["runtime_provenance"] = runtime_provenance
-        kwargs["model"] = nz_model
-        kwargs["version"] = version
-        kwargs["id"] = f"{nz_model.id}@{version}"
-        super().__init__(**kwargs)
+        data["rulespec_root"] = str(rulespec_root)
+        data["modules"] = validated_modules
+        data["output_variables"] = resolved_outputs
+        data["model"] = nz_model
 
-    @model_validator(mode="after")
-    def _validate_deserialized_configuration(self) -> "AxiomNewZealandPilot":
-        if self.period is not None:
-            nz_tax_year_bounds(self.period)
-        validated_modules, resolved_outputs = _validate_modules_and_outputs(
-            self.modules, self.output_variables
-        )
-        self.modules = validated_modules
-        self.output_variables = resolved_outputs
-        return self
+        # Preserve pinned runtime_provenance/version/id when deserializing from JSON
+        # so runtime drift is still detected at execution time.
+        if data.get("runtime_provenance") is not None:
+            expected_version = _provenance_version(data["runtime_provenance"])
+            expected_id = f"{nz_model.id}@{expected_version}"
+            if "version" in data and data["version"] != expected_version:
+                raise ValueError(
+                    "Serialized AxiomNewZealandPilot version does not match its "
+                    "runtime_provenance."
+                )
+            if "id" in data and data["id"] != expected_id:
+                raise ValueError(
+                    "Serialized AxiomNewZealandPilot id does not match its "
+                    "runtime_provenance."
+                )
+            data["version"] = expected_version
+            data["id"] = expected_id
+        else:
+            runtime_provenance = _build_runtime_provenance(
+                rulespec_root, validated_modules
+            )
+            version = _provenance_version(runtime_provenance)
+            data["runtime_provenance"] = runtime_provenance
+            data["version"] = version
+            data["id"] = f"{nz_model.id}@{version}"
+        return data
 
     def _assert_runtime_provenance_unchanged(self) -> None:
         current_provenance = _build_runtime_provenance(
@@ -392,11 +416,9 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             pd.DataFrame(dataset.data.household),
         )
 
-        source_file_sha256 = (
-            _sha256_file(Path(dataset.filepath))
-            if dataset.filepath is not None and Path(dataset.filepath).is_file()
-            else None
-        )
+        # Use the source digest captured when the artifact was loaded (never
+        # re-hashing a file on disk that may have been replaced after load).
+        source_file_sha256 = dataset.source_file_sha256
         input_tables_sha256 = _input_tables_sha256(person, family, household)
 
         policy_period = self.period if self.period is not None else dataset.year
@@ -459,7 +481,19 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
                         f"length {len(values)}, expected {len(target_table)} for "
                         f"entity {binding.entity!r}."
                     )
-                target_table[name] = values
+                for other_entity, other_table in entity_tables.items():
+                    if other_entity != binding.entity and name in other_table.columns:
+                        raise ValueError(
+                            f"New Zealand module {module_id!r} output {name!r} on "
+                            f"entity {binding.entity!r} collides with existing "
+                            f"column on entity {other_entity!r}."
+                        )
+                entity_tables[binding.entity] = target_table.assign(**{name: values})
+                target_table = entity_tables[binding.entity]
+
+        person = entity_tables["person"]
+        family = entity_tables["family"]
+        household = entity_tables["household"]
 
         output_metadata = deepcopy(dataset.metadata)
         prior_runs = output_metadata.get("policyengine_axiom_runs", [])
@@ -499,6 +533,7 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             year=dataset.year,
             policy_period=policy_period,
             is_output_dataset=True,
+            source_file_sha256=source_file_sha256,
             metadata=output_metadata,
             data=NZYearData(
                 person=MicroDataFrame(person, weights="person_weight"),
