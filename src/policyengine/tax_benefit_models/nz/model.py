@@ -20,6 +20,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
+import numpy as np
 import pandas as pd
 from microdf import MicroDataFrame
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -308,7 +309,8 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
         data["model"] = nz_model
 
         # Preserve pinned runtime_provenance/version/id when deserializing from JSON
-        # so runtime drift is still detected at execution time.
+        # so runtime drift is still detected at execution time. Never silently
+        # overwrite a pinned version/id if runtime_provenance was stripped.
         if data.get("runtime_provenance") is not None:
             expected_version = _provenance_version(data["runtime_provenance"])
             expected_id = f"{nz_model.id}@{expected_version}"
@@ -325,6 +327,11 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             data["version"] = expected_version
             data["id"] = expected_id
         else:
+            if data.get("version") is not None or data.get("id") is not None:
+                raise ValueError(
+                    "Incomplete pinned AxiomNewZealandPilot identity: version/id "
+                    "was supplied without runtime_provenance."
+                )
             runtime_provenance = _build_runtime_provenance(
                 rulespec_root, validated_modules
             )
@@ -440,13 +447,26 @@ class AxiomNewZealandPilot(TaxBenefitModelVersion):
             NZ_SCHEMA,
             weights,
         )
-        # Resolve effective family and person weights through Microcosm's Frame contract.
-        family = family.assign(
-            family_weight=frame.resolve_weights("family").values.copy()
+        # Resolve effective family and person weights through Microcosm's Frame contract
+        # and verify exact agreement with lossless ID lookup (catching mixed signed/
+        # unsigned or >2**53 integer ID precision loss).
+        resolved_family_weights = np.asarray(
+            frame.resolve_weights("family").values, dtype=float
         )
-        person = person.assign(
-            person_weight=frame.resolve_weights("person").values.copy()
+        resolved_person_weights = np.asarray(
+            frame.resolve_weights("person").values, dtype=float
         )
+        if not np.array_equal(
+            resolved_family_weights, family["family_weight"].to_numpy(dtype=float)
+        ) or not np.array_equal(
+            resolved_person_weights, person["person_weight"].to_numpy(dtype=float)
+        ):
+            raise ValueError(
+                "Frame.resolve_weights() disagreed with exact household weight "
+                "mapping (check for mixed signed/unsigned or >2**53 integer IDs)."
+            )
+        family = family.assign(family_weight=resolved_family_weights.copy())
+        person = person.assign(person_weight=resolved_person_weights.copy())
 
         entity_tables: dict[str, pd.DataFrame] = {
             "person": person,

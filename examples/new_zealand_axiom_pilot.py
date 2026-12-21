@@ -5,14 +5,16 @@ via ``microcosm-frame`` (``NZ_SCHEMA`` + ``NZ_NESTING``) and ``axiom-rules-engin
 for the explicit New Zealand 2026-27 tax year (``2026-04-01`` to ``2027-03-31``,
 identified by dataset time period ``2026``).
 
-Requirements (source-only dependencies, not yet on PyPI; currently Python 3.14):
+Requirements (source-only dependencies, not yet on PyPI; currently Python 3.14,
+plus a Rust toolchain and ``maturin`` for building the native dense extension):
 
 .. code-block:: bash
 
-    pip install tables
-    pip install <microcosm>/packages/microcosm-graph
-    pip install "<microcosm>/packages/microcosm-frame[axiom]"
-    pip install <axiom-rules-engine>/python
+    # Install mutually dependent Microcosm workspace packages together:
+    pip install tables maturin \\
+        <microcosm>/packages/microcosm-graph \\
+        "<microcosm>/packages/microcosm-frame[axiom]" \\
+        <axiom-rules-engine>/python
     maturin build --release --manifest-path <axiom-rules-engine>/python-ext/Cargo.toml
     pip install <axiom-rules-engine>/python-ext/target/wheels/axiom_rules_engine_dense-*.whl
 
