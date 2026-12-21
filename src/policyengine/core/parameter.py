@@ -25,8 +25,11 @@ class Parameter(BaseModel):
         default=None,
         description=(
             "The period the parameter's value is for, such as 'year' or "
-            "'month', as the country package's 'period' metadata writes it. "
-            "None when the package does not say."
+            "'month', as written in the parameter's own 'period' metadata. "
+            "That includes metadata that core copies down from a node marked "
+            "'propagate_metadata_to_children'. None when the parameter's "
+            "metadata has no 'period', even if a node or scale above it "
+            "states one."
         ),
     )
     economy: bool = Field(
