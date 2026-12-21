@@ -21,8 +21,8 @@ plus a Rust toolchain and ``maturin`` for building the native dense extension):
 You also need a local checkout of ``TheAxiomFoundation/rulespec-nz`` passed as
 ``RULESPEC_NZ_ROOT``.
 
-The output is intentionally in memory (``filepath=None``) so it cannot overwrite
-the input artifact; set a distinct output filepath explicitly before saving.
+Microcosm writes the input artifact. The pilot loads it read-only and
+recomputes the weighted output in memory on each run.
 
 Usage (inside the environment prepared above)::
 

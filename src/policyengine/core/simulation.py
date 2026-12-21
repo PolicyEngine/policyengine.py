@@ -6,13 +6,7 @@ from datetime import datetime
 from typing import Any, Optional, Union
 from uuid import uuid4
 
-from pydantic import (
-    BaseModel,
-    Field,
-    field_validator,
-    model_serializer,
-    model_validator,
-)
+from pydantic import BaseModel, Field, model_validator
 
 from .cache import LRUCache
 from .dataset import Dataset
@@ -105,94 +99,6 @@ class Simulation(BaseModel):
     tax_benefit_model_version: TaxBenefitModelVersion = None
 
     output_dataset: Optional[Dataset] = None
-
-    @field_validator("dataset", "output_dataset", mode="before")
-    @classmethod
-    def _validate_dataset_subclass(cls, value: Any) -> Any:
-        if isinstance(value, dict) and value.get("dataset_kind") == "microcosm_nz":
-            from policyengine.tax_benefit_models.nz.datasets import (
-                MicrocosmNewZealandDataset,
-            )
-
-            return MicrocosmNewZealandDataset.model_validate(value)
-        return value
-
-    @field_validator("tax_benefit_model_version", mode="before")
-    @classmethod
-    def _validate_model_version_subclass(cls, value: Any) -> Any:
-        if (
-            isinstance(value, dict)
-            and isinstance(value.get("model"), dict)
-            and value["model"].get("id") == "axiom-rulespec-nz"
-        ):
-            from policyengine.tax_benefit_models.nz.model import AxiomNewZealandPilot
-
-            return AxiomNewZealandPilot.model_validate(value)
-        return value
-
-    @model_serializer(mode="wrap")
-    def _serialize_opt_in_subclasses(self, handler: Any, info: Any) -> Any:
-        """Preserve subclass fields for opt-in models (such as NZ) without
-        altering US/UK/Belgium base-class serialization, while strictly honoring
-        nested ``include`` and ``exclude`` filters (including ``__all__`` and
-        ``frozenset``).
-        """
-        result = handler(self)
-        if not isinstance(result, dict):
-            return result
-        from policyengine.tax_benefit_models.nz.datasets import (
-            _resolve_nested_serialization_filters,
-        )
-
-        for field_name in ("dataset", "output_dataset", "tax_benefit_model_version"):
-            if field_name not in result:
-                continue
-            value = getattr(self, field_name, None)
-            if value is None or not getattr(value, "_serialize_subclass_fields", False):
-                continue
-            included, sub_include, sub_exclude = _resolve_nested_serialization_filters(
-                info.include, info.exclude, field_name
-            )
-            if not included:
-                result.pop(field_name, None)
-                continue
-            dumped = value.model_dump(
-                mode=info.mode,
-                include=sub_include,
-                exclude=sub_exclude,
-                by_alias=info.by_alias,
-                exclude_unset=info.exclude_unset,
-                exclude_defaults=info.exclude_defaults,
-                exclude_none=info.exclude_none,
-                round_trip=info.round_trip,
-            )
-            if (
-                info.round_trip
-                and isinstance(dumped, dict)
-                and hasattr(value, "dataset_kind")
-                and "dataset_kind" not in dumped
-            ):
-                kind_included, _, _ = _resolve_nested_serialization_filters(
-                    sub_include, sub_exclude, "dataset_kind"
-                )
-                if kind_included:
-                    dumped["dataset_kind"] = value.dataset_kind
-            if (
-                info.round_trip
-                and isinstance(dumped, dict)
-                and getattr(value, "country_code", None) == "nz"
-                and hasattr(value, "model")
-            ):
-                model_included, _, _ = _resolve_nested_serialization_filters(
-                    sub_include, sub_exclude, "model"
-                )
-                if model_included and (
-                    not isinstance(dumped.get("model"), dict)
-                    or "id" not in dumped["model"]
-                ):
-                    dumped["model"] = value.model.model_dump(mode=info.mode)
-            result[field_name] = dumped
-        return result
 
     spm: Optional[SPMSelection] = Field(
         default=None,
@@ -326,19 +232,21 @@ class Simulation(BaseModel):
             self.run()
             self.save()
 
-        if self.tax_benefit_model_version._should_cache_output():
-            # Cache a snapshot: changing this Simulation's selection then running
-            # it again must not overwrite the receipt for an earlier cache key.
-            _cache.add(
-                cache_key,
-                self.model_copy(
-                    update={
-                        "spm_receipt": self.spm_receipt.model_copy(deep=True)
-                        if self.spm_receipt is not None
-                        else None
-                    }
-                ),
-            )
+        if not self.tax_benefit_model_version._should_cache_output():
+            return
+
+        # Cache a snapshot: changing this Simulation's selection then running
+        # it again must not overwrite the receipt for an earlier cache key.
+        _cache.add(
+            cache_key,
+            self.model_copy(
+                update={
+                    "spm_receipt": self.spm_receipt.model_copy(deep=True)
+                    if self.spm_receipt is not None
+                    else None
+                }
+            ),
+        )
 
     def save(self):
         """Save the simulation's output dataset."""

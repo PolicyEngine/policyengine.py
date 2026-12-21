@@ -1,10 +1,8 @@
-"""New Zealand pilot: Axiom rules engine over Microcosm entity tables.
+"""Run rulespec-nz modules on Microcosm-NZ inputs with the Axiom engine.
 
-New Zealand runs on the Axiom rules engine: statutes encoded as RuleSpec YAML
-(``TheAxiomFoundation/rulespec-nz``), compiled and executed by
-``axiom-rules-engine``, and driven over Microcosm-NZ entity tables
-(``person``, ``family``, ``household``) with explicit New Zealand tax-year
-bounds (1 April to 31 March).
+The pilot reads person, family and household tables from a Microcosm HDF5
+artifact. Runs return weighted in-memory tables for the requested New Zealand
+tax year, from 1 April through 31 March.
 """
 
 from .datasets import MicrocosmNewZealandDataset, NZYearData
