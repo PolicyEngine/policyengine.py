@@ -1,3 +1,10 @@
+## [6.28.7] - 2026-12-21
+
+### Changed
+
+- The compatibility workflow can be started by hand from a pull request's branch. It then checks that branch's code and pins, and commits the certification to the branch instead of opening a pull request against `main`. Scheduled runs and runs from `main` are unchanged.
+
+
 ## [6.28.6] - 2026-12-21
 
 ### Changed
