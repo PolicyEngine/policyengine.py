@@ -288,7 +288,7 @@ class TestReleaseManifests:
         assert manifest.certification.data_build_id == US_DATA_RELEASE_ID
         # Built with 2.145.3 on policyengine-core 3.36.1; certified for 2.177.3
         # by a compatibility check of that exact wheel on policyengine-core
-        # 3.49.38, which binds that core.
+        # 3.49.22, which binds that core.
         assert manifest.certification.compatibility_basis == (
             "compatibility_checked_exact_pair"
         )
@@ -299,7 +299,7 @@ class TestReleaseManifests:
         )
         assert manifest.certification.certified_for_model_version == US_MODEL_VERSION
         assert manifest.certification.core_binding == "certified"
-        assert manifest.certification.certified_for_core_version == "3.49.38"
+        assert manifest.certification.certified_for_core_version == "3.49.22"
 
     def test__given_uk_manifest__then_has_pinned_model_and_data_packages(self):
         manifest = get_release_manifest("uk")
@@ -334,9 +334,9 @@ class TestReleaseManifests:
         )
         assert manifest.certification.certified_for_model_version == UK_MODEL_VERSION
         # Built with 2.180.0; certified for 3.12.3 by a compatibility check of
-        # that exact wheel on policyengine-core 3.49.38, which binds that core.
+        # that exact wheel on policyengine-core 3.49.22, which binds that core.
         assert manifest.certification.core_binding == "certified"
-        assert manifest.certification.certified_for_core_version == "3.49.38"
+        assert manifest.certification.certified_for_core_version == "3.49.22"
 
     def test__given_us_dataset_name__then_resolves_to_versioned_hf_url(self):
         resolved = resolve_dataset_reference("us", "populace_us_2024")
