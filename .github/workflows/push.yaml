@@ -255,7 +255,10 @@ jobs:
       - name: Create GitHub Release
         run: |
           VERSION=$(python .github/fetch_version.py)
+          # --verify-tag: publish-git-tag.sh ignores a failed tag push, and
+          # without it gh would tag the default branch's newest commit.
           gh release create "$VERSION" \
+            --verify-tag \
             --title "v$VERSION" \
             --notes "See [CHANGELOG.md](https://github.com/PolicyEngine/policyengine.py/blob/${{ github.ref_name }}/CHANGELOG.md) for details." \
             --latest=${{ github.ref_name == 'main' }} \
