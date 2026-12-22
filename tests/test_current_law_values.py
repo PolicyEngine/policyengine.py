@@ -45,9 +45,10 @@ US_REFORM = {"gov.irs.income.bracket.rates.7": 0.37020042}
 UK_REFORM = {"gov.hmrc.income_tax.rates.uk[0].rate": 0.20020042}
 
 # The current-law reads each pinned country release must declare, at least.
+# policyengine-us 2.177.4 has no ``medicaid_slcsp_relative_cost_index``; later
+# releases also declare it.
 US_DECLARED_READS = (
     "medicaid_slcsp_state_denominator",
-    "medicaid_slcsp_relative_cost_index",
     "fica_pre_tax_contributions",
     "child_care_subsidies",
 )
@@ -359,6 +360,7 @@ class FormulaRuns:
     country_simulation: Optional[Any] = None
     current_law_simulation: Optional[Any] = None
     runs: list = None
+    recording: bool = False
 
 
 @pytest.fixture
@@ -366,10 +368,12 @@ def formula_runs(monkeypatch):
     """Record each declared variable a simulation calculates, from the supply on.
 
     Wraps core's ``Simulation.supply_current_law_values`` to keep the
-    country simulation the values are given to. Wraps core's
-    ``Simulation._run_formula``, which runs a variable's formula or adds up
-    its ``adds`` list (``fica_pre_tax_contributions`` has no formula of its
-    own), recording the simulation and its ``branch_name``.
+    country simulation the values are given to, and to start recording.
+    Wraps core's ``Simulation._run_formula``, which runs a variable's formula
+    or adds up its ``adds`` list (``fica_pre_tax_contributions`` has no
+    formula of its own), recording the simulation and its ``branch_name``.
+    What a constructor calculated before the supply isn't recorded: no
+    supplied value can replace it.
     """
     from policyengine_core.simulations import Simulation as CoreSimulation
 
@@ -380,9 +384,10 @@ def formula_runs(monkeypatch):
     def supply(self, values):
         original_supply(self, values)
         record.country_simulation = self
+        record.recording = True
 
     def run_formula(self, variable, population, period):
-        if getattr(variable, "current_law_read", False):
+        if record.recording and getattr(variable, "current_law_read", False):
             record.runs.append(
                 (self, getattr(self, "branch_name", "default"), variable.name, period)
             )
