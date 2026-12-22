@@ -9,11 +9,10 @@ from policyengine import bundle
 from policyengine.cli import main as cli_main
 from policyengine.provenance.dataset_materialization import MaterializedDataset
 from policyengine.provenance.manifest import get_release_manifest
+from tests.fixtures.core_pin import pinned_core_version
 
-#: The one policyengine-core release both country models install with. It
-#: carries 3.37's faster calculations (plain arrays inside formulas, parameter
-#: children built when first read).
-PINNED_CORE_VERSION = "3.43.0"
+#: The one policyengine-core release both country models install with.
+PINNED_CORE_VERSION = pinned_core_version()
 
 
 def _sha256(payload: bytes) -> str:
