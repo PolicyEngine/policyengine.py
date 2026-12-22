@@ -1,3 +1,10 @@
+## [6.29.0] - 2026-12-22
+
+### Added
+
+- The `Check model compatibility` workflow can move `policyengine-core`, `policyengine-us` and `policyengine-uk` in one run: a run started by hand with `check: core` takes an optional version of each country package.
+
+
 ## [6.28.9] - 2026-12-21
 
 ### Changed

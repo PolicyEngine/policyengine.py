@@ -2497,7 +2497,7 @@ wheels = [
 
 [[package]]
 name = "policyengine"
-version = "6.28.9"
+version = "6.29.0"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
