@@ -88,11 +88,12 @@ def map_output_column(
 ) -> MicroSeries:
     """Map one output column to another entity.
 
-    By default each unit gets the full value of its group, and a group adds
-    up its members' values. With ``split``, a group's value divides equally
-    among its members and each unit gets its own members' shares, so a
-    weighted sum counts the value once. A person's value has no members to
-    divide among, so it maps the same either way.
+    By default each unit adds up the full values of the source units it
+    shares members with, so everyone in a household gets its whole income.
+    With ``split``, a group's value divides equally among its members and
+    each unit adds up its own members' shares, so a weighted sum counts the
+    value once. A person's value has no members to divide among, so it maps
+    the same either way.
 
     Args:
         data: The simulation's output data.
