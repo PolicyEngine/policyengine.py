@@ -11,13 +11,13 @@
           "sample_households": 2000,
           "sha256": "50541929dab9bcab378b77fb57744457be1b250630111f2abf585a50d831fc1b",
           "totals": {
-            "child_benefit": 325282746.5609157,
-            "household_net_income": 43346402986.62327,
+            "child_benefit": 325282714.28871614,
+            "household_net_income": 43346402982.44727,
             "housing_benefit": 132382632.56556909,
             "income_tax": 7693183017.611061,
             "pension_credit": 107920000.47857343,
             "state_pension": 3965946716.715646,
-            "universal_credit": 1456776878.4457877
+            "universal_credit": 1456776876.9424107
           },
           "year": 2024
         }
@@ -25,9 +25,9 @@
       "build": "uk-frs-calibration-attempt-20261219T200441Z-ec078bb0",
       "built_with_core_version": "3.34.10",
       "built_with_model_version": "2.180.0",
-      "checked_at": "2026-12-22T14:56:58Z",
+      "checked_at": "2026-12-22T15:48:31Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.22",
+      "core_version": "3.49.38",
       "country": "uk",
       "defaulted_inputs": [
         "adp_daily_living_category",
@@ -85,9 +85,9 @@
       "manifest_uri": "hf://dataset/policyengine/populace-uk-private@59008639a8e8021b7f2a4cb3e3ba64c018e9b610/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/release_manifest.json",
       "model_package": {
         "name": "policyengine-uk",
-        "version": "3.12.2",
-        "wheel_sha256": "c2ea85299a2d62013e7bff0b1285d2ab80f23824cfa7fbea925b997849804972",
-        "wheel_url": "https://files.pythonhosted.org/packages/8c/ef/913f31c2eff76b9a00ed42d3a9b71d0b8cb6d9760e6ec2e724f091962e4d/policyengine_uk-3.12.2-py3-none-any.whl"
+        "version": "3.12.3",
+        "wheel_sha256": "c46749e7f1653f411c472cbcb297c72143c797cd0ce15b0c8b6c59657d224e8b",
+        "wheel_url": "https://files.pythonhosted.org/packages/f0/03/79510ece747911ee51d7b0f3f61ebc36da8d1af56ec1b71ed237ca5bfa30/policyengine_uk-3.12.3-py3-none-any.whl"
       },
       "never_modelled_columns": [
         "age_left_full_time_education",
@@ -203,13 +203,13 @@
           "sample_households": 2000,
           "sha256": "35f66f6057099e15933141e237e23445df6562282c28a25ca8e9da3ef4e170f1",
           "totals": {
-            "child_benefit": 178584646.93346772,
-            "household_net_income": 22599967939.484604,
+            "child_benefit": 178584629.0062666,
+            "household_net_income": 22599967921.40805,
             "housing_benefit": 131749182.01027428,
             "income_tax": 3686212417.5494056,
             "pension_credit": 84091779.04839821,
             "state_pension": 1800485846.1784194,
-            "universal_credit": 948419068.8695037
+            "universal_credit": 948419068.2719952
           },
           "year": 2024
         }
@@ -217,9 +217,9 @@
       "build": "uk-local-candidate-f100-s42-20261219T095552Z-512d2059",
       "built_with_core_version": "3.34.10",
       "built_with_model_version": "2.180.0",
-      "checked_at": "2026-12-22T14:57:21Z",
+      "checked_at": "2026-12-22T15:49:08Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.22",
+      "core_version": "3.49.38",
       "country": "uk",
       "defaulted_inputs": [
         "adp_daily_living_category",
@@ -275,9 +275,9 @@
       "manifest_uri": "hf://dataset/policyengine/populace-uk-private@9b36d85687d9f2bedb9070e2daaa97c62be32b64/releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261219T095552Z-512d2059/release_manifest.json",
       "model_package": {
         "name": "policyengine-uk",
-        "version": "3.12.2",
-        "wheel_sha256": "c2ea85299a2d62013e7bff0b1285d2ab80f23824cfa7fbea925b997849804972",
-        "wheel_url": "https://files.pythonhosted.org/packages/8c/ef/913f31c2eff76b9a00ed42d3a9b71d0b8cb6d9760e6ec2e724f091962e4d/policyengine_uk-3.12.2-py3-none-any.whl"
+        "version": "3.12.3",
+        "wheel_sha256": "c46749e7f1653f411c472cbcb297c72143c797cd0ce15b0c8b6c59657d224e8b",
+        "wheel_url": "https://files.pythonhosted.org/packages/f0/03/79510ece747911ee51d7b0f3f61ebc36da8d1af56ec1b71ed237ca5bfa30/policyengine_uk-3.12.3-py3-none-any.whl"
       },
       "never_modelled_columns": [
         "age_left_full_time_education",
