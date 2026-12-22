@@ -166,9 +166,10 @@ only when all of these hold:
    not. The build's model is read in a throwaway `uv run --isolated` with the
    build's model and core versions; the new model in the sample run's
    environment.
-3. A 2,000-household sample of each file loads and runs through .py under
-   exactly the new model's PyPI wheel (checked against PyPI's SHA-256) and
-   the core, and every headline variable has a finite, positive weighted
+3. Each file loads through .py, with every household in it, under exactly the
+   new model's PyPI wheel (checked against PyPI's SHA-256) and the core.
+4. A 2,000-household sample of each file runs under that model and core, and
+   every headline variable has a finite, positive weighted
    total: `household_net_income` and `income_tax`, plus `universal_credit`,
    `child_benefit`, `state_pension`, `pension_credit` and `housing_benefit`
    for the UK, and `snap`, `ssi` and `social_security` for the US.
@@ -179,6 +180,16 @@ integer, is ranked by the SHA-256 of
 kept (every household when a file has 2,000 or fewer). The core defaults to
 the bundle's pin. The `--work-dir` folder holds the downloaded wheel and H5
 files; files already there with the expected SHA-256 are reused.
+
+A file up to 1.5 GB is loaded whole. A larger one, such as the US local-area
+file, needs more memory than a standard GitHub-hosted runner has, so it is
+split by household into parts of about 1.5 GB or less. Each part is loaded in
+a process of its own, one after another, and the sample is run from a file
+that holds only those households. Every row must be in exactly one part, so
+such a file fails the check when a person's household is missing, when a unit
+has no people, or when a unit's people live in more than one household. A file
+loaded whole isn't checked for these. A pass doesn't show that a machine can
+load the file whole.
 
 A pass writes the record to `--output`: the build, named by the SHA-256 of
 its `release_manifest.json`; the model, named by its wheel's SHA-256; the
@@ -192,25 +203,34 @@ Tuesdays and Fridays, and by hand for one or both countries, with an
 optional model version for a single country. For
 each country whose newest `policyengine-us` or `policyengine-uk` release the
 bundle doesn't pin yet, and whose certification branch has never had a pull
-request and doesn't exist, it runs `certify-build --in-place` on the builds
-the bundle pins with that
-version. A pass opens a draft pull request from branch
+request and doesn't exist, it checks each build the bundle pins with that
+version in a job of its own (`certify-build --check-only`), then certifies
+them on those results (`certify-build --in-place --check-results`). A pass
+opens a draft pull request from branch
 `certify/<country>/<national build>/<local-area build>/<model package>-<version>`; a failure
 opens or comments on the country's "Model compatibility check failed" issue.
 A person reviews and merges the pull request; earlier ones stay open.
 
 The same runs check the newest `policyengine-core` release (or a version
-given by hand with `check: core`) when the bundle doesn't pin it yet. One
-job runs `certify-build --in-place --core-version <version>` for the US
+given by hand with `check: core`) when the bundle doesn't pin it yet. Each of
+both countries' builds is checked in a job of its own. One job then runs
+`certify-build --in-place --check-results --core-version <version>` for the US
 with its pinned model version and builds, commits the result in its
 checkout, and then does the same for the UK on top of that commit; the UK
 run's strict check covers both countries. Only
 when both pass does it open one draft pull request moving the core pin,
 from branch `certify/core/policyengine-core-<version>/<digest of both
 countries' pinned builds and model versions>`. A failure opens or comments
-on the "policyengine-core compatibility check failed" issue. The
+on the "policyengine-core compatibility check failed" issue. For a country
+release that needs another core version, a run started by hand with
+`check: core` also takes `us_model_version` and `uk_model_version`, and its
+pull request moves the core pin and each named country pin together. The
 [runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
 the details.
+
+A run started by hand from a branch other than `main` checks that branch and
+commits the certification to it, for a pull request that moves a pin itself;
+see [the runbook](../runbooks/microcosm-certification.md#running-it-on-a-pull-requests-branch).
 
 ### Regional routes
 

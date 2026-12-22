@@ -24,7 +24,12 @@ from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_refor
 
 
 def _assert_unemployment_allocation_uses_source_keys(country, person_ids):
-    """Exercise the ID-keyed monthly formula on country versions providing it."""
+    """Exercise the ID-keyed monthly formula on country versions providing it.
+
+    A dataset that stores no ``unemployment_compensation_start_month`` (no
+    pinned build does) keeps the start month hashed from ``person_id``;
+    policyengine-us#10447 named that hash ``legacy_start_month_index``.
+    """
     module_name = (
         "policyengine_us.variables.gov.usda.snap.eligibility.work_requirements."
         "is_receiving_unemployment_compensation"
@@ -35,10 +40,8 @@ def _assert_unemployment_allocation_uses_source_keys(country, person_ids):
         if module_name == exc.name or module_name.startswith(exc.name + "."):
             return  # The bundled US2.2.1 predates this monthly allocation.
         raise
-    start = module.unemployment_compensation_start_month_index(person_ids)
-    positional = module.unemployment_compensation_start_month_index(
-        np.arange(len(person_ids))
-    )
+    start = module.legacy_start_month_index(person_ids)
+    positional = module.legacy_start_month_index(np.arange(len(person_ids)))
     assert (start != positional).any(), "Fixture must distinguish source and row IDs"
     country.set_input(
         "unemployment_compensation_months", 2026, np.ones(len(person_ids))

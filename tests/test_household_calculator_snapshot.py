@@ -169,9 +169,9 @@ def test_snap_work_requirement_inputs_drive_the_no_income_case() -> None:
 
     # Supplying hours satisfies the work requirement, and the same model then
     # returns a full, correctly uprated twelve months: nine at the 298.00
-    # allotment plus three at the October 2026 uprated rate.
+    # allotment plus three at the October 2026 rate of 306.00.
     working = Simulation(situation=situation(40))
-    assert working.calculate("snap", 2026)[0] == pytest.approx(3607.57, abs=0.01)
+    assert working.calculate("snap", 2026)[0] == pytest.approx(3600.00, abs=0.01)
 
 
 # UK cases -------------------------------------------------------------------

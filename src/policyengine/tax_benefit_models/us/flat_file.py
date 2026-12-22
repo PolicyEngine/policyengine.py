@@ -21,6 +21,7 @@ from policyengine.tax_benefit_models.common.model_version import (
 from ._state_classification import (
     STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES,
     STATE_ASSIGNMENT_OVERRIDES,
+    STATE_ASSIGNMENT_REPORTED_BENEFITS,
 )
 from .model import us_latest
 from .spm import SPMSelection, resolve_spm_selection
@@ -35,9 +36,23 @@ ID_VARIABLES = frozenset(
         *(f"person_{group}_id" for group in GROUP_ENTITIES),
     }
 )
-# Entity IDs exposed by model variables outside the membership columns.
+# Entity IDs exposed by model variables outside the membership columns: links
+# to other entities (a parent's person_id, the tax unit that claims a person, a
+# Social Security worker's person_id held as text) and record IDs.
 ENTITY_ID_REFERENCES = frozenset(
-    {"medicaid_claiming_tax_unit_id", "tax_unit_household_id", "taxsim_taxsimid"}
+    {
+        "ct_ui_in_loco_parentis_claimant_id",
+        "medicaid_claiming_tax_unit_id",
+        "parent_1_id",
+        "parent_2_id",
+        "social_security_dependents_worker_id",
+        "social_security_disability_worker_id",
+        "social_security_retirement_worker_id",
+        "social_security_survivors_worker_id",
+        "ss_calculator_worker_id",
+        "tax_unit_household_id",
+        "taxsim_taxsimid",
+    }
 )
 SOURCE_ROLE_INPUTS = frozenset(
     {"is_household_head", "is_household_spouse", "is_spm_independent_minor_role"}
@@ -575,7 +590,9 @@ def _with_plain_inputs(frame: pd.DataFrame, variables) -> pd.DataFrame:
         variable = variables.get(name)
         if variable is None:
             continue
-        if name in ENTITY_ID_REFERENCES:
+        if name in ENTITY_ID_REFERENCES and variable.value_type is str:
+            updates[column] = values.astype(object).map(_text_id).astype(object)
+        elif name in ENTITY_ID_REFERENCES:
             updates[column] = _id_values(
                 values,
                 column,
@@ -611,6 +628,17 @@ def _input_text(value) -> str:
     if isinstance(value, bytes):
         return value.decode()
     return str(value)
+
+
+def _text_id(value) -> str:
+    """Write a text ID the way the model writes a person_id it compares with.
+
+    A blank is no link. A CSV reader turns a column of whole-number IDs with
+    blanks into floats, so ``501.0`` becomes ``"501"``, not ``"501.0"``.
+    """
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        value = int(value)
+    return _input_text(value).strip()
 
 
 def _code_text(value, name: str, length: int) -> str:
@@ -930,9 +958,17 @@ def _can_keep_in_assigned_state(name: str, variables) -> bool:
         return False
     if variable.is_input_variable():
         return True
+    if name in STATE_ASSIGNMENT_REPORTED_BENEFITS:
+        reported = variables.get(STATE_ASSIGNMENT_REPORTED_BENEFITS[name])
+        return reported is not None and reported.is_input_variable()
     return name in STATE_ASSIGNMENT_OVERRIDES and _matches_bundled_override(
         name, variables
     )
+
+
+def _routes_reported_benefits(system) -> bool:
+    # Without this compatibility, a supplied benefit overrides its formula.
+    return bool(getattr(system, "_social_security_input_compatibility", False))
 
 
 def _matches_bundled_override(name: str, variables) -> bool:
@@ -1294,10 +1330,12 @@ def flat_file_microsimulation(
     prepared = _prepare_flat_file(people, year, fips, starting_system)
     prepared_names = {_variable_of(column) for column in prepared}
     names = prepared_names.intersection(starting_system.variables)
+    # The model stores a reported benefit as its own input, not an override.
     retained_overrides = {
         name
         for name in names
         if not starting_system.variables[name].is_input_variable()
+        and name not in STATE_ASSIGNMENT_REPORTED_BENEFITS
     }
     microsim = FlatFileMicrosimulation(
         dataset=Dataset.from_dataframe(prepared, year),
@@ -1322,6 +1360,10 @@ def flat_file_microsimulation(
                 or (
                     name in retained_overrides
                     and not _matches_bundled_override(name, effective_variables)
+                )
+                or (
+                    name in STATE_ASSIGNMENT_REPORTED_BENEFITS
+                    and not _routes_reported_benefits(effective_system)
                 )
             )
             if unsafe:

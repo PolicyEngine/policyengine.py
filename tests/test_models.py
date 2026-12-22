@@ -49,8 +49,8 @@ class TestUKModel:
         assert (
             uk_latest.default_dataset_uri
             == "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/"
-            "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/microcosm_uk_2024_25.h5"
-            "@18b2cf65b66df5c19ffe23e9b081eeeaf37f837b"
+            "uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/microcosm_uk_2024_25.h5"
+            "@59008639a8e8021b7f2a4cb3e3ba64c018e9b610"
         )
 
     def test_has_hundreds_of_parameters(self):
@@ -136,14 +136,14 @@ class TestUSModel:
         assert us_latest.release_manifest is not None
         assert us_latest.release_manifest.country_id == "us"
         assert us_latest.model_package.name == "policyengine-us"
-        assert us_latest.model_package.version == "2.2.3"
+        assert us_latest.model_package.version == "2.230.2"
         assert us_latest.data_package.name == "microcosm-data"
         assert us_latest.data_package.version == "0.1.0"
         assert (
             us_latest.default_dataset_uri
             == "hf://policyengine/populace-us/releases/microcosm-us-2024-national/"
-            "populace-us-2024-spm-20260915/populace_us_2024.h5"
-            "@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3"
+            "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5"
+            "@2155df16b8cae2c30b30000355835a3a2d2c2a19"
         )
 
     def test_has_hundreds_of_parameters(self):

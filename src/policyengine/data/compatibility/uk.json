@@ -4,28 +4,28 @@
     {
       "artifacts": {
         "microcosm_uk_2024_25": {
-          "households": 79266,
-          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/microcosm_uk_2024_25.h5",
-          "revision": "18b2cf65b66df5c19ffe23e9b081eeeaf37f837b",
-          "sample_household_ids_sha256": "0b57d455c2a2e74f7a911a4173aa90466bcc994ee1aebdfa83029c9f84ace1fd",
+          "households": 77868,
+          "path": "releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/microcosm_uk_2024_25.h5",
+          "revision": "59008639a8e8021b7f2a4cb3e3ba64c018e9b610",
+          "sample_household_ids_sha256": "0dcf51d28353fc1a352d2393a333c3c884145fc377d0bd055efd9e5822ba7550",
           "sample_households": 2000,
-          "sha256": "0171401220895e816b8e20a464b64e0ccd410f1645b70ddea10722c818e27ae7",
+          "sha256": "50541929dab9bcab378b77fb57744457be1b250630111f2abf585a50d831fc1b",
           "totals": {
-            "child_benefit": 263071243.6063345,
-            "household_net_income": 41863391061.799866,
-            "housing_benefit": 130036407.16611783,
-            "income_tax": 7233711245.584991,
-            "pension_credit": 77859063.33028051,
-            "state_pension": 3797134566.2480946,
-            "universal_credit": 1511122104.7099626
+            "child_benefit": 325282746.5609157,
+            "household_net_income": 43344491122.06989,
+            "housing_benefit": 132382631.46208349,
+            "income_tax": 7695095083.406343,
+            "pension_credit": 107920000.47857343,
+            "state_pension": 3965946716.715646,
+            "universal_credit": 1456776878.4457877
           },
           "year": 2024
         }
       },
-      "build": "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8",
+      "build": "uk-frs-calibration-attempt-20261219T200441Z-ec078bb0",
       "built_with_core_version": "3.34.10",
       "built_with_model_version": "2.180.0",
-      "checked_at": "2026-12-11T15:19:27Z",
+      "checked_at": "2026-12-19T23:52:51Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
       "core_version": "3.43.0",
       "country": "uk",
@@ -54,8 +54,8 @@
         "pension_credit",
         "housing_benefit"
       ],
-      "manifest_sha256": "d2a00e6de01bec6bde1d78ac1001109ccff5e2ac8bdc066bf7fbd6484478abfb",
-      "manifest_uri": "hf://dataset/policyengine/populace-uk-private@18b2cf65b66df5c19ffe23e9b081eeeaf37f837b/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/release_manifest.json",
+      "manifest_sha256": "675981fe994707f4272330616c0ef14eca4d1c76067d044ae06bbe0ebe4d2005",
+      "manifest_uri": "hf://dataset/policyengine/populace-uk-private@59008639a8e8021b7f2a4cb3e3ba64c018e9b610/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/release_manifest.json",
       "model_package": {
         "name": "policyengine-uk",
         "version": "3.0.1",
@@ -72,6 +72,7 @@
         "benunit_source_id",
         "benunit_support_channel",
         "benunit_support_clone_index",
+        "buy_to_let_property_value",
         "capital_gains_asset_type",
         "cgt_residential_clone_index",
         "cgt_residential_probability",
@@ -79,6 +80,7 @@
         "cgt_support_copy_index",
         "constituency_code_oa",
         "contributory_benefits_annual_share",
+        "council_tax_band_observed",
         "council_tax_rebate",
         "council_tax_reported",
         "council_tax_single_adult_raw",
@@ -156,7 +158,7 @@
         "trading_allowance_full_relief",
         "ward_code"
       ],
-      "policyengine_version": "6.25.0",
+      "policyengine_version": "6.28.5",
       "release": "microcosm-uk-2024-25-national",
       "sample": {
         "method": "sha256_rank_v1",
@@ -169,27 +171,27 @@
       "artifacts": {
         "microcosm_uk_2024_25_dense": {
           "households": 150000,
-          "path": "releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261210T234042Z-d9b525cf/microcosm_uk_2024_25_dense.h5",
-          "revision": "651508004c32cfd5380a74f8c74587ef10d99f74",
+          "path": "releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261219T095552Z-512d2059/microcosm_uk_2024_25_dense.h5",
+          "revision": "9b36d85687d9f2bedb9070e2daaa97c62be32b64",
           "sample_household_ids_sha256": "87d030ba70b02c656d8da572bf6d640949cd8ecdd9ad44b8b69c478f7b3162be",
           "sample_households": 2000,
-          "sha256": "295b7783db4eaa29c12162fde82ad7855be53483643ef9be64823327f08d9f8c",
+          "sha256": "35f66f6057099e15933141e237e23445df6562282c28a25ca8e9da3ef4e170f1",
           "totals": {
-            "child_benefit": 177066473.25170517,
-            "household_net_income": 23214558678.58429,
-            "housing_benefit": 137041087.91576648,
-            "income_tax": 4230939555.0477476,
-            "pension_credit": 88100057.20506492,
-            "state_pension": 1807371391.8666964,
-            "universal_credit": 916544352.0680923
+            "child_benefit": 178584646.93346772,
+            "household_net_income": 22599858753.319973,
+            "housing_benefit": 131838255.95901881,
+            "income_tax": 3686452701.1566763,
+            "pension_credit": 84091779.04839821,
+            "state_pension": 1800485846.1784194,
+            "universal_credit": 948419068.8695037
           },
           "year": 2024
         }
       },
-      "build": "uk-local-candidate-f100-s42-20261210T234042Z-d9b525cf",
+      "build": "uk-local-candidate-f100-s42-20261219T095552Z-512d2059",
       "built_with_core_version": "3.34.10",
       "built_with_model_version": "2.180.0",
-      "checked_at": "2026-12-11T15:34:58Z",
+      "checked_at": "2026-12-19T23:53:53Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
       "core_version": "3.43.0",
       "country": "uk",
@@ -218,8 +220,8 @@
         "pension_credit",
         "housing_benefit"
       ],
-      "manifest_sha256": "2b327cc1d4575457d9cf63d05c52becdb46a1995a0b31072ccc2b5ac0907324e",
-      "manifest_uri": "hf://dataset/policyengine/populace-uk-private@651508004c32cfd5380a74f8c74587ef10d99f74/releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261210T234042Z-d9b525cf/release_manifest.json",
+      "manifest_sha256": "22b2000bc249c3abfbf725a11cfb17103cb45c58d50ea8ec3cc42002a62bbf53",
+      "manifest_uri": "hf://dataset/policyengine/populace-uk-private@9b36d85687d9f2bedb9070e2daaa97c62be32b64/releases/microcosm-uk-2024-25-dense/uk-local-candidate-f100-s42-20261219T095552Z-512d2059/release_manifest.json",
       "model_package": {
         "name": "policyengine-uk",
         "version": "3.0.1",
@@ -236,6 +238,7 @@
         "benunit_source_id",
         "benunit_support_channel",
         "benunit_support_clone_index",
+        "buy_to_let_property_value",
         "capital_gains_asset_type",
         "cgt_residential_clone_index",
         "cgt_residential_probability",
@@ -244,6 +247,7 @@
         "clone_index",
         "constituency_code_oa",
         "contributory_benefits_annual_share",
+        "council_tax_band_observed",
         "council_tax_rebate",
         "council_tax_reported",
         "council_tax_single_adult_raw",
@@ -292,6 +296,8 @@
         "legacy_jobseeker_proxy",
         "local_bus_use_band",
         "lsoa_code",
+        "main_residence_land_value",
+        "main_residence_land_value_supplied",
         "msoa_code",
         "oa_code",
         "ons_family_index",
@@ -321,7 +327,7 @@
         "trading_allowance_full_relief",
         "ward_code"
       ],
-      "policyengine_version": "6.25.0",
+      "policyengine_version": "6.28.5",
       "release": "microcosm-uk-2024-25-dense",
       "sample": {
         "method": "sha256_rank_v1",

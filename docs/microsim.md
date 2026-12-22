@@ -131,7 +131,7 @@ datasets = pe.us.ensure_datasets(
     years=[2024, 2026],
     data_folder="./data",  # local cache directory
 )
-dataset = datasets["populace_us_2024_2026"]
+dataset = datasets["microcosm_us_2024_2026"]
 ```
 
 The default US dataset is **Microcosm US 2024** — a Microcosm-built dataset
@@ -167,13 +167,16 @@ pe.us.load_datasets()  # or pe.uk.load_datasets()
 ### US local-area dataset
 
 Alongside the certified national default, the bundle registers a US dataset for
-finer geographic work: `populace_us_2024_acs_local`. It is a
-Microcosm US 2024 build of roughly **1.6 million households** on an **ACS 2024
-multispine**, with each household **PUMA-assigned** to a 119th-Congress
-congressional district, county, and state, and calibrated to **state
-administrative totals and state and congressional-district population**. Its
-release validation summary records **four reviewed limitations**, so read that
-summary before relying on it. It ships in its own immutable release. State and
+finer geographic work: `microcosm_us_2024_acs_local`. It is a
+Microcosm US 2024 build of **1,875,610 households**: 1,529,668 from the 2024
+American Community Survey (ACS) and 345,942 from a national Microcosm US 2024
+build. The ACS records a household's state and PUMA, so the build assigns each
+ACS household a county and a 119th-Congress congressional district at random,
+in proportion to how the PUMA's population is divided between them. Its weights
+are calibrated to **state and county administrative totals** and to **state,
+county and congressional-district population**. Its release manifest lists **21
+reviewed limitations** under `reviewed_limitations`, so read them before relying
+on it. It ships in its own immutable release. State and
 congressional-district region simulations select it through the bundle's
 `region_datasets` metadata; direct microsimulations can still load it by name.
 
@@ -182,18 +185,18 @@ Two-line load:
 ```python
 import policyengine as pe
 
-sim = pe.us.managed_microsimulation(dataset="populace_us_2024_acs_local")
+sim = pe.us.managed_microsimulation(dataset="microcosm_us_2024_acs_local")
 ```
 
 Or materialize it as a `PolicyEngineUSDataset` for `Simulation`:
 
 ```python
-datasets = pe.us.ensure_datasets(datasets=["populace_us_2024_acs_local"], years=[2024])
-dataset = datasets["populace_us_2024_acs_local_2024"]
+datasets = pe.us.ensure_datasets(datasets=["microcosm_us_2024_acs_local"], years=[2024])
+dataset = datasets["microcosm_us_2024_acs_local_2024"]
 ```
 
-Because this file carries PUMA-assigned district, county, and state identifiers
-calibrated to state and congressional-district population, **state and
+Because every household in this file has a state, county and congressional
+district, and its weights are calibrated to state and district totals, **state and
 congressional-district breakdowns should filter this dataset** rather than the
 national default. Filter it with the same `state_fips` /
 `congressional_district_geoid` row filters used elsewhere (see

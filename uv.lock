@@ -2497,7 +2497,7 @@ wheels = [
 
 [[package]]
 name = "policyengine"
-version = "6.28.3"
+version = "6.30.0"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
@@ -2584,9 +2584,9 @@ requires-dist = [
     { name = "policyengine-uk", marker = "extra == 'dev'", specifier = "==3.0.1" },
     { name = "policyengine-uk", marker = "extra == 'models'", specifier = "==3.0.1" },
     { name = "policyengine-uk", marker = "extra == 'uk'", specifier = "==3.0.1" },
-    { name = "policyengine-us", marker = "extra == 'dev'", specifier = "==2.2.3" },
-    { name = "policyengine-us", marker = "extra == 'models'", specifier = "==2.2.3" },
-    { name = "policyengine-us", marker = "extra == 'us'", specifier = "==2.2.3" },
+    { name = "policyengine-us", marker = "extra == 'dev'", specifier = "==2.230.2" },
+    { name = "policyengine-us", marker = "extra == 'models'", specifier = "==2.230.2" },
+    { name = "policyengine-us", marker = "extra == 'us'", specifier = "==2.230.2" },
     { name = "psutil", specifier = ">=5.9.0" },
     { name = "pydantic", specifier = ">=2.10.0" },
     { name = "pytest", marker = "extra == 'dev'" },
@@ -2648,7 +2648,7 @@ wheels = [
 
 [[package]]
 name = "policyengine-us"
-version = "2.2.3"
+version = "2.230.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "microdf-python" },
@@ -2658,8 +2658,9 @@ dependencies = [
     { name = "tables" },
     { name = "tqdm" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/f9/05/ae038d0eecc6fc20343dec4bc9d309348458beb5e10c13021c00d0dd9233/policyengine_us-2.230.2.tar.gz", hash = "sha256:85c328cc329cd4e5cb4a76ea41b81715e963a4b11874822a76e2c75620abdc70", size = 8882152, upload-time = "2026-12-15T21:56:55.761Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b2/d6/1dc660c43ab27c602eed5a8340ecbb7d474ebc7376018445aac05e00da4b/policyengine_us-2.2.3-py3-none-any.whl", hash = "sha256:5ad424c82535f7bdc03f615e673035bb839f1eb2ecdf55dd2eaee68f9198d35a", size = 14908645, upload-time = "2026-12-10T21:00:30.494Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/20/50c02486f6702db500e96b63c6d37be82019fa4126c04d96b4088d95b8d9/policyengine_us-2.230.2-py3-none-any.whl", hash = "sha256:106dd98cec424e23f069761822837fb1b211fafa5d58eb215e17a3b91452fa36", size = 18936247, upload-time = "2026-12-15T21:56:52.694Z" },
 ]
 
 [[package]]
