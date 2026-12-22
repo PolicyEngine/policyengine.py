@@ -1,3 +1,10 @@
+## [6.30.0] - 2026-12-22
+
+### Added
+
+- Add an opt-in New Zealand Axiom pilot that reads Microcosm-NZ HDF5 inputs, runs selected `rulespec-nz` modules for an April–March tax year, and returns weighted in-memory results with input and runtime provenance.
+
+
 ## [6.29.0] - 2026-12-22
 
 ### Added
