@@ -1,3 +1,10 @@
+## [6.31.0] - 2026-12-22
+
+### Added
+
+- Each `Parameter` now has `period`: the period its value is for, such as "year" or "month", as written in the parameter's own `period` metadata in the country package, including metadata copied down from a node marked `propagate_metadata_to_children`. It is `None` when the parameter's metadata has no `period`, even if a node or scale above it states one.
+
+
 ## [6.30.0] - 2026-12-22
 
 ### Added
