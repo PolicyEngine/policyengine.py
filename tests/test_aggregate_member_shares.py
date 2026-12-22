@@ -1,8 +1,8 @@
-"""SUM of a group variable at another entity counts each group's value once.
+"""SUM of a group variable at another entity adds up members' shares.
 
 ``Aggregate`` and ``ChangeAggregate`` divide a group's value equally among its
-members when they sum it at another entity, and give each unit the full value
-of its group for MEAN, COUNT and every filter.
+members when they sum it at another entity. For MEAN, COUNT and every filter,
+each unit has the full value of every group it shares members with.
 
 The random populations use UK-shaped tables. People link to a household and to
 a benefit unit drawn independently, so the two can nest or cross, and people
@@ -14,7 +14,6 @@ output, the person table has its own ``universal_credit`` column.
 import math
 from collections import namedtuple
 
-import numpy as np
 import pandas as pd
 import pytest
 from hypothesis import given, settings
@@ -59,9 +58,9 @@ def _simulation(population: Population) -> Simulation:
             table["benunit_id"] = [b for _, b in population.people]
             # The person table's own copy, which nothing below should read.
             table["universal_credit"] = -1.0
-        for variable, owner in VARIABLES.items():
-            if owner == entity:
-                table[variable] = np.array(population.values[variable], dtype=float)
+        for variable, values in population.values.items():
+            if uk_latest.get_variable(variable).entity == entity:
+                table[variable] = values
         tables[entity] = MicroDataFrame(pd.DataFrame(table), weights=f"{entity}_weight")
     dataset = PolicyEngineUKDataset(
         name="Test",
@@ -296,11 +295,7 @@ def test_aggregate_matches_the_oracle(drawn, variable, entity, aggregate_type, c
 def test_change_aggregate_matches_the_oracle(
     drawn, variable, entity, aggregate_type, chosen, threshold
 ):
-    """Thresholds test full changes and filters test the baseline's values.
-
-    The reform draws every variable afresh, so filtering on its values
-    instead of the baseline's would show up here.
-    """
+    """Thresholds test full changes and filters test the baseline's values."""
     baseline, reform = drawn
     before = _full_values(baseline, variable, entity)
     changes = [b - a for a, b in zip(before, _full_values(reform, variable, entity))]
@@ -425,6 +420,85 @@ def test_change_threshold_tests_the_full_household_change():
     total = _change(*arguments, ChangeAggregateType.SUM, "person", change_geq=500)
     assert count == pytest.approx(4 * 2)
     assert total == pytest.approx(600 * 2)
+
+
+def test_filters_test_full_values():
+    """Household 1 has 800 in all, but each member's share of it is 200."""
+    arguments = ("household_net_income", "sum", "person")
+    rich = dict(filter_variable="household_net_income", filter_variable_geq=500)
+    assert _aggregate(BASELINE, *arguments, **rich) == pytest.approx(800 * 2)
+    assert _change(BASELINE, REFORM, *arguments, **rich) == pytest.approx(600 * 2)
+
+
+def test_quantile_filters_rank_full_values():
+    """All five people are in the bottom half by household income.
+
+    Household 1 has 800 and household 2 has 300, so the four people in
+    household 1 hold the median and nobody is above it. Their shares of 200
+    would rank them below household 2's one person, and leave that person out.
+    """
+    incomes = {"household_net_income": [800, 300]}
+    baseline = BASELINE._replace(values={**BASELINE.values, **incomes})
+    incomes = {"household_net_income": [1_400, 350]}
+    reform = BASELINE._replace(values={**BASELINE.values, **incomes})
+    half = dict(filter_variable="household_net_income", quantile=2, quantile_leq=1)
+    earnings = _aggregate(baseline, "employment_income", "sum", "person", **half)
+    assert earnings == pytest.approx((30_000 + 20_000) * 2 + 25_000 * 5)
+    change = _change(baseline, reform, "household_net_income", "sum", "person", **half)
+    assert change == pytest.approx(600 * 2 + 50 * 5)
+
+
+def test_relative_threshold_tests_the_full_change_of_a_crossing_unit():
+    """Benefit unit 2 holds one of household 1's three members and all of 2.
+
+    Household 1 goes from 120 to 180 and household 2 stays at 80. In full
+    values, unit 2 goes from 200 to 260, up 30%. In shares, it would go from
+    120 to 140, up 17%, and miss the 25% threshold.
+    """
+    baseline = Population(
+        people=[(1, 1), (1, 1), (1, 2), (2, 2), (2, 2)],
+        units={"person": [1, 2, 3, 4, 5], "benunit": [1, 2], "household": [1, 2]},
+        weights={"person": [2] * 5, "benunit": [2, 2], "household": [2, 2]},
+        values={"household_net_income": [120, 80]},
+    )
+    reform = baseline._replace(values={"household_net_income": [180, 80]})
+    arguments = (baseline, reform, "household_net_income", "sum", "benunit")
+    # Both units pass, so household 1's whole gain counts.
+    assert _change(*arguments, relative_change_geq=0.25) == pytest.approx(60 * 2)
+    # Unit 1 alone gains 50%, and has two of household 1's three members.
+    assert _change(*arguments, relative_change_eq=0.5) == pytest.approx(40 * 2)
+
+
+def test_sum_uses_the_target_entity_weights():
+    """People keep their own weights when their household's differ."""
+    population = BASELINE._replace(weights={**BASELINE.weights, "household": [8, 11]})
+    arguments = (population, "household_net_income", "sum")
+    assert _aggregate(*arguments, "person") == pytest.approx(800 * 2 + 100 * 5)
+    assert _aggregate(*arguments, "household") == pytest.approx(800 * 8 + 100 * 11)
+
+
+def test_count_does_not_divide():
+    """A variable of categories has no shares, but people can be counted."""
+    values = {**BASELINE.values, "tenure_type": ["RENT_PRIVATELY", "OWNED_OUTRIGHT"]}
+    population = BASELINE._replace(values=values)
+    count = _aggregate(population, "tenure_type", "count", "person")
+    assert count == pytest.approx(4 * 2 + 5)
+
+
+def test_id_filter_reads_each_persons_own_link():
+    """Person 2 links to household 99, which the household table lacks."""
+    baseline = Population(
+        people=[(1, 1), (99, 1)],
+        units={"person": [1, 2], "benunit": [1], "household": [1]},
+        weights={"person": [2, 3], "benunit": [2], "household": [2]},
+        values={"employment_income": [10, 20]},
+    )
+    reform = baseline._replace(values={"employment_income": [11, 24]})
+    arguments = ("employment_income", "sum", "person")
+    for household, level, change in [(1, 10 * 2, 1 * 2), (99, 20 * 3, 4 * 3)]:
+        chosen = dict(filter_variable="household_id", filter_variable_eq=household)
+        assert _aggregate(baseline, *arguments, **chosen) == pytest.approx(level)
+        assert _change(baseline, reform, *arguments, **chosen) == pytest.approx(change)
 
 
 def test_change_filter_reads_the_baseline():

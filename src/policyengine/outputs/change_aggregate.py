@@ -21,13 +21,15 @@ class ChangeAggregateType(str, Enum):
 class ChangeAggregate(Output):
     """A weighted sum, mean or count of a variable's reform-minus-baseline change.
 
-    The change maps to ``entity`` as in ``Aggregate``. The absolute and
-    relative change thresholds test the full change of each unit's group:
-    at a person entity, ``change_geq=500`` selects the people whose
-    household gains at least 500. ``filter_variable`` tests the baseline
-    simulation's values, with each unit taking its group's full value. SUM
-    then adds the selected units' equal shares of their groups' changes, so
-    a household's change counts once; MEAN and COUNT use the full changes.
+    Both simulations' values map to ``entity`` as in ``Aggregate``. The
+    filters read full values, where each unit has the whole value of every
+    group it shares members with: the absolute and relative change thresholds
+    test the change in that full value, and ``filter_variable`` tests its
+    value in the baseline. For ``household_net_income`` at a person entity,
+    ``change_geq=500`` selects the people whose household gains at least 500.
+    MEAN and COUNT use the full changes too. SUM adds the selected units'
+    equal shares of their groups' changes, so selecting one of a household's
+    four members counts a quarter of its change.
     """
 
     baseline_simulation: Simulation

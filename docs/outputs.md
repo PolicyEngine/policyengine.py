@@ -59,7 +59,9 @@ Aggregate(
 )
 ```
 
-`entity` sets the units to aggregate over and defaults to the variable's own entity. When a group variable is aggregated at another entity, SUM splits each group's value equally among its members and gives each unit its members' shares, so a household's value counts once however many people or tax units it holds. Without a filter, that SUM equals the SUM at the variable's own entity when every group has members, every member links to a unit of the target entity, and every person carries the weight of each unit they belong to, as in the US and UK datasets. MEAN, COUNT and filters give each unit the full value of its group, so at a smaller entity SUM divided by COUNT is not MEAN. A filtered SUM adds the shares that pass the filter:
+`entity` sets the units to aggregate over and defaults to the variable's own entity. When a group variable is aggregated at another entity, SUM splits each group's value equally among its members and gives each unit its members' shares. MEAN, COUNT and filters give each unit the full value of every group it shares members with, so SUM divided by COUNT need not equal MEAN.
+
+Without a filter, SUM at another entity counts each group's value once and equals the SUM at the variable's own entity, provided every group has members, every member links to a unit of the target entity, and every person carries the weight of each unit they belong to. A filtered SUM adds only the shares of the units that pass:
 
 ```python
 Aggregate(
@@ -105,7 +107,7 @@ winners = ChangeAggregate(
 
 Or on a relative change — `relative_change_geq=0.05` selects households with a 5 %+ gain.
 
-At another entity, the absolute and relative change thresholds test the full change of each unit's group, `filter_variable` tests the baseline's full group values, and SUM adds the selected units' shares, as in `Aggregate`. With `entity="person"`, `change_geq=500` selects the people whose household gains at least 500, and SUM counts each selected household's change once.
+At another entity, the filters read full values, as in `Aggregate`: the change thresholds test the change in each unit's full value, and `filter_variable` tests its full value in the baseline. SUM then adds the selected units' shares. For `household_net_income` with `entity="person"`, `change_geq=500` selects the people whose household gains at least 500, and SUM counts each of those households' changes once because all their members pass together. Adding an age filter would leave only the shares of the members who pass it.
 
 ## DecileImpact
 

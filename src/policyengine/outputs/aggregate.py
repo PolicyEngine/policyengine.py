@@ -91,9 +91,8 @@ def map_output_column(
     By default each unit adds up the full values of the source units it
     shares members with, so everyone in a household gets its whole income.
     With ``split``, a group's value divides equally among its members and
-    each unit adds up its own members' shares, so a weighted sum counts the
-    value once. A person's value has no members to divide among, so it maps
-    the same either way.
+    each unit adds up its own members' shares. A person's value has no
+    members to divide among, so it maps the same either way.
 
     Args:
         data: The simulation's output data.
@@ -105,14 +104,26 @@ def map_output_column(
     Returns:
         A MicroSeries with the target entity's weights.
     """
-    divide = split and source_entity != data.person_entity
-    return data.map_to_entity(
-        source_entity,
-        target_entity,
-        # As values, the column can't collide with a target column of its name.
-        values=getattr(data, source_entity)[variable].array,
-        how="divide" if divide else "sum",
+    person = data.person_entity
+    divide = split and source_entity != person
+    # Merging into the person table renames a column that both tables have.
+    # The IDs that link people to groups are the exception: they stay as they
+    # are, so people keep their own link even if no group has that ID.
+    renamed = (
+        target_entity == person
+        and variable in getattr(data, person).columns
+        and not variable.endswith("_id")
     )
+    if divide or renamed:
+        return data.map_to_entity(
+            source_entity,
+            target_entity,
+            values=getattr(data, source_entity)[variable].array,
+            how="divide" if divide else "sum",
+        )
+    return data.map_to_entity(source_entity, target_entity, columns=[variable])[
+        variable
+    ]
 
 
 class Aggregate(Output):
@@ -123,21 +134,19 @@ class Aggregate(Output):
     adds up each group's members.
 
     For a group variable at any other entity, SUM divides each group's value
-    equally among its members and gives each unit its own members' shares,
-    so a household's value counts once however many people or smaller groups
-    it holds. MEAN, COUNT and the filters give each unit the full value of
-    its group instead. At a person entity, for example, MEAN of
-    ``household_net_income`` is the mean income of each person's household,
-    so SUM divided by COUNT doesn't equal MEAN. A filtered SUM adds the
-    shares of the units that pass: summing ``household_net_income`` over
-    people under 18 returns children's equal shares of their households'
-    income.
+    equally among its members and gives each unit its own members' shares.
+    MEAN, COUNT and the filters instead give each unit the full value of
+    every group it shares members with. At a person entity, for example,
+    MEAN of ``household_net_income`` is the mean income of each person's
+    household, so SUM divided by COUNT need not equal MEAN. A filtered SUM
+    adds the shares of the units that pass: summing ``household_net_income``
+    over people under 18 returns children's equal shares of their
+    households' income, not those households' whole income.
 
-    An unfiltered SUM at another entity equals the SUM at the variable's own
-    entity when every group has members, every member links to a unit of
-    the target entity, and every person carries the weight of each unit
-    they belong to, as in the US and UK datasets, where every entity takes
-    its household's weight.
+    An unfiltered SUM at another entity counts each group's value once, so
+    it equals the SUM at the variable's own entity, when every group has
+    members, every member links to a unit of the target entity, and every
+    person carries the weight of each unit they belong to.
     """
 
     simulation: Simulation
