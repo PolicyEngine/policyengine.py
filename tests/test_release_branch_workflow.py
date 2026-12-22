@@ -1,8 +1,8 @@
 """The release branch's copy of ``push.yaml`` publishes in its own series.
 
-``release/us-2.177.3`` starts from the 6.28.9 tag and publishes .py releases
-that pin policyengine-us 2.177.3, beside main's newer releases. A merge into
-the branch runs the same jobs as a merge into main, except that:
+``release/6.28.x`` starts from the 6.28.9 tag and publishes 6.28 patch
+releases, the first on policyengine-us 2.177.3, beside main's newer releases.
+A merge into the branch runs the same jobs as a merge into main, except that:
 
 - the version stays in the branch's own major.minor series, since the highest
   tag in the repository is main's;
@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_BRANCH = "release/us-2.177.3"
+RELEASE_BRANCH = "release/6.28.x"
 
 
 def _workflow() -> dict:
