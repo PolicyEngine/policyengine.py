@@ -146,8 +146,8 @@
       "certification": {
         "built_with_model_version": "2.145.3",
         "certified_by": "policyengine.py bundle certification",
-        "certified_for_core_version": "3.43.0",
-        "certified_for_model_version": "2.230.2",
+        "certified_for_core_version": "3.49.22",
+        "certified_for_model_version": "2.238.19",
         "compatibility_basis": "compatibility_checked_exact_pair",
         "core_binding": "certified",
         "data_build_id": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z"
@@ -293,9 +293,9 @@
       "default_dataset_uri": "hf://policyengine/populace-us/releases/microcosm-us-2024-national/populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5@2155df16b8cae2c30b30000355835a3a2d2c2a19",
       "model_package": {
         "name": "policyengine-us",
-        "sha256": "106dd98cec424e23f069761822837fb1b211fafa5d58eb215e17a3b91452fa36",
-        "version": "2.230.2",
-        "wheel_url": "https://files.pythonhosted.org/packages/e3/20/50c02486f6702db500e96b63c6d37be82019fa4126c04d96b4088d95b8d9/policyengine_us-2.230.2-py3-none-any.whl"
+        "sha256": "efda12eb4a7c6074228882858dd4a264431a9dacae36f9758f61658dc3618802",
+        "version": "2.238.19",
+        "wheel_url": "https://files.pythonhosted.org/packages/08/92/73098b5ec8c9cbf93c67cad353f9696db9d07acfb75d983ac65228cde634/policyengine_us-2.238.19-py3-none-any.whl"
       },
       "policyengine_version": "6.30.0",
       "region_datasets": {
@@ -425,10 +425,10 @@
     },
     "policyengine-core": {
       "import_name": "policyengine_core",
-      "install_requirement": "policyengine-core==3.43.0",
+      "install_requirement": "policyengine-core==3.49.22",
       "name": "policyengine-core",
       "role": "runtime_dependency",
-      "version": "3.43.0"
+      "version": "3.49.22"
     },
     "policyengine-uk": {
       "country": "uk",
@@ -441,10 +441,10 @@
     "policyengine-us": {
       "country": "us",
       "import_name": "policyengine_us",
-      "install_requirement": "policyengine-us==2.230.2",
+      "install_requirement": "policyengine-us==2.238.19",
       "name": "policyengine-us",
       "role": "country_model",
-      "version": "2.230.2"
+      "version": "2.238.19"
     },
     "spm-calculator": {
       "country": "us",
