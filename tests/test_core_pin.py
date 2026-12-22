@@ -20,7 +20,8 @@ def _pyproject(**changed: str) -> str:
     [
         "'policyengine-core==1.2.3'",
         '"policyengine-core == 1.2.3"',
-        "\"policyengine-core==1.2.3; python_version >= '3.11'\"",
+        '"PolicyEngine_Core==1.2.3"',
+        '"policyengine-core==v1.2.3"',
         '"policyengine-core[foo]==1.2.3"',
         '"policyengine-core==1.2.3", # was "policyengine-core==1.2.2"\n',
     ],
@@ -39,8 +40,11 @@ def test_one_exact_pin_is_read_however_it_is_written(requirement):
         '"policyengine-core==1.2.*"',
         '"policyengine-core==1.2.3,<2"',
         '"policyengine-core==1.2.4"',
+        '"policyengine-core==1.2.3", "PolicyEngine.Core==1.2.2"',
+        "\"policyengine-core==1.2.3; python_version < '3.11'\"",
+        "\"policyengine-core==1.2.3; sys_platform == 'linux'\"",
     ],
 )
-def test_a_missing_loose_or_different_pin_fails(extra, requirement):
+def test_a_missing_loose_conditional_or_different_pin_fails(extra, requirement):
     with pytest.raises((AssertionError, ValueError)):
         pinned_core_version(_pyproject(**{extra: requirement}))
