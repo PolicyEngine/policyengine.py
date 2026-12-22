@@ -262,7 +262,7 @@ count = Aggregate(
     entity="person",
     aggregate_type=AggregateType.COUNT,
     filter_variable="age",
-    filter_geq=65,  # Age >= 65
+    filter_variable_geq=65,  # Age >= 65
 )
 count.run()
 ```
@@ -356,13 +356,13 @@ custom_totals = dataset.data.map_to_entity(
 ## Aggregate filter options
 ```python
 # Exact match
-filter_eq = value
+filter_variable_eq = value
 
 # Greater than/equal
-filter_geq = value
+filter_variable_geq = value
 
 # Less than/equal
-filter_leq = value
+filter_variable_leq = value
 
 # Quantile filtering (deciles)
 quantile = 10  # Split into 10 groups

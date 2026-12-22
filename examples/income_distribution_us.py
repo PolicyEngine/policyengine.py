@@ -118,8 +118,8 @@ def calculate_income_decile_statistics(simulation: Simulation) -> dict:
 
         agg = Aggregate(
             simulation=simulation,
-            variable="household_weight",
-            aggregate_type=AggregateType.SUM,
+            variable="household_net_income",
+            aggregate_type=AggregateType.COUNT,
             filter_variable="household_net_income",
             quantile=10,
             quantile_eq=decile_num,
