@@ -29,8 +29,8 @@
 #
 # The same runs check the newest policyengine-core release (or the version
 # named by hand) against both countries' pinned builds and model versions.
-# The plan leaves it out when the bundle already pins it, or a pull request
-# or a branch exists for
+# The plan leaves it out when the bundle already pins it (and no country
+# version named by hand moves), or a pull request or a branch exists for
 # certify/core/policyengine-core-<version>/<digest of both countries' pinned
 # builds and model versions>, so it is checked again once a pin changes. The
 # check-build job checks each of both countries' builds on it. The check-core
@@ -42,9 +42,18 @@
 # comments on or closes the "policyengine-core compatibility check failed"
 # issue, which names the country and step that failed.
 #
+# A run started by hand with check core can also name the policyengine-us or
+# policyengine-uk version to move to, or both (us_model_version and
+# uk_model_version), for a country release that needs another core version.
+# The check-build jobs then check that country's builds on the named version
+# instead of the pinned one, the check-core job certifies them for it, and the
+# one pull request moves the core pin and each named country's pin. A country
+# that is not named keeps its pinned version.
+#
 # Scheduled runs, and runs started by hand from main, work on main as above. A
 # run started by hand from another branch ("Use workflow from") checks that
-# branch instead: its code, its pinned builds and its pinned versions. A pass
+# branch instead: its code, its pinned builds and its pinned versions, apart
+# from a country version named for a core check. A pass
 # commits the certification to that branch, so a pull request can move a pin
 # itself. It opens no pull request, writes certify-build's pull request body to
 # the run's summary, and leaves the issues alone. It makes one certification:
@@ -74,6 +83,12 @@ on:
         default: all
       core_version:
         description: policyengine-core version to check against both countries (default the newest on PyPI); needs check core
+        required: false
+      us_model_version:
+        description: policyengine-us version to move to together with the core version (default the pinned one); needs check core
+        required: false
+      uk_model_version:
+        description: policyengine-uk version to move to together with the core version (default the pinned one); needs check core
         required: false
 
 permissions:
@@ -125,12 +140,16 @@ jobs:
           COUNTRY: ${{ inputs.country || 'both' }}
           MODEL_VERSION: ${{ inputs.model_version }}
           CORE_VERSION: ${{ inputs.core_version }}
+          US_MODEL_VERSION: ${{ inputs.us_model_version }}
+          UK_MODEL_VERSION: ${{ inputs.uk_model_version }}
         run: |
           python scripts/compatibility_workflow.py plan \
             --check "$CHECK" \
             --country "$COUNTRY" \
             --model-version "$MODEL_VERSION" \
             --core-version "$CORE_VERSION" \
+            --us-model-version "$US_MODEL_VERSION" \
+            --uk-model-version "$UK_MODEL_VERSION" \
             --ref "$GITHUB_REF" \
             --ref-protected "$GITHUB_REF_PROTECTED" \
             --repository "$GITHUB_REPOSITORY" \
@@ -406,12 +425,13 @@ jobs:
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --repository "$GITHUB_REPOSITORY"
 
-  # One core version against both countries' pinned builds and model
-  # versions, in one checkout: one core pin serves both countries, and each
-  # certify-build run rewrites the lock file, so the UK run starts from the
-  # US commit. When the UK certificate names the previous core, the US run's
-  # strict check leaves that comparison to the UK run, whose strict check
-  # covers both countries. It runs beside the model checks, not after them.
+  # One core version against both countries' pinned builds and model versions
+  # (or the model versions named by hand), in one checkout: one core pin serves
+  # both countries, and each certify-build run rewrites the lock file, so the
+  # UK run starts from the US commit. When the UK certificate names the
+  # previous core, the US run's strict check leaves that comparison to the UK
+  # run, whose strict check covers both countries. It runs beside the model
+  # checks, not after them.
   check-core:
     name: Certify the core version
     needs: [plan, check-build]
@@ -521,10 +541,17 @@ jobs:
             echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
-          git add --pathspec-from-file="${changed[0]}"
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Certify the Microcosm US builds for policyengine-core $CORE_VERSION"
+          # The list is empty when certification left every file as it was. That
+          # needs the core and this country's version to stay at their pins, and
+          # both of its builds to be certified without a compatibility record.
+          if [ -s "${changed[0]}" ]; then
+            git add --pathspec-from-file="${changed[0]}"
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "Certify the Microcosm US builds for policyengine-core $CORE_VERSION"
+          else
+            echo "The US certification changed no file, so there is nothing to commit."
+          fi
       - name: Certify the UK builds for the core version
         if: steps.build-checks.outputs.certified != 'true'
         id: certify-uk
@@ -569,10 +596,17 @@ jobs:
             echo "::error::certify-build left ${#changed[@]} changed-path lists for $COUNTRY in $OUTPUT_DIR, not one."
             exit 1
           fi
-          git add --pathspec-from-file="${changed[0]}"
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Certify the Microcosm UK builds for policyengine-core $CORE_VERSION"
+          # The list is empty when certification left every file as it was. That
+          # needs the core and this country's version to stay at their pins, and
+          # both of its builds to be certified without a compatibility record.
+          if [ -s "${changed[0]}" ]; then
+            git add --pathspec-from-file="${changed[0]}"
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "Certify the Microcosm UK builds for policyengine-core $CORE_VERSION"
+          else
+            echo "The UK certification changed no file, so there is nothing to commit."
+          fi
       # Made after both certifications, because App tokens last an hour. A
       # push and a pull request made with the App's token start the pull
       # request's own workflows; the job's token would not.
@@ -592,7 +626,6 @@ jobs:
           BRANCH: ${{ fromJSON(needs.plan.outputs.core_entry).branch }}
           # false for a run on a branch other than main.
           OPENS_PULL_REQUEST: ${{ fromJSON(needs.plan.outputs.core_entry).opens_pull_request }}
-          CORE_VERSION: ${{ fromJSON(needs.plan.outputs.core_entry).core_version }}
           US_OUTPUT_DIR: ${{ runner.temp }}/certification-us
           UK_OUTPUT_DIR: ${{ runner.temp }}/certification-uk
         run: |
@@ -609,6 +642,7 @@ jobs:
             --body "${us_bodies[0]}" \
             --body "${uk_bodies[0]}" \
             --out "$body"
+          title=$(python3 scripts/compatibility_workflow.py core-title --entry "$ENTRY")
           # git asks gh for credentials, and gh gives it GH_TOKEN.
           gh auth setup-git
           # A push would bring back a branch deleted during the check.
@@ -623,7 +657,7 @@ jobs:
             exit 0
           fi
           url=$(gh pr create --draft --base main --head "$BRANCH" \
-            --title "Move policyengine-core to $CORE_VERSION for both countries' pinned builds" \
+            --title "$title" \
             --body-file "$body")
           echo "url=$url" >> "$GITHUB_OUTPUT"
       # python3, not python: the runner has it even when setup-python failed.

@@ -221,7 +221,10 @@ run's strict check covers both countries. Only
 when both pass does it open one draft pull request moving the core pin,
 from branch `certify/core/policyengine-core-<version>/<digest of both
 countries' pinned builds and model versions>`. A failure opens or comments
-on the "policyengine-core compatibility check failed" issue. The
+on the "policyengine-core compatibility check failed" issue. For a country
+release that needs another core version, a run started by hand with
+`check: core` also takes `us_model_version` and `uk_model_version`, and its
+pull request moves the core pin and each named country pin together. The
 [runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
 the details.
 

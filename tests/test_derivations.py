@@ -74,10 +74,8 @@ def test_derive_returns_structured_tree_for_us_income_tax():
     assert derivation.trace.name == "income_tax_before_credits"
     # Tree should include the canonical AGI/taxable-income path. We don't
     # bind to specific numerics so the test stays stable across model
-    # parameter updates. The path runs through ``income_tax_before_surtax``
-    # and ``regular_tax_before_credits`` (policyengine-us#12322), so AGI
-    # sits six levels below the root.
-    text = derivation.trace_text(max_depth=6)
+    # parameter updates.
+    text = derivation.trace_text(max_depth=4)
     assert "taxable_income" in text
     assert "adjusted_gross_income" in text
 
@@ -89,10 +87,9 @@ def test_top_level_contributions_lists_immediate_children():
     contributions = top_level_contributions(derivation)
     assert contributions, "expected at least one top-level dependency"
     names = {name for name, _ in contributions}
-    # ``income_tax_before_credits`` adds only ``income_tax_before_surtax``,
-    # to which contributed surtax reforms add (policyengine-us#12322); the
-    # regular tax, AMT and rates path sit below it.
-    assert "income_tax_before_surtax" in names
+    # ``income_tax_before_credits`` is the sum of regular tax, AMT, capital
+    # gains tax, etc. We check for the rates path which is always present.
+    assert "income_tax_main_rates" in names
 
 
 def test_trace_text_drops_zero_subtrees_below_depth_one():

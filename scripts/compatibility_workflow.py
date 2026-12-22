@@ -5,7 +5,7 @@
 Fridays, and by hand for a named model or core version. It checks each
 country's newest model release (the model check) and the newest
 ``policyengine-core`` release against both countries' pinned builds and model
-versions (the core check). It uses four commands:
+versions (the core check). It uses five commands:
 
 ``plan``
     For each country, choose the model version to check: the newest
@@ -22,6 +22,9 @@ versions (the core check). It uses four commands:
     newest ``policyengine-core`` release, or the one named by hand, with
     both countries' pinned model versions and builds and the branch
     ``certify/core/policyengine-core-<version>/<digest of those six pins>``.
+    ``--us-model-version`` and ``--uk-model-version`` name the version a
+    country moves to in the same core check, in place of its pinned one, for
+    a country release that needs another core version.
     A failed core lookup is named ``core`` in ``unplanned``, and the model
     checks still run. ``--check models`` or ``--check core`` plans one kind.
     A run started by hand from a branch other than main (``--ref``) plans one
@@ -47,6 +50,10 @@ versions (the core check). It uses four commands:
 ``core-body``
     Write the core check's pull request body: the core versions and the six
     pins, then each country's ``certify-build`` body.
+
+``core-title``
+    Print the core check's pull request title, which names each package the
+    run moves.
 
 It reads only the bundle manifest, PyPI and GitHub (through ``gh`` and
 ``git ls-remote``), so it runs without installing .py.
@@ -296,8 +303,9 @@ def core_certification_branch(
     """The branch for one check of a core version against both countries' pins.
 
     It ends in the first 12 hexadecimal characters of the SHA-256 of both
-    countries' pinned national build, local-area build and model version, so
-    a core version already checked is checked again once any of them changes.
+    countries' pinned national build, local-area build and model version (the
+    version named by hand for a country that moves), so a core version
+    already checked is checked again once any of them changes.
     ``core`` is not a country, so it never names a model check's branch.
     """
 
@@ -318,27 +326,36 @@ def plan_core(
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]] = None,
+    model_versions: Optional[Mapping[str, str]] = None,
     target_branch: Optional[str] = None,
 ) -> dict[str, Any]:
     """The core check's entry: what to check, or why it is left out.
 
     ``core_version`` names the version to check by hand; without it the
     check takes ``newest_version("policyengine-core")``. Both countries keep
-    their pinned model versions and builds. The version is left out when the
-    bundle pins it, its branch already has a pull request, or
-    ``branch_exists`` says the branch was pushed without one. With a
-    ``target_branch``, as for a model version, only a version that branch
-    pins is left out. A failed lookup gives the action ``error`` with the
-    error as its reason; a named version that is not a plain release number
-    is refused.
+    their pinned builds, and their pinned model versions unless
+    ``model_versions`` names another one by country. A country whose version
+    moves also has ``pinned_model_version`` in its part of the entry.
+
+    The check is left out when the bundle pins the core version and no
+    country's version moves, when its branch already has a pull request, or
+    when ``branch_exists`` says the branch was pushed without one. With a
+    ``target_branch``, as for a model version, only versions that branch
+    already pins are left out. A failed lookup gives the action ``error``
+    with the error as its reason; a named version that is not a plain
+    release number is refused.
     """
 
     if core_version is not None:
         _check_version(core_version, "core")
+    model_versions = model_versions or {}
+    for model_version in model_versions.values():
+        _check_version(model_version)
     try:
         return _plan_core(
             bundle,
             core_version=core_version,
+            model_versions=model_versions,
             newest_version=newest_version,
             pull_request_exists=pull_request_exists,
             branch_exists=branch_exists,
@@ -358,6 +375,7 @@ def _plan_core(
     bundle: Mapping[str, Any],
     *,
     core_version: Optional[str],
+    model_versions: Mapping[str, str],
     newest_version: Callable[[str], str],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Optional[Callable[[str], bool]],
@@ -373,16 +391,18 @@ def _plan_core(
         model_package = _check_name(
             "model package", bundle["countries"][country]["model_package"]
         )
+        pinned_model = _check_version(bundle["packages"][model_package]["version"])
+        model_version = model_versions.get(country, pinned_model)
         countries[country] = {
             "model_package": model_package,
-            "model_version": _check_version(
-                bundle["packages"][model_package]["version"]
-            ),
+            "model_version": model_version,
             **_pinned_builds(bundle, country),
         }
+        if model_version != pinned_model:
+            countries[country]["pinned_model_version"] = pinned_model
     branch = target_branch or core_certification_branch(version, countries)
 
-    if version == pinned_core:
+    if version == pinned_core and not _moving_countries(countries):
         action, reason = "skip", "already_pinned"
     elif target_branch is not None:
         action, reason = "check", None
@@ -406,8 +426,37 @@ def _plan_core(
     }
 
 
+def _moving_countries(countries: Mapping[str, Mapping[str, str]]) -> list[str]:
+    """The countries whose model version a core check moves from its pin."""
+
+    return [
+        country for country in COUNTRIES if "pinned_model_version" in countries[country]
+    ]
+
+
 def build_label(country: str, kind: str) -> str:
     return f"{COUNTRY_LABELS[country]} {kind} build"
+
+
+def _model_version_moved_from(pins: Mapping[str, str]) -> str:
+    """A core check's country model version before the check: its pin."""
+
+    return pins.get("pinned_model_version", pins["model_version"])
+
+
+def _build_check_label(
+    country: str, kind: str, pins: Mapping[str, str], core_version: str
+) -> str:
+    """A check job's name: the build, and each version it is checked on that
+    a run moves to."""
+
+    model = f"{pins['model_package']} {pins['model_version']}"
+    if not core_version:
+        return f"{build_label(country, kind)}, {model}"
+    label = f"{build_label(country, kind)}, {CORE_PACKAGE} {core_version}"
+    if "pinned_model_version" in pins:
+        label += f" and {model}"
+    return label
 
 
 def plan_build_checks(
@@ -440,12 +489,7 @@ def plan_build_checks(
                 )
             },
             "core_version": core_version,
-            "label": f"{build_label(country, kind)}, "
-            + (
-                f"{CORE_PACKAGE} {core_version}"
-                if core_version
-                else f"{pins['model_package']} {pins['model_version']}"
-            ),
+            "label": _build_check_label(country, kind, pins, core_version),
             "result": ("core_" if core_version else "")
             + f"{country}_{kind.replace('-', '_')}",
         }
@@ -458,13 +502,20 @@ def changed_pins(entry: Mapping[str, Any], bundle: Mapping[str, Any]) -> list[st
     """The pins a planned entry was based on that ``bundle`` no longer has.
 
     A model check is based on its own country's pins and the core's, a core
-    check on both countries' and the core's.
+    check on both countries' and the core's. A country version that a core
+    check moves is based on the one it moves from.
     """
 
     core = bundle["packages"][CORE_PACKAGE]["version"]
     compared = [(CORE_PACKAGE, entry["pinned_core_version"], core)]
     planned = (
-        entry["countries"]
+        {
+            country: {
+                **pins,
+                "model_version": _model_version_moved_from(pins),
+            }
+            for country, pins in entry["countries"].items()
+        }
         if _is_core(entry)
         else {entry["country"]: {**entry, "model_version": entry["pinned_version"]}}
     )
@@ -733,6 +784,15 @@ def report(
     issues.create(repository, title, "\n".join(lines))
 
 
+def _model_label(planned: Mapping[str, str]) -> str:
+    """A country's model in a core check, with the pin it moves from, if any."""
+
+    label = f"{planned['model_package']} {planned['model_version']}"
+    if "pinned_model_version" in planned:
+        label += f" (the bundle pins {planned['pinned_model_version']})"
+    return label
+
+
 def _describe_core(entry: Mapping[str, Any]) -> list[str]:
     lines = [
         f"- Core: {entry['core_package']} {entry['core_version']} "
@@ -741,8 +801,7 @@ def _describe_core(entry: Mapping[str, Any]) -> list[str]:
     for country in COUNTRIES:
         pinned = entry["countries"][country]
         lines.append(
-            f"- {COUNTRY_LABELS[country]}: {pinned['model_package']} "
-            f"{pinned['model_version']}; national build "
+            f"- {COUNTRY_LABELS[country]}: {_model_label(pinned)}; national build "
             f"{pinned['national_release']} / {pinned['national_build']}; "
             f"local-area build {pinned['local_area_release']} / "
             f"{pinned['local_area_build']}"
@@ -813,14 +872,71 @@ def report_core(
 # ── The core pull request ─────────────────────────────────────────────────
 
 
+def _joined(parts: Sequence[str]) -> str:
+    """``a``, ``a and b``, or ``a, b and c``."""
+
+    *first, last = parts
+    return f"{', '.join(first)} and {last}" if first else last
+
+
+def _core_check_packages(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """The core and both models: each one's name, pinned and checked version."""
+
+    return [
+        (entry["core_package"], entry["pinned_core_version"], entry["core_version"]),
+        *(
+            (
+                planned["model_package"],
+                _model_version_moved_from(planned),
+                planned["model_version"],
+            )
+            for planned in (entry["countries"][country] for country in COUNTRIES)
+        ),
+    ]
+
+
+def core_pull_request_title(entry: Mapping[str, Any]) -> str:
+    """The core check's pull request title, naming each package it moves."""
+
+    moves = _joined(
+        [
+            f"{package} to {version}"
+            for package, pinned, version in _core_check_packages(entry)
+            if version != pinned
+        ]
+    )
+    return f"Move {moves} for both countries' pinned builds"
+
+
+def _core_moves(entry: Mapping[str, Any]) -> str:
+    """The sentence that says which packages a core check moves and, when a
+    country's version is one of them, which stay at their pins."""
+
+    packages = _core_check_packages(entry)
+    moves = _joined(
+        [
+            f"{package} from {pinned} to {version}"
+            for package, pinned, version in packages
+            if version != pinned
+        ]
+    )
+    sentence = f"Moves {moves} for both countries' pinned Microcosm builds"
+    if not _moving_countries(entry["countries"]):
+        return f"{sentence} and model versions."
+    kept = [
+        f"{package} stays at {version}"
+        for package, pinned, version in packages
+        if version == pinned
+    ]
+    return f"{sentence}; {_joined(kept)}." if kept else f"{sentence}."
+
+
 def core_pull_request_body(entry: Mapping[str, Any], bodies: Mapping[str, str]) -> str:
-    """The core check's pull request body: a header naming the core versions
-    and the six pins, then each country's ``certify-build`` body."""
+    """The core check's pull request body: a header naming the versions that
+    move and the six pins, then each country's ``certify-build`` body."""
 
     lines = [
-        f"Moves {entry['core_package']} from {entry['pinned_core_version']} to "
-        f"{entry['core_version']} for both countries' pinned Microcosm builds "
-        "and model versions. The check-model-compatibility workflow ran "
+        f"{_core_moves(entry)} The check-model-compatibility workflow ran "
         f"`certify-build --core-version {entry['core_version']}` for the US, "
         "committed it, then ran it for the UK on top of that commit in the "
         "same checkout. Where the US section lists the UK as still to certify "
@@ -875,6 +991,13 @@ def _core_summary(entry: Mapping[str, Any]) -> str:
             f"| {entry['core_package']} {entry['core_version']} | "
             f"{entry['pinned_core_version']} | {entry['branch']} | {action} |"
         )
+        moving = _moving_countries(entry["countries"])
+        if moving:
+            rows += ["", "Country versions this core check moves:", ""]
+            rows += [
+                f"- {COUNTRY_LABELS[country]}: {_model_label(entry['countries'][country])}"
+                for country in moving
+            ]
     return "\n".join(rows) + "\n"
 
 
@@ -909,6 +1032,18 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         raise ValueError("A named model version needs --check models.")
     if args.core_version and args.check != "core":
         raise ValueError("A named core version needs --check core.")
+    named_model_versions = {
+        "us": args.us_model_version,
+        "uk": args.uk_model_version,
+    }
+    core_model_versions = {
+        country: version for country, version in named_model_versions.items() if version
+    }
+    if core_model_versions and args.check != "core":
+        raise ValueError(
+            "--us-model-version and --uk-model-version name a country's version "
+            "for the core check: each needs --check core."
+        )
     target_branch = target_branch_of(args.ref)
     if target_branch is not None and args.ref_protected == "true":
         # The App that pushes may skip the review the branch's rules ask for.
@@ -949,6 +1084,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         core = plan_core(
             bundle,
             core_version=args.core_version or None,
+            model_versions=core_model_versions,
             newest_version=newest_pypi_version,
             pull_request_exists=pull_request_from,
             branch_exists=remote_branch_exists,
@@ -1108,6 +1244,14 @@ def _cmd_core_body(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_core_title(args: argparse.Namespace) -> int:
+    entry = json.loads(args.entry)
+    if not _is_core(entry):
+        raise ValueError("core-title needs the core check's entry.")
+    print(core_pull_request_title(entry))
+    return 0
+
+
 def _add_outcome_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--entry", required=True, help="The plan's entry, as JSON")
     parser.add_argument("--outcome", choices=OUTCOMES)
@@ -1167,6 +1311,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Check this model version (one country, --check models)",
     )
     plan.add_argument("--core-version", help="Check this core version (--check core)")
+    for country in COUNTRIES:
+        plan.add_argument(
+            f"--{country}-model-version",
+            help=f"Move the {COUNTRY_LABELS[country]} model to this version in the "
+            "core check, instead of keeping its pinned one (--check core)",
+        )
     plan.add_argument(
         "--ref",
         default=f"refs/heads/{MAIN_BRANCH}",
@@ -1223,6 +1373,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     core_body.add_argument("--out", required=True)
     core_body.set_defaults(handler=_cmd_core_body)
+
+    core_title = commands.add_parser(
+        "core-title", help="Print the core check's pull request title"
+    )
+    core_title.add_argument("--entry", required=True, help="The core entry, as JSON")
+    core_title.set_defaults(handler=_cmd_core_title)
 
     args = parser.parse_args(argv)
     if (
