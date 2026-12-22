@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for us",
             "trov:mimeType": "application/json",
-            "trov:sha256": "81fc9790eeea7ca44a319fd6e831243b355f680660a6a00f94cfcc13fa070c9a"
+            "trov:sha256": "08e986e0e1ee344727b626054c716957a05c08a48b8e5d4e069a972ec143b884"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -102,7 +102,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "d14548c4c8c04b6921498c63798dac64f4374febdaa0418b2317d140bea3f251"
+          "trov:sha256": "393df9af5f81caaf813b07aa3674ff9d4e920ced27b2dc7ee0e1b253ce77164e"
         }
       },
       "trov:hasPerformance": {
