@@ -1,4 +1,4 @@
-"""Tests for the economy and household flags each parameter publishes."""
+"""Tests for the economy and household flags and the period each parameter publishes."""
 
 import json
 from types import SimpleNamespace
@@ -110,3 +110,30 @@ def test_country_models_publish_pinned_parameter_flags(country_model):
     }
 
     assert published_flags == PINNED_PARAMETER_FLAGS[country_model.country_id]
+
+
+# The period each value is for, as the country packages' parameter files state
+# it, directly or through propagate_metadata_to_children. None where they don't.
+PINNED_PARAMETER_PERIODS = {
+    "uk": {
+        "gov.hmrc.child_benefit.amount.eldest": "week",
+        "gov.hmrc.income_tax.rates.uk[0].rate": None,
+    },
+    "us": {
+        "gov.usda.snap.max_allotment.main.CONTIGUOUS_US.1": "month",
+        "gov.irs.income.bracket.rates.1": None,
+    },
+}
+
+
+def test_country_models_publish_pinned_parameter_periods(country_model):
+    model = country_model.model_version
+    pinned_periods = PINNED_PARAMETER_PERIODS[country_model.country_id]
+    published_periods = {
+        name: model.get_parameter(name).model_dump(include={"period"})
+        for name in pinned_periods
+    }
+
+    assert published_periods == {
+        name: {"period": period} for name, period in pinned_periods.items()
+    }
