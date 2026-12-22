@@ -2,6 +2,8 @@ from difflib import get_close_matches
 from enum import Enum
 from typing import Any, Optional
 
+from microdf import MicroSeries
+
 from policyengine.core import Output, Simulation, Variable
 
 
@@ -77,7 +79,77 @@ def require_output_column(
     )
 
 
+def map_output_column(
+    data: Any,
+    variable: str,
+    source_entity: str,
+    target_entity: str,
+    split: bool = False,
+) -> MicroSeries:
+    """Map one output column to another entity.
+
+    By default each unit adds up the full values of the source units it
+    shares members with, so everyone in a household gets its whole income.
+    With ``split``, a group's value divides equally among its members and
+    each unit adds up its own members' shares. A person's value has no
+    members to divide among, so it maps the same either way.
+
+    Args:
+        data: The simulation's output data.
+        variable: The column to map.
+        source_entity: The entity whose table holds the column.
+        target_entity: The entity to map it to.
+        split: Whether to divide group values among members.
+
+    Returns:
+        A MicroSeries with the target entity's weights.
+    """
+    # A caller's own data class may define only its tables and map_to_entity.
+    person = getattr(data, "person_entity", "person")
+    divide = split and source_entity != person
+    # Merging into the person table renames a column that both tables have.
+    # The IDs that link people to groups are the exception: they stay as they
+    # are, so people keep their own link even if no group has that ID.
+    renamed = (
+        target_entity == person
+        and variable in getattr(data, person).columns
+        and not variable.endswith("_id")
+    )
+    if divide or renamed:
+        return data.map_to_entity(
+            source_entity,
+            target_entity,
+            values=getattr(data, source_entity)[variable].array,
+            how="divide" if divide else "sum",
+        )
+    return data.map_to_entity(source_entity, target_entity, columns=[variable])[
+        variable
+    ]
+
+
 class Aggregate(Output):
+    """A weighted sum, mean or count of one variable in one simulation.
+
+    ``entity`` picks the units to aggregate over; it defaults to the
+    variable's own entity. A person variable aggregated at a group entity
+    adds up each group's members.
+
+    For a group variable at any other entity, SUM divides each group's value
+    equally among its members and gives each unit its own members' shares.
+    MEAN, COUNT and the filters instead give each unit the full value of
+    every group it shares members with. At a person entity, for example,
+    MEAN of ``household_net_income`` is the mean income of each person's
+    household, so SUM divided by COUNT need not equal MEAN. A filtered SUM
+    adds the shares of the units that pass: summing ``household_net_income``
+    over people under 18 returns children's equal shares of their
+    households' income, not those households' whole income.
+
+    An unfiltered SUM at another entity counts each group's value once, so
+    it equals the SUM at the variable's own entity, when every group has
+    members, every member links to a unit of the target entity, and every
+    person carries the weight of each unit they belong to.
+    """
+
     simulation: Simulation
     variable: str
     aggregate_type: AggregateType
@@ -136,10 +208,13 @@ class Aggregate(Output):
                 self.simulation,
                 "Aggregate.variable",
             )
-            mapped = self.simulation.output_dataset.data.map_to_entity(
-                var_obj.entity, target_entity, columns=[self.variable]
+            series = map_output_column(
+                self.simulation.output_dataset.data,
+                self.variable,
+                var_obj.entity,
+                target_entity,
+                split=self.aggregate_type == AggregateType.SUM,
             )
-            series = mapped[self.variable]
         else:
             require_output_column(
                 data,
@@ -169,12 +244,12 @@ class Aggregate(Output):
                     self.simulation,
                     "Aggregate.filter_variable",
                 )
-                filter_mapped = self.simulation.output_dataset.data.map_to_entity(
+                filter_series = map_output_column(
+                    self.simulation.output_dataset.data,
+                    self.filter_variable,
                     filter_var_obj.entity,
                     target_entity,
-                    columns=[self.filter_variable],
                 )
-                filter_series = filter_mapped[self.filter_variable]
             else:
                 require_output_column(
                     data,

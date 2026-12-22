@@ -59,6 +59,21 @@ Aggregate(
 )
 ```
 
+`entity` sets the units to aggregate over and defaults to the variable's own entity. When a group variable is aggregated at another entity, SUM splits each group's value equally among its members and gives each unit its members' shares. MEAN, COUNT and filters give each unit the full value of every group it shares members with, so SUM divided by COUNT need not equal MEAN.
+
+Without a filter, SUM at another entity counts each group's value once and equals the SUM at the variable's own entity, provided every group has members, every member links to a unit of the target entity, and every person carries the weight of each unit they belong to. A filtered SUM adds only the shares of the units that pass:
+
+```python
+Aggregate(
+    simulation=baseline,
+    variable="household_net_income",
+    aggregate_type=AggregateType.SUM,
+    entity="person",
+    filter_variable="age",
+    filter_variable_leq=17,  # children's equal shares of household income
+)
+```
+
 ## ChangeAggregate
 
 Difference between a baseline and a reform, optionally filtered.
@@ -91,6 +106,8 @@ winners = ChangeAggregate(
 ```
 
 Or on a relative change — `relative_change_geq=0.05` selects households with a 5 %+ gain.
+
+At another entity, the filters read full values, as in `Aggregate`: the change thresholds test the change in each unit's full value, and `filter_variable` tests its full value in the baseline. SUM then adds the selected units' shares. For `household_net_income` with `entity="person"`, `change_geq=500` selects the people whose household gains at least 500, and SUM counts each of those households' changes once because all their members pass together. Adding an age filter would leave only the shares of the members who pass it.
 
 ## DecileImpact
 
