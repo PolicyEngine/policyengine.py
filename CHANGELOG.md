@@ -1,3 +1,12 @@
+## [6.28.10] - 2026-12-22
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261219T200441Z-ec078bb0` (microcosm_uk_2024_25, policyengine-uk 3.12.3) into the PolicyEngine bundle manifest.
+- Certify the US populace data release `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z` (microcosm_us_2024, policyengine-us 2.177.3) into the PolicyEngine bundle manifest. It moves policyengine-core from 3.43.0 to 3.49.22.
+- Published from `release/6.28.x`, apart from `main`, this 6.28 release pins policyengine-core 3.49.22 (from 3.43.0), policyengine-us 2.177.3 (from 2.230.2), the last release without policyengine-us 2.178.0's federal income tax on dependents' own income, and policyengine-uk 3.12.3 (from 3.0.1). The US flat file's state assignment returns to policyengine-us 2.177.3's formulas.
+
+
 ## [6.28.9] - 2026-12-21
 
 ### Changed
