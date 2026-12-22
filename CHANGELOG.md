@@ -1,3 +1,10 @@
+## [6.31.1] - 2026-12-22
+
+### Fixed
+
+- SUM in `Aggregate` and `ChangeAggregate` divides a group's value equally among its members when it maps the value to another entity, instead of copying the full value to every unit. A filtered SUM adds the shares of the units that pass. MEAN, COUNT and filters keep full values. Both classes can now map a variable other than an ID to people when the person table has a column of the same name, such as the UK's `universal_credit`.
+
+
 ## [6.31.0] - 2026-12-22
 
 ### Added
