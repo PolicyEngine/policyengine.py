@@ -232,6 +232,9 @@ class Simulation(BaseModel):
             self.run()
             self.save()
 
+        if not self.tax_benefit_model_version._should_cache_output():
+            return
+
         # Cache a snapshot: changing this Simulation's selection then running
         # it again must not overwrite the receipt for an earlier cache key.
         _cache.add(

@@ -114,6 +114,10 @@ class TaxBenefitModelVersion(BaseModel):
         """Check whether a cached output belongs to the request."""
         return True
 
+    def _should_cache_output(self) -> bool:
+        """Whether ``Simulation.ensure()`` may store this run in the in-memory cache."""
+        return True
+
     def add_parameter(self, param: "Parameter") -> None:
         """Add a parameter and index it for fast lookup."""
         self.parameters.append(param)
