@@ -729,7 +729,15 @@ def us_release_without_constructor_copy(monkeypatch):
     Replaces the two constructor steps that build or read the copy with
     functions that do nothing, which leaves the state core's constructor
     leaves. Releases that have neither step are unchanged.
+
+    It also assumes project 17's 4.1 · 3: ``migrate_social_security_inputs``
+    reads ``simulation.baseline`` only when ``include_baseline`` is true.
+    Releases today read it either way, and reading it builds the copy that
+    .py's call with ``include_baseline=False``, after loading a dataset, must
+    leave unbuilt.
     """
+    import inspect
+
     import policyengine_us.system as us_system
 
     def do_nothing(simulation):
@@ -740,6 +748,39 @@ def us_release_without_constructor_copy(monkeypatch):
     )
     monkeypatch.setattr(
         us_system, "migrate_social_security_inputs", do_nothing, raising=False
+    )
+
+    try:
+        from policyengine_us.tools import social_security_inputs
+    except ImportError:
+        return
+    migrate = social_security_inputs.migrate_social_security_inputs
+
+    def migrate_reading_baseline_only_when_asked(
+        simulation, *, include_baseline=True, **options
+    ):
+        if include_baseline:
+            return migrate(simulation, include_baseline=True, **options)
+        simulation_class = type(simulation)
+        inherited = inspect.getattr_static(simulation, "baseline")
+
+        def baseline_unless_migrating(this):
+            if this is simulation:
+                return None
+            return inherited.__get__(this, type(this))
+
+        with monkeypatch.context() as during_call:
+            during_call.setattr(
+                simulation_class,
+                "baseline",
+                property(baseline_unless_migrating, inherited.fset),
+            )
+            return migrate(simulation, include_baseline=False, **options)
+
+    monkeypatch.setattr(
+        social_security_inputs,
+        "migrate_social_security_inputs",
+        migrate_reading_baseline_only_when_asked,
     )
 
 
