@@ -1,6 +1,5 @@
 import hashlib
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -10,13 +9,10 @@ from policyengine import bundle
 from policyengine.cli import main as cli_main
 from policyengine.provenance.dataset_materialization import MaterializedDataset
 from policyengine.provenance.manifest import get_release_manifest
+from tests.fixtures.core_pin import pinned_core_version
 
-PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
-#: The one policyengine-core release every extra in pyproject.toml pins. The
-#: unpacking fails if two extras pin different ones.
-(PINNED_CORE_VERSION,) = set(
-    re.findall(r'"policyengine-core==([^"]+)"', PYPROJECT.read_text())
-)
+#: The one policyengine-core release both country models install with.
+PINNED_CORE_VERSION = pinned_core_version()
 
 
 def _sha256(payload: bytes) -> str:

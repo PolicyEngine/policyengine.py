@@ -38,6 +38,7 @@ from policyengine.provenance.manifest import (
     resolve_managed_dataset_reference,
     resolve_region_dataset_path,
 )
+from tests.fixtures.core_pin import pinned_core_version
 
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 POLICYENGINE_VERSION = re.search(
@@ -45,11 +46,8 @@ POLICYENGINE_VERSION = re.search(
     PYPROJECT.read_text(),
     re.MULTILINE,
 ).group(1)
-#: The one policyengine-core release every extra in pyproject.toml pins. The
-#: unpacking fails if two extras pin different ones.
-(PINNED_CORE_VERSION,) = set(
-    re.findall(r'"policyengine-core==([^"]+)"', PYPROJECT.read_text())
-)
+#: The one policyengine-core release both country models install with.
+PINNED_CORE_VERSION = pinned_core_version()
 US_MODEL_VERSION = "2.230.2"
 US_BUILT_WITH_MODEL_VERSION = "2.145.3"
 US_DATA_RELEASE_VERSION = "0.1.0"
