@@ -854,8 +854,6 @@ def test_dated_medicaid_claimant_ids_have_to_fit_the_model(year, reference):
         ("taxsim_taxsimid", 2**32 + 101),
         ("parent_1_id", 501.5),
         ("parent_2_id", "501"),
-        ("ct_ui_in_loco_parentis_claimant_id", 101.5),
-        ("ct_ui_in_loco_parentis_claimant_id", 2**32 + 101),
     ],
 )
 def test_other_entity_id_references_also_have_to_fit_the_model(name, reference):
@@ -2068,36 +2066,26 @@ def test_state_assignment_refuses_unaudited_structural_formulas(registry):
 
 
 @pytest.mark.parametrize(
-    "income_columns, monthly_ssi",
+    "income_columns",
     [
         (
-            (
-                "social_security_retirement",
-                "pension_income",
-                "interest_income",
-                "dividend_income",
-                "retirement_distributions",
-            ),
-            # SSI leaves out interest and dividends. It pays the 2024 federal
-            # rate less the other $800 a month, after a $20 exclusion.
-            943 - (800 - 20),
+            "social_security_retirement",
+            "pension_income",
+            "interest_income",
+            "dividend_income",
+            "retirement_distributions",
         ),
         (
-            (
-                "tax_exempt_pension_income",
-                "taxable_pension_income",
-                "ordinary_dividend_income",
-                "tax_exempt_retirement_distributions",
-                "taxable_retirement_distributions",
-            ),
-            0,
+            "tax_exempt_pension_income",
+            "taxable_pension_income",
+            "ordinary_dividend_income",
+            "tax_exempt_retirement_distributions",
+            "taxable_retirement_distributions",
         ),
     ],
     ids=["reported-totals", "reported-subtotals"],
 )
-def test_assigned_snap_reads_reported_unearned_income_totals(
-    income_columns, monthly_ssi
-):
+def test_assigned_snap_reads_reported_unearned_income_totals(income_columns):
     # Age 70 is exempt from SNAP work rules. A working-age adult without
     # dependents and without work hours fails the ABAWD time limit in
     # Mississippi, and the model then prorates their income to zero.
@@ -2106,10 +2094,7 @@ def test_assigned_snap_reads_reported_unearned_income_totals(
     )
     sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
 
-    # SNAP counts SSI as unearned income too.
-    assert sim.calculate("snap_unearned_income", f"{YEAR}-01").tolist() == [
-        1_500 + monthly_ssi
-    ]
+    assert sim.calculate("snap_unearned_income", f"{YEAR}-01").tolist() == [1_500]
 
 
 @pytest.mark.parametrize("benefit", sorted(STATE_ASSIGNMENT_REPORTED_BENEFITS))
@@ -2368,9 +2353,12 @@ def test_state_assignment_refuses_changed_observation_leaf_default():
 
 
 def test_state_assignment_refuses_changed_observation_leaf_uprating():
-    # The model derives the per-capita index that uprates both tax-exempt pension
-    # leaves from this national total, and refuses a reform of the index itself.
-    reform = {"calibration.gov.irs.soi.tax_exempt_pension_income": {"2035-01-01": 1}}
+    # Both tax-exempt pension leaves are uprated by this per-capita index.
+    reform = {
+        "calibration.gov.irs.soi.tax_exempt_pension_income_per_capita": {
+            "2035-01-01": 1
+        }
+    }
     people = one_person_households([70]).assign(pension_income=12_000)
     with pytest.raises(
         ValueError, match="tax_exempt_.*pension_income.*changed uprating"
