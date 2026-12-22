@@ -1,10 +1,13 @@
 from enum import Enum
 from typing import Any, Optional
 
+from microdf import MicroSeries
+
 from policyengine.core import Output, Simulation
 from policyengine.outputs.aggregate import (
     get_aggregate_variable,
     get_output_entity_data,
+    map_output_column,
     require_output_column,
 )
 
@@ -16,6 +19,19 @@ class ChangeAggregateType(str, Enum):
 
 
 class ChangeAggregate(Output):
+    """A weighted sum, mean or count of a variable's reform-minus-baseline change.
+
+    Both simulations' values map to ``entity`` as in ``Aggregate``. The
+    filters read full values, where each unit has the whole value of every
+    group it shares members with: the absolute and relative change thresholds
+    test the change in that full value, and ``filter_variable`` tests its
+    value in the baseline. For ``household_net_income`` at a person entity,
+    ``change_geq=500`` selects the people whose household gains at least 500.
+    MEAN and COUNT use the full changes too. SUM adds the selected units'
+    equal shares of their groups' changes, so selecting one of a household's
+    four members counts a quarter of its change.
+    """
+
     baseline_simulation: Simulation
     reform_simulation: Simulation
     variable: str
@@ -107,17 +123,9 @@ class ChangeAggregate(Output):
                 self.reform_simulation,
                 "ChangeAggregate.variable",
             )
-            baseline_mapped = (
-                self.baseline_simulation.output_dataset.data.map_to_entity(
-                    var_obj.entity, target_entity, columns=[self.variable]
-                )
+            baseline_series, reform_series = self._map_variable(
+                var_obj.entity, target_entity
             )
-            baseline_series = baseline_mapped[self.variable]
-
-            reform_mapped = self.reform_simulation.output_dataset.data.map_to_entity(
-                var_obj.entity, target_entity, columns=[self.variable]
-            )
-            reform_series = reform_mapped[self.variable]
         else:
             require_output_column(
                 baseline_data,
@@ -189,14 +197,12 @@ class ChangeAggregate(Output):
                     self.baseline_simulation,
                     "ChangeAggregate.filter_variable",
                 )
-                filter_mapped = (
-                    self.baseline_simulation.output_dataset.data.map_to_entity(
-                        filter_var_obj.entity,
-                        target_entity,
-                        columns=[self.filter_variable],
-                    )
+                filter_series = map_output_column(
+                    self.baseline_simulation.output_dataset.data,
+                    self.filter_variable,
+                    filter_var_obj.entity,
+                    target_entity,
                 )
-                filter_series = filter_mapped[self.filter_variable]
             else:
                 require_output_column(
                     baseline_data,
@@ -232,9 +238,31 @@ class ChangeAggregate(Output):
         if self.aggregate_type == ChangeAggregateType.COUNT:
             self.result = filtered_change.count()
         elif self.aggregate_type == ChangeAggregateType.SUM:
+            if var_obj.entity != target_entity:
+                # The filters test full changes; the sum adds shares of them.
+                baseline_shares, reform_shares = self._map_variable(
+                    var_obj.entity, target_entity, split=True
+                )
+                filtered_change = (reform_shares - baseline_shares)[mask]
             self.result = filtered_change.sum()
         elif self.aggregate_type == ChangeAggregateType.MEAN:
             self.result = filtered_change.mean()
+
+    def _map_variable(
+        self, source_entity: str, target_entity: str, split: bool = False
+    ) -> tuple[MicroSeries, MicroSeries]:
+        """Return the variable's baseline and reform values at another entity."""
+        baseline, reform = (
+            map_output_column(
+                simulation.output_dataset.data,
+                self.variable,
+                source_entity,
+                target_entity,
+                split=split,
+            )
+            for simulation in (self.baseline_simulation, self.reform_simulation)
+        )
+        return baseline, reform
 
 
 def sum_change(
