@@ -1,8 +1,8 @@
 # Unified workflow for pushes to main.
 #
-# RELEASE BRANCH COPY (release/us-2.177.3): this branch starts from the 6.28.9
-# tag and publishes .py releases that pin policyengine-us 2.177.3, in the 6.28
-# series below main's. A push here runs the same jobs as a push to main, except
+# RELEASE BRANCH COPY (release/6.28.x): this branch starts from the 6.28.9 tag
+# and publishes 6.28 patch releases below main's series, the first on
+# policyengine-us 2.177.3. A push here runs the same jobs as a push to main, except
 # that Versioning keeps the version in the 6.28 series (main's tags are
 # higher), only main deploys the docs and notifies consumers, and only main's
 # GitHub release is marked as the latest.
@@ -26,7 +26,7 @@ on:
   push:
     branches:
       - main
-      - release/us-2.177.3
+      - release/6.28.x
   workflow_dispatch:
 
 permissions:
@@ -165,7 +165,7 @@ jobs:
       - name: Build changelog
         env:
           # The release branch's next version is a 6.28 patch, not main's.
-          POLICYENGINE_RELEASE_SERIES: ${{ github.ref_name == 'release/us-2.177.3' && '6.28' || '' }}
+          POLICYENGINE_RELEASE_SERIES: ${{ github.ref_name == 'release/6.28.x' && '6.28' || '' }}
         run: pip install yaml-changelog towncrier && make changelog
       - name: Generate derived bundle metadata
         run: python scripts/bundle.py generate
