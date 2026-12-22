@@ -146,7 +146,7 @@
       "certification": {
         "built_with_model_version": "2.145.3",
         "certified_by": "policyengine.py bundle certification",
-        "certified_for_core_version": "3.49.38",
+        "certified_for_core_version": "3.49.22",
         "certified_for_model_version": "2.177.3",
         "compatibility_basis": "compatibility_checked_exact_pair",
         "core_binding": "certified",
@@ -425,10 +425,10 @@
     },
     "policyengine-core": {
       "import_name": "policyengine_core",
-      "install_requirement": "policyengine-core==3.49.38",
+      "install_requirement": "policyengine-core==3.49.22",
       "name": "policyengine-core",
       "role": "runtime_dependency",
-      "version": "3.49.38"
+      "version": "3.49.22"
     },
     "policyengine-uk": {
       "country": "uk",

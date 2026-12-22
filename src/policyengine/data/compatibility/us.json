@@ -11,11 +11,11 @@
           "sample_households": 2000,
           "sha256": "23f749c812fca2c4674a51ec82d9e03c223816d26f72f3617f3856d602647f08",
           "totals": {
-            "household_net_income": 296480088303.9104,
+            "household_net_income": 296480088258.13916,
             "income_tax": 48857117374.343185,
             "snap": 1993881907.5626934,
             "social_security": 28544852102.115368,
-            "ssi": 1149399701.6912706
+            "ssi": 1149399700.450063
           },
           "year": 2024
         }
@@ -23,9 +23,9 @@
       "build": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z",
       "built_with_core_version": "3.36.1",
       "built_with_model_version": "2.145.3",
-      "checked_at": "2026-12-22T15:50:36Z",
+      "checked_at": "2026-12-22T17:09:47Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.38",
+      "core_version": "3.49.22",
       "country": "us",
       "defaulted_inputs": [
         "ak_medicaid_ltss_additional_csra_allowance",
@@ -340,11 +340,11 @@
           "sample_households": 2000,
           "sha256": "c5c2f642e63c8e77ad958f60b8d6915401a396cd6d53c4d3e4f13c36ea243cc9",
           "totals": {
-            "household_net_income": 17395045632.117947,
+            "household_net_income": 17395045632.856552,
             "income_tax": 3788574505.2867994,
             "snap": 82187129.54663181,
             "social_security": 1210473861.9164414,
-            "ssi": 39022354.00004965
+            "ssi": 39022354.271131665
           },
           "year": 2024
         }
@@ -352,9 +352,9 @@
       "build": "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z",
       "built_with_core_version": "3.36.1",
       "built_with_model_version": "2.145.3",
-      "checked_at": "2026-12-22T16:32:42Z",
+      "checked_at": "2026-12-22T17:36:45Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.38",
+      "core_version": "3.49.22",
       "country": "us",
       "defaulted_inputs": [
         "ak_medicaid_ltss_additional_csra_allowance",
