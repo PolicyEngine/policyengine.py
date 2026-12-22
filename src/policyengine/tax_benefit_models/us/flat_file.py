@@ -41,7 +41,6 @@ ID_VARIABLES = frozenset(
 # Social Security worker's person_id held as text) and record IDs.
 ENTITY_ID_REFERENCES = frozenset(
     {
-        "ct_ui_in_loco_parentis_claimant_id",
         "medicaid_claiming_tax_unit_id",
         "parent_1_id",
         "parent_2_id",
