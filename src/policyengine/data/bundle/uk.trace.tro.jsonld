@@ -17,19 +17,19 @@
         "schema:name": "PolicyEngine",
         "schema:url": "https://policyengine.org"
       },
-      "schema:dateCreated": "2026-12-11T04:16:44.859597+00:00",
-      "schema:description": "TRACE TRO for certified runtime bundle uk-6.27.2 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
+      "schema:dateCreated": "2026-12-19T22:21:06.734172+00:00",
+      "schema:description": "TRACE TRO for certified runtime bundle uk-6.28.9 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
       "schema:name": "policyengine uk certified bundle TRO",
       "trov:createdWith": {
         "@type": "schema:SoftwareApplication",
         "schema:name": "policyengine",
-        "schema:softwareVersion": "6.27.2"
+        "schema:softwareVersion": "6.28.9"
       },
       "trov:hasArrangement": [
         {
           "@id": "arrangement/1",
           "@type": "trov:ArtifactArrangement",
-          "rdfs:comment": "Certified arrangement for bundle uk-6.27.2.",
+          "rdfs:comment": "Certified arrangement for bundle uk-6.28.9.",
           "trov:hasArtifactLocation": [
             {
               "@id": "arrangement/1/location/bundle_manifest",
@@ -45,7 +45,7 @@
               "trov:hasArtifact": {
                 "@id": "composition/1/artifact/data_release_manifest"
               },
-              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/18b2cf65b66df5c19ffe23e9b081eeeaf37f837b/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/release_manifest.json"
+              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/59008639a8e8021b7f2a4cb3e3ba64c018e9b610/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/release_manifest.json"
             },
             {
               "@id": "arrangement/1/location/dataset",
@@ -53,7 +53,7 @@
               "trov:hasArtifact": {
                 "@id": "composition/1/artifact/dataset"
               },
-              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/18b2cf65b66df5c19ffe23e9b081eeeaf37f837b/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261211T015746Z-e735f9c8/microcosm_uk_2024_25.h5"
+              "trov:hasLocation": "https://huggingface.co/datasets/policyengine/populace-uk-private/resolve/59008639a8e8021b7f2a4cb3e3ba64c018e9b610/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/microcosm_uk_2024_25.h5"
             },
             {
               "@id": "arrangement/1/location/model_wheel",
@@ -75,21 +75,21 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for uk",
             "trov:mimeType": "application/json",
-            "trov:sha256": "1a4f9589d8d225e8487c3cd5909360438b5c2902be9dfaffa793176e4ff63bf2"
+            "trov:sha256": "7319cf4a39d692d4f2880c5c7d44b7c8d081946b806887f37ad714f8009c20fb"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
             "@type": "trov:ResearchArtifact",
             "schema:name": "microcosm-data release manifest 0.1.0",
             "trov:mimeType": "application/json",
-            "trov:sha256": "d2a00e6de01bec6bde1d78ac1001109ccff5e2ac8bdc066bf7fbd6484478abfb"
+            "trov:sha256": "675981fe994707f4272330616c0ef14eca4d1c76067d044ae06bbe0ebe4d2005"
           },
           {
             "@id": "composition/1/artifact/dataset",
             "@type": "trov:ResearchArtifact",
             "schema:name": "microcosm_uk_2024_25",
             "trov:mimeType": "application/x-hdf5",
-            "trov:sha256": "0171401220895e816b8e20a464b64e0ccd410f1645b70ddea10722c818e27ae7"
+            "trov:sha256": "50541929dab9bcab378b77fb57744457be1b250630111f2abf585a50d831fc1b"
           },
           {
             "@id": "composition/1/artifact/model_wheel",
@@ -102,7 +102,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "def95fa7160e4a37486b2f70c684345617a4fc64d9daad4e112d3a78ee4e5214"
+          "trov:sha256": "16710b9ed342153b7949a25cca8b1dce2e88b8fd7ecdbbeb969296bb74642d54"
         }
       },
       "trov:hasPerformance": {
@@ -114,13 +114,13 @@
         "pe:certifiedForModelVersion": "3.0.1",
         "pe:compatibilityBasis": "compatibility_checked_exact_pair",
         "pe:coreBinding": "certified",
-        "pe:dataBuildId": "uk-frs-calibration-attempt-20261211T015746Z-e735f9c8",
+        "pe:dataBuildId": "uk-frs-calibration-attempt-20261219T200441Z-ec078bb0",
         "pe:emittedIn": "repository-bundle",
-        "rdfs:comment": "Certification of build uk-frs-calibration-attempt-20261211T015746Z-e735f9c8 for policyengine-uk 3.0.1.",
+        "rdfs:comment": "Certification of build uk-frs-calibration-attempt-20261219T200441Z-ec078bb0 for policyengine-uk 3.0.1.",
         "trov:accessedArrangement": {
           "@id": "arrangement/1"
         },
-        "trov:startedAtTime": "2026-12-11T04:16:44.859597+00:00",
+        "trov:startedAtTime": "2026-12-19T22:21:06.734172+00:00",
         "trov:wasConductedBy": {
           "@id": "trs"
         }

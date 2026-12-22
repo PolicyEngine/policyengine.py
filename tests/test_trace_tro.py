@@ -89,11 +89,11 @@ def _us_data_release_manifest(
                 },
             },
             "compatible_model_packages": [],
-            "default_datasets": {"national": "populace_us_2024"},
+            "default_datasets": {"national": "microcosm_us_2024"},
             "artifacts": {
-                "populace_us_2024": {
+                "microcosm_us_2024": {
                     "kind": "microdata",
-                    "path": "populace_us_2024.h5",
+                    "path": "microcosm_us_2024.h5",
                     "repo_id": "policyengine/populace-us",
                     "revision": "populace-us-2024-aaaaaaa-20260101",
                     "sha256": sha256,
@@ -289,7 +289,7 @@ class TestBundleTRO:
     ):
         country_manifest = get_release_manifest("us")
         data_manifest = _us_data_release_manifest()
-        data_manifest.artifacts["populace_us_2024"].revision = "1.113.1"
+        data_manifest.artifacts["microcosm_us_2024"].revision = "1.113.1"
 
         tro = build_trace_tro_from_release_bundle(
             country_manifest,
@@ -322,7 +322,7 @@ class TestBundleTRO:
             canonical_json_bytes(data_manifest.model_dump(mode="json"))
         ).hexdigest()
         data_manifest.source_sha256 = source_sha256
-        data_manifest.artifacts["populace_us_2024"].revision = "1.113.1"
+        data_manifest.artifacts["microcosm_us_2024"].revision = "1.113.1"
 
         tro = build_trace_tro_from_release_bundle(
             country_manifest,
@@ -343,7 +343,7 @@ class TestBundleTRO:
         self,
     ):
         data_manifest = _us_data_release_manifest()
-        data_manifest.artifacts.pop("populace_us_2024")
+        data_manifest.artifacts.pop("microcosm_us_2024")
 
         tro = build_trace_tro_from_release_bundle(
             get_release_manifest("us"),
@@ -361,7 +361,7 @@ class TestBundleTRO:
         assert country_manifest.certified_data_artifact is not None
         country_manifest.certified_data_artifact.sha256 = None
         data_manifest = _us_data_release_manifest()
-        data_manifest.artifacts.pop("populace_us_2024")
+        data_manifest.artifacts.pop("microcosm_us_2024")
 
         with pytest.raises(
             ValueError,

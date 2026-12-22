@@ -32,7 +32,7 @@ Override in any output with `income_variable=`.
 
 | | Dataset |
 |---|---|
-| US | Microcosm US 2024 (`populace_us_2024.h5`) |
+| US | Microcosm US 2024 (`microcosm_us_2024.h5`) |
 | UK | Microcosm UK 2024-25 (`microcosm_uk_2024_25.h5`); constituency and local-authority regions use its local-area release (`microcosm_uk_2024_25_dense.h5`) |
 
 ## State / regional breakdown

@@ -1,3 +1,75 @@
+## [6.28.9] - 2026-12-21
+
+### Changed
+
+- Certify the US populace data release `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z` (microcosm_us_2024, policyengine-us 2.230.2) into the PolicyEngine bundle manifest.
+- policyengine-us is pinned at 2.230.2, and the two pinned US builds are certified for it. Social Security benefit reforms (the settings under `gov.contrib.ssa`) now change the benefits stored in a dataset; before, a dataset run ignored them.
+
+
+## [6.28.8] - 2026-12-21
+
+### Changed
+
+- The compatibility check loads a data file over 1.5 GB a part at a time, so the US local-area build can be checked on a standard GitHub runner with every household still loaded. The compatibility workflow checks each data build in a job of its own, so a check that runs out of memory no longer stops the others or the failure report. `scripts/bundle.py certify-build` takes `--check-only` to run one build's check and `--check-results` to certify on finished checks.
+
+
+## [6.28.7] - 2026-12-21
+
+### Changed
+
+- The compatibility workflow can be started by hand from a pull request's branch. It then checks that branch's code and pins, and commits the certification to the branch instead of opening a pull request against `main`. Scheduled runs and runs from `main` are unchanged.
+
+
+## [6.28.6] - 2026-12-21
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261219T200441Z-ec078bb0` (microcosm_uk_2024_25, policyengine-uk 3.0.1) into the PolicyEngine bundle manifest.
+
+
+## [6.28.5] - 2026-12-18
+
+### Changed
+
+- Certify the US populace data release `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z` (microcosm_us_2024, policyengine-us 2.145.3) into the PolicyEngine bundle manifest. Build O's SPM independence list stays loadable as `dataset_overlays.us.source_spm_person_independence`, and the new local-area build is registered for the ACS household-population SPM scope.
+- US flat files follow policyengine-us 2.145.3. Preparation checks the new parent ID inputs as person IDs and writes Social Security worker IDs as text that matches the model's person IDs. State assignment keeps supplied Social Security benefits, which the model stores as reported amounts, and ignores a supplied `social_security` total. The state-assignment audit keeps ten new fixed observations and drops five that no longer qualify.
+
+
+## [6.28.4] - 2026-12-18
+
+### Changed
+
+- The US budgetary impact (`calculate_budgetary_impact`, and `budgetary_impact` in `economic_impact_analysis`) now counts the change in federal employer payroll tax (employer Social Security, Medicare and federal unemployment tax) in `total` and `federal`, so `unattributed` is unchanged. Figures differ from earlier versions for reforms that change that tax, directly or through earnings, for example under a labour supply response. `configure_budgetary_impact_variables` asks for the three taxes as person-level outputs. State and local employer payroll taxes are still not counted.
+
+
+## [6.28.3] - 2026-12-15
+
+### Fixed
+
+- The README dataset example now includes the required `description`. The README and the UK income band, UK policy change and US simulation speed examples no longer reload datasets after constructing them from a file path.
+
+
+## [6.28.2] - 2026-12-14
+
+### Changed
+
+- The Tuesday and Friday model compatibility workflow no longer uploads result files, which nothing read.
+
+
+## [6.28.1] - 2026-12-14
+
+### Fixed
+
+- `map_to_entity` now matches large integer IDs exactly, whether they're stored as whole numbers, floating point or categories, and a missing ID matches nothing. Dividing a group's value between people no longer divides the people's own columns, such as age. IDs of different kinds, such as text against numbers, always raise an error; some used to match nobody.
+
+
+## [6.28.0] - 2026-12-13
+
+### Added
+
+- Compare verified run artifacts and ordered entity IDs across two runs, reporting missing evidence separately from changes.
+
+
 ## [6.27.2] - 2026-12-13
 
 ### Fixed

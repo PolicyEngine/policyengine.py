@@ -30,6 +30,9 @@ from policyengine_us.variables.gov.states.ks.dcf.ccap.ks_ccap_provider_type impo
 
 import policyengine as pe  # noqa: E402
 from policyengine.countries.us.data import US_STATE_FIPS  # noqa: E402
+from policyengine.tax_benefit_models.us._state_classification import (  # noqa: E402
+    STATE_ASSIGNMENT_REPORTED_BENEFITS,
+)
 from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
     DERIVED_FROM_STATE,
     ENTITY_ID_REFERENCES,
@@ -849,6 +852,10 @@ def test_dated_medicaid_claimant_ids_have_to_fit_the_model(year, reference):
         ("tax_unit_household_id", 2**24 + 1),
         ("taxsim_taxsimid", 101.5),
         ("taxsim_taxsimid", 2**32 + 101),
+        ("parent_1_id", 501.5),
+        ("parent_2_id", "501"),
+        ("ct_ui_in_loco_parentis_claimant_id", 101.5),
+        ("ct_ui_in_loco_parentis_claimant_id", 2**32 + 101),
     ],
 )
 def test_other_entity_id_references_also_have_to_fit_the_model(name, reference):
@@ -858,9 +865,44 @@ def test_other_entity_id_references_also_have_to_fit_the_model(name, reference):
         prepare_flat_file(people, year=YEAR)
 
 
+def test_parent_ids_keep_the_files_person_ids():
+    people = in_state(one_person_households([40, 9])).assign(
+        household_id=1,
+        tax_unit_id=1,
+        spm_unit_id=1,
+        family_id=1,
+        person_id=[501, 502],
+        parent_1_id=[0, 501],
+    )
+    prepared = prepare_flat_file(people, year=YEAR)
+    assert prepared[f"parent_1_id__{YEAR}"].tolist() == [0, 501]
+
+
+def test_social_security_worker_ids_are_written_as_the_model_writes_person_ids():
+    # The model links a worker by comparing this text with str(person_id), and a
+    # CSV reader turns a column of whole-number IDs with blanks into floats.
+    people = in_state(one_person_households([70, 68, 45])).assign(
+        person_id=[501, 502, 503],
+        social_security_survivors_worker_id=[np.nan, 501.0, " 502 "],
+        ss_calculator_worker_id__ETERNITY=["A-1", "", "7"],
+    )
+    prepared = prepare_flat_file(people, year=YEAR)
+    survivors = prepared[f"social_security_survivors_worker_id__{YEAR}"]
+    assert survivors.tolist() == ["", "501", "502"]
+    assert prepared["ss_calculator_worker_id__ETERNITY"].tolist() == ["A-1", "", "7"]
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR)
+    person_ids = {str(person_id) for person_id in sim.populations["person"].ids}
+    linked = sim.calculate("social_security_survivors_worker_id", YEAR).tolist()
+    assert linked == ["", "501", "502"]
+    assert {"501", "502"} <= person_ids
+
+
 def _registry_id_names(variables):
     names = set()
     for name, variable in variables.items():
+        # A yes/no variable holds no ID. Idaho's Medicaid rules name theirs "id_".
+        if variable.value_type is bool:
+            continue
         identifier = name
         # Only the Idaho program prefix shares its spelling with the ID token.
         if (variable.module_name or "").startswith("gov.states.id."):
@@ -881,7 +923,7 @@ def test_the_us_registry_classifies_every_id_named_variable():
     "name, example",
     [
         ("id_record", "person_id"),
-        ("id_tafi_claimant_id", "id_tafi_resources_eligible"),
+        ("id_tafi_claimant_id", "id_agi"),
     ],
 )
 def test_the_us_registry_detects_unclassified_ids_and_references(name, example):
@@ -1062,7 +1104,9 @@ def test_a_state_move_uses_the_recalculated_maryland_local_eitc_rate():
     ],
 )
 def test_a_state_move_recalculates_the_mississippi_benchmark_premium(stale_flags):
-    people = one_person_households([40])
+    # Earnings above the poverty line keep the adult out of Mississippi's
+    # Medicaid coverage gap, where the model charges no benchmark premium.
+    people = one_person_households([40]).assign(employment_income=30_000)
     period = f"{YEAR}-01"
     clean = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
     moved = pe.us.flat_file_microsimulation(
@@ -1422,16 +1466,10 @@ def test_every_audited_override_matches_on_unchanged_systems(provider_system):
         one_person_households([40]),
         year=YEAR,
         state="WA",
-        reform={
-            "gov.contrib.ubi_center.flat_tax.abolish_federal_income_tax": {
-                "2024-01-01.2100-12-31": True
-            }
-        },
+        reform={"gov.contrib.joint_eitc.in_effect": {"2024-01-01.2100-12-31": True}},
     )
-    reformed = sim.tax_benefit_system.variables[
-        "household_tax_before_refundable_credits"
-    ]
-    assert type(reformed).__module__.endswith(".abolish_federal_income_tax")
+    reformed = sim.tax_benefit_system.variables["eitc_phase_out_rate"]
+    assert type(reformed).__module__.endswith(".halve_joint_eitc_phase_out_rate")
     systems = {
         "fresh": provider_system,
         "clone": provider_system.clone(),
@@ -1720,23 +1758,28 @@ def test_explicit_system_reform_uses_its_policy_for_both_arms_after_subsampling(
     assert_arms(1)
 
 
+# The model uprates each pre-response input by its per-capita SOI index.
 PRE_RESPONSE_INPUT_CASES = [
-    ("employment_income", "employment_income_before_lsr", "employment_income"),
+    (
+        "employment_income",
+        "employment_income_before_lsr",
+        "employment_income_per_capita",
+    ),
     (
         "self_employment_income",
         "self_employment_income_before_lsr",
-        "self_employment_income",
+        "self_employment_income_per_capita",
     ),
     (
         "sstb_self_employment_income",
         "sstb_self_employment_income_before_lsr",
-        "self_employment_income",
+        "self_employment_income_per_capita",
     ),
     ("weekly_hours_worked", "weekly_hours_worked_before_lsr", None),
     (
         "long_term_capital_gains",
         "long_term_capital_gains_before_response",
-        "long_term_capital_gains",
+        "long_term_capital_gains_per_capita",
     ),
 ]
 
@@ -1759,7 +1802,7 @@ def test_response_inputs_match_in_both_arms_after_uprating_and_subsampling(
         index = getattr(soi, uprating)
         projected = current * (index("2025-01-01") / index("2024-01-01"))
     if source == "employment_income":
-        assert round(projected[0]) == 20_987
+        assert round(projected[0]) == 20_794
 
     def assert_input_parity(household_ids):
         for year, values in {2025: projected, **amounts}.items():
@@ -2025,26 +2068,36 @@ def test_state_assignment_refuses_unaudited_structural_formulas(registry):
 
 
 @pytest.mark.parametrize(
-    "income_columns",
+    "income_columns, monthly_ssi",
     [
         (
-            "social_security",
-            "pension_income",
-            "interest_income",
-            "dividend_income",
-            "retirement_distributions",
+            (
+                "social_security_retirement",
+                "pension_income",
+                "interest_income",
+                "dividend_income",
+                "retirement_distributions",
+            ),
+            # SSI leaves out interest and dividends. It pays the 2024 federal
+            # rate less the other $800 a month, after a $20 exclusion.
+            943 - (800 - 20),
         ),
         (
-            "tax_exempt_pension_income",
-            "taxable_pension_income",
-            "ordinary_dividend_income",
-            "tax_exempt_retirement_distributions",
-            "taxable_retirement_distributions",
+            (
+                "tax_exempt_pension_income",
+                "taxable_pension_income",
+                "ordinary_dividend_income",
+                "tax_exempt_retirement_distributions",
+                "taxable_retirement_distributions",
+            ),
+            0,
         ),
     ],
     ids=["reported-totals", "reported-subtotals"],
 )
-def test_assigned_snap_reads_reported_unearned_income_totals(income_columns):
+def test_assigned_snap_reads_reported_unearned_income_totals(
+    income_columns, monthly_ssi
+):
     # Age 70 is exempt from SNAP work rules. A working-age adult without
     # dependents and without work hours fails the ABAWD time limit in
     # Mississippi, and the model then prorates their income to zero.
@@ -2053,7 +2106,45 @@ def test_assigned_snap_reads_reported_unearned_income_totals(income_columns):
     )
     sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
 
-    assert sim.calculate("snap_unearned_income", f"{YEAR}-01").tolist() == [1_500]
+    # SNAP counts SSI as unearned income too.
+    assert sim.calculate("snap_unearned_income", f"{YEAR}-01").tolist() == [
+        1_500 + monthly_ssi
+    ]
+
+
+@pytest.mark.parametrize("benefit", sorted(STATE_ASSIGNMENT_REPORTED_BENEFITS))
+def test_state_assignment_keeps_supplied_social_security_benefits(benefit, caplog):
+    # The model stores the supplied benefit as its reported amount and
+    # recalculates the benefit from it in the assigned state.
+    people = in_state(one_person_households([70])).assign(**{benefit: 12_000})
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+
+    assert sim.calculate(benefit, YEAR).tolist() == [12_000]
+    assert sim.calculate("social_security", YEAR).tolist() == [12_000]
+    assert "ignores supplied" not in caplog.text
+
+
+def test_state_assignment_ignores_a_supplied_social_security_total(caplog):
+    # The total adds up benefits whose formulas apply benefit policy, which can
+    # read income and the state's poverty guideline. Supply the benefits.
+    people = in_state(one_person_households([70])).assign(social_security=12_000)
+    sim = pe.us.flat_file_microsimulation(people, year=YEAR, state="MS")
+
+    assert "social_security" not in sim.get_input_variables()
+    assert "unaudited formula inputs: social_security." in caplog.text
+
+
+def test_state_assignment_refuses_benefits_a_system_would_not_route(
+    provider_system, monkeypatch
+):
+    monkeypatch.setattr(provider_system, "_social_security_input_compatibility", False)
+    people = in_state(one_person_households([70])).assign(
+        social_security_retirement=12_000
+    )
+    with pytest.raises(ValueError, match="unaudited formulas.*social_security_ret"):
+        pe.us.flat_file_microsimulation(
+            people, year=YEAR, state="MS", tax_benefit_system=provider_system
+        )
 
 
 @pytest.mark.parametrize("change", ["total", "subtotal", "pure_component"])
@@ -2277,6 +2368,8 @@ def test_state_assignment_refuses_changed_observation_leaf_default():
 
 
 def test_state_assignment_refuses_changed_observation_leaf_uprating():
+    # The model derives the per-capita index that uprates both tax-exempt pension
+    # leaves from this national total, and refuses a reform of the index itself.
     reform = {"calibration.gov.irs.soi.tax_exempt_pension_income": {"2035-01-01": 1}}
     people = one_person_households([70]).assign(pension_income=12_000)
     with pytest.raises(

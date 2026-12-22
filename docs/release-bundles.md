@@ -698,6 +698,25 @@ The same for the US and the UK:
    `policyengine.py` release ships a runtime bundle certifying both
    countries' existing builds for `C`.
 
+### A country release that needs another core version
+
+A scheduled model check keeps the pinned core, and a scheduled core check
+keeps the pinned model versions, so neither can certify a `policyengine-us`
+or `policyengine-uk` release that needs a core version the bundle doesn't
+pin. A run started by hand can move them together:
+
+1. A person starts `.github/workflows/check-model-compatibility.yaml` with
+   `check: core`, the `core_version`, and the version of one or both country
+   packages in `us_model_version` and `uk_model_version`.
+2. The run certifies the US builds, then the UK builds on top of the US
+   result, each for that core version and the country's named version. A
+   country that isn't named keeps its pinned version.
+3. When both countries pass, it opens one draft pull request moving the core
+   pin and each named country's pin; when either fails, it opens or comments
+   on the "policyengine-core compatibility check failed" issue.
+4. A person reviews and merges the pull request, and the next
+   `policyengine.py` release ships a runtime bundle with all the new pins.
+
 ### A new data build
 
 1. Microcosm publishes a build in its own folder and lists it in

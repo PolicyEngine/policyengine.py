@@ -29,6 +29,7 @@ from policyengine.tax_benefit_models.us._state_classification import (  # noqa: 
     STATE_ASSIGNMENT_OVERRIDE_DEPENDENCIES,
     STATE_ASSIGNMENT_OVERRIDES,
     STATE_ASSIGNMENT_PROVIDER_INPUTS,
+    STATE_ASSIGNMENT_REPORTED_BENEFITS,
     STATE_ASSIGNMENT_STRUCTURAL_DEPENDENCIES,
 )
 from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
@@ -38,32 +39,32 @@ from policyengine.tax_benefit_models.us.flat_file import (  # noqa: E402
     STATE_LABELS,
 )
 
-# Source declaration inventories from policyengine-us 2.2.2. Record the
+# Source declaration inventories from policyengine-us 2.230.2. Record the
 # sorted variable-name digests rather than duplicating thousands of names.
 # Formula bodies and effective dates can change without changing either digest.
 _VARIABLE_DECLARATIONS = (
-    5158,
-    "6383fd95fa37ca5f70145b599c39ae99444edde2bac8f12d3c502d25e2402c52",
+    7100,
+    "7a420d405e776ec404e0f0038c8fb4e6e7b135250de45bd716bf3954068fff2d",
 )
 _REFORM_ONLY_DECLARATIONS = (
-    184,
-    "b0c184fe4085a3ca1c6759e3e9cf8e2a00fc35d7526da0c18f8f91b5b0a365c0",
+    202,
+    "bc556dc9afd122c0e0eb4113bfc20c62aca81b30014c5bc990bbc3f664886659",
 )
 
 # Single-return form inventories (source declarations, including reforms).
 _RECOGNIZED_RETURN_FORMS = (
-    82,
-    "bc849ec2d7abab418da7045b9478d82a74d0bd8a32ba0dcfe29bd5011e43709c",
+    150,
+    "549e263bc8b0ee3c9a1efde3d6810750a178d2f804ea9a63e38949d0dd8ce7fd",
 )
 _OTHER_RETURN_FORMS = (
-    216,
-    "abdc049eea42889a19448a842c265aeebd1baf7923044fbb2631350f83e3a232",
+    583,
+    "1d37fd8b263e5b21a53ecd94a6c50978afe1094b29061aa435ff7f64f4f420dd",
 )
 
 # Signed terms and periods of fixed observations and their components.
 _FIXED_OBSERVATION_DEFINITIONS = (
-    48,
-    "fc7e2a7a0b7140e9b97c426547e99ae9836594d63cd8754ea3c736040389bc1a",
+    59,
+    "49cd81201370909c0d411f23a58ef0c76ba5785af7b16342a730569c51ae3f8e",
 )
 
 # Class factories are outside the source class declarations.
@@ -78,7 +79,7 @@ _MFS_FORMULAS = {
     f"{state}_{component}"
     for state in ("ar", "de", "ia", "ky", "ms", "mt")
     for component in ("standard_deduction", "itemized_deductions", "taxable_income")
-} | {"ar_agi", "dc_taxable_income", "de_agi", "ia_agi"}
+} | {"ar_agi", "dc_taxable_income", "de_agi", "ia_agi", "mt_agi"}
 _SPM_FORMULAS = {
     "is_spm_independent_minor_role",
     "spm_measurement_adults",
@@ -277,6 +278,24 @@ def test_state_assignment_overrides_are_audited_transitively():
     assert system.variables["or_erdc_provider_area"].is_input_variable()
     for name in STATE_ASSIGNMENT_PROVIDER_INPUTS.keys() - {"or_erdc_provider_area"}:
         assert _transitive_references(name) & _STATE_IDENTIFIERS
+
+
+def test_reported_benefits_are_the_benefits_the_model_stores_as_reported():
+    from policyengine_us.tools.social_security_inputs import (
+        SOCIAL_SECURITY_COMPONENTS,
+    )
+
+    # The model moves each supplied benefit into its reported amount, a pure
+    # input, and recalculates the benefit from it.
+    assert system._social_security_input_compatibility is True
+    assert STATE_ASSIGNMENT_REPORTED_BENEFITS == {
+        name: f"{name}_reported" for name in SOCIAL_SECURITY_COMPONENTS
+    }
+    assert not STATE_ASSIGNMENT_REPORTED_BENEFITS.keys() & STATE_ASSIGNMENT_OVERRIDES
+    for name, reported in STATE_ASSIGNMENT_REPORTED_BENEFITS.items():
+        assert not system.variables[name].is_input_variable(), name
+        assert system.variables[reported].is_input_variable(), reported
+        assert system.variables[reported].defined_for is None, reported
 
 
 def _name(node, expected):
@@ -560,8 +579,8 @@ def test_every_bundled_fixed_observation_is_audited():
     assert "eitc" not in observed
     assert "spm_unit_state_fips" not in observed
     assert sum(counts.values()) == len(variables)
-    assert counts["keep_adds"] == 33
-    assert counts["keep_pass"] == 11
+    assert counts["keep_adds"] == 35
+    assert counts["keep_pass"] == 20
     assert counts["keep_sum"] == 4
     assert counts["keep_member_sum"] == 0
 

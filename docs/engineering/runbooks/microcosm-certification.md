@@ -130,6 +130,8 @@ them. Never run the full test suite locally for a certification.
 | `--worktree PATH` | The new worktree (default: beside this checkout). |
 | `--base-ref REF` | The commit the branch starts from (default: `origin/main`). |
 | `--output-dir PATH` | Where the command log, the pull request body, the compatibility check's downloads and, with `--in-place`, the list of changed files go (default: the folder that holds the worktree or checkout). |
+| `--check-only national\|local-area` | With `--in-place`: run this build's compatibility check alone, write its result to `<output dir>/national.json` or `<output dir>/local-area.json`, and stop. Changes nothing in the checkout. |
+| `--check-results DIR` | Certify on the results `--check-only` wrote for each build, and run no check. A result that is missing, or is for another build or core, is refused. |
 | `--skip-writer-check WHY` | Skip the check for another pull request or branch certifying the same builds and model. |
 | `--push` / `--open-pr` | Push the branch; open a draft pull request (needs `--push`). |
 | `--pr-base BRANCH` | The branch the draft pull request merges into (default: `main`). |
@@ -194,14 +196,34 @@ Follow [github-prs](../skills/github-prs.md) for the tracking issue and the
 ## The scheduled workflow
 
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
-Tuesdays and Fridays, and by hand (`workflow_dispatch`). A hand run sets
+Tuesdays and Fridays, and by hand (`workflow_dispatch`). This section
+describes runs on `main`; a hand run can also
+[work on a pull request's branch](#running-it-on-a-pull-requests-branch). A
+hand run sets
 `check` to `all` (the default, as in scheduled runs), `models` or `core`;
 `country` to `both`, `us` or `uk`, which chooses the model checks only (the
 core check always covers both countries); an optional `model_version`, which needs
-`check: models` and a single country; and an optional `core_version`, which
-needs `check: core`. Each run checks each country's newest model release
+`check: models` and a single country; and an optional `core_version`,
+`us_model_version` and `uk_model_version`, which need `check: core`. Each run
+checks each country's newest model release
 against that country's pinned builds, and the newest `policyengine-core`
 release against both countries' pinned builds and model versions.
+
+Use `us_model_version` and `uk_model_version` when a country release needs
+another core version: one run then moves the core pin and the country pins
+together. For example, this run certifies both countries' pinned builds for
+three new versions and opens one pull request:
+
+```bash
+gh workflow run check-model-compatibility.yaml --repo PolicyEngine/policyengine.py \
+  -f check=core \
+  -f core_version=<policyengine-core version> \
+  -f us_model_version=<policyengine-us version> \
+  -f uk_model_version=<policyengine-uk version>
+```
+
+A country that is not named keeps its pinned version. To move one country's
+version on the pinned core, use `check: models` with `model_version` instead.
 
 - A planning job picks, for each country, the newest `policyengine-us` or
   `policyengine-uk` release on PyPI (or the version given by hand). It leaves
@@ -220,46 +242,101 @@ release against both countries' pinned builds and model versions.
   `certify/core/policyengine-core-<version>/<digest>`, where the digest is
   the first 12 hexadecimal characters of the SHA-256 of both countries'
   national build, local-area build and model version. So a core version is
-  checked again once any of those six pins changes. A core version that
+  checked again once any of those six pins changes. A country version named by
+  hand takes the place of that country's pinned one, in the digest too, and
+  the core version is then left out as already pinned only when neither
+  country's version moves. As for a model version, a set of versions whose
+  pull request was closed is not checked again against the same builds. A
+  core version that
   can't be planned fails the run, but the model checks still run.
-- For each remaining country, a job runs `scripts/bundle.py certify-build
-  --in-place` on the national and local-area builds the bundle pins, with
-  that model version. The checkout holds no GitHub token while the check
-  runs. A pass then commits the files `certify-build` lists to branch
+- Each build is then checked in a job of its own, side by side:
+  `scripts/bundle.py certify-build --check-only national` or `local-area`,
+  with the version being checked. The jobs run on GitHub's standard runners. The
+  US local-area file is too large to load whole there, so its job loads it
+  [a part at a time](../skills/data-certification.md). Its log shows each
+  part's households, memory, free disk space and time, once when the part is
+  written and once when it is loaded, so the log of a lost runner shows how
+  far it got. A job that runs out of memory stops only its
+  own build's check.
+- For each remaining country, a job then runs `certify-build --in-place
+  --check-results` on the national and local-area builds the bundle pins, with
+  that model version and their checks' results. The checkout holds no GitHub
+  token while it runs. A pass then commits the files `certify-build` lists to branch
   `certify/<country>/<national build>/<local-area build>/<model package>-<version>` and opens a
   draft pull request with the body `certify-build` wrote, using the GitHub
   App's token so the pull request's own workflows run. A person reviews and
   merges it as in Step 3. Earlier certification pull requests stay open, so
   any version that passed can still be chosen.
-- For the core version, one job runs beside the model checks, in one
-  checkout. It runs `certify-build --in-place --core-version <version>` for
-  the US with the US model version and builds the bundle pins, and commits
-  the result in the checkout without pushing it. It then does the same for
+- For the core version, one job certifies on the results of both countries'
+  build checks, in one checkout. It runs `certify-build --in-place
+  --check-results --core-version <version>` for
+  the US with the US model version (or the one named by hand) and builds the
+  bundle pins, and commits the result in the checkout without pushing it. It
+  then does the same for
   the UK on top of that commit, so the second run starts from a checkout
   with no changes. When the UK certificate names the previous core, the US
   run leaves that comparison to the UK run, whose strict check covers both
   countries (see the notes under Options). Only when both countries pass does it push the branch
-  and open one draft pull request, titled "Move policyengine-core to
-  <version> for both countries' pinned builds", whose body holds both
-  countries' `certify-build` bodies. A person reviews and merges it as in
+  and open one draft pull request, whose body holds both countries'
+  `certify-build` bodies. Its title names each package that moves, such as
+  "Move policyengine-core to <version> for both countries' pinned builds", or
+  "Move policyengine-core to <version> and policyengine-uk to <version> for
+  both countries' pinned builds" when a UK version is named too. The body also
+  names each country version that moves. A person reviews and merges it as in
   Step 3, for each country.
-- For each country it checks, a run uploads a `compatibility-<country>`
-  result file: the model version, the builds, whether the run passed,
-  failed or was cancelled, and the pull request. A core check uploads a
-  `compatibility-core` result file: the core version, the pinned core
-  version, both countries' model versions and builds, the result, the step
-  and country that failed, and the pull request.
 - A failure opens or comments on the issue "Model compatibility check
   failed: US" (or UK); the next pass closes it, and a cancelled run leaves
-  it as it is. A certification step that runs longer than 270 minutes fails
-  and counts as a failure.
+  it as it is. A build's check that fails, loses its runner or runs longer
+  than 150 minutes counts as a failure, and the issue names the build. To run
+  only the failed checks again, choose **Re-run failed jobs** on the run's
+  page. The checks that passed keep their results. The certifying jobs run
+  again too, and one that already has its pull request does nothing.
+- Nothing is certified when `main`'s pins change after the run was planned,
+  because that would move them back. The job fails, says which pins changed
+  and leaves the issue as it is; start the workflow again.
 - A failed core check opens or comments on the issue "policyengine-core
-  compatibility check failed", which names the step (setup, certification,
-  commit or pull request) and the country that failed; the next pass closes
-  it, and a cancelled run leaves it as it is. Each country's core
-  certification step that runs longer than 150 minutes fails and counts as
-  a failure.
+  compatibility check failed", which names the step (a build's check, setup,
+  certification, commit or pull request) and the country that failed; the next
+  pass closes it, and a cancelled run leaves it as it is.
 - One run goes at a time; later runs wait in a queue.
+
+### Running it on a pull request's branch
+
+When a pull request needs a new core or model version, the workflow can make
+the certification on that pull request's branch. Start it from the branch,
+with **Run workflow > Use workflow from** on GitHub or with `--ref`:
+
+```bash
+gh workflow run check-model-compatibility.yaml --repo PolicyEngine/policyengine.py \
+  --ref <branch> -f check=core -f core_version=<version>
+```
+
+Scheduled runs, and runs started from `main`, work on `main` as described
+above. A run started from any other branch differs in these ways:
+
+- It checks out the branch, so the check uses the branch's code and the builds
+  and versions the branch pins, apart from a country version named for a core
+  check.
+- It makes one certification: `check: core`, or `check: models` with a single
+  `country`. Anything else fails the planning job, because jobs that run side
+  by side can't both push to one branch. For both countries' models, run it
+  twice.
+- It leaves a version out only when the branch already pins it. A
+  `certify/...` branch or pull request for the same version doesn't hold it
+  back.
+- A pass commits to the branch, as the GitHub App, so the pull request's own
+  workflows run. It opens no pull request. `certify-build`'s pull request body,
+  with its list of what is left to a person, is in the run's summary.
+- It leaves the failure issues alone. A failure shows in the run only.
+
+A run can't start from a tag, or from a protected branch other than `main`,
+such as a release branch. The GitHub App can push past a protected branch's
+required review, so use a pull request's branch instead.
+
+Merge `main` into the branch first: the run uses the branch's own copy of the
+workflow, and a copy from before #846 checks `main` whichever branch it
+starts from. Don't push to the branch or delete it while the run is in
+progress, or nothing is pushed at the end and the check has to run again.
 
 ## Running the steps by hand
 

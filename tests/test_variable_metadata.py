@@ -136,8 +136,9 @@ def test_us_model_exposes_selected_variable_metadata():
     assert employment_income.definition_period == "year"
     assert employment_income.unit == "currency-USD"
     assert employment_income.quantity_type == "flow"
+    # policyengine-us#12466 links references to the official U.S. Code.
     assert employment_income.reference == [
-        "https://www.law.cornell.edu/uscode/text/26/3401#a"
+        "https://uscode.house.gov/us/usc/t26/s3401/#a"
     ]
     assert employment_income.is_period_size_independent is False
     assert employment_income.metadata == {}
@@ -618,11 +619,11 @@ def test_us_model_publishes_pinned_variable_flags_modules_and_parts(
     assert income_tax.module_name == "gov.irs.tax.federal_income.income_tax"
     assert us_model.get_variable("medicaid_rating_area").hidden_input is True
     assert us_model.get_variable("employment_income").hidden_input is False
-    al_agi = us_model.get_variable("al_agi")
-    assert al_agi.adds_parameter_path == (
-        "gov.states.al.tax.income.agi.gross_income_sources"
+    itemized_cap = us_model.get_variable("ny_itemized_deductions_max")
+    assert itemized_cap.adds_parameter_path is None
+    assert itemized_cap.subtracts_parameter_path == (
+        "gov.states.ny.tax.income.deductions.itemized.disallowed_interest_components"
     )
-    assert al_agi.subtracts_parameter_path == "gov.states.al.tax.income.agi.deductions"
     household_state_benefits = us_model.get_variable("household_state_benefits")
     assert (
         household_state_benefits.adds_parameter_path
@@ -631,5 +632,5 @@ def test_us_model_publishes_pinned_variable_flags_modules_and_parts(
     assert isinstance(household_state_benefits.adds, list)
     # At least as many as the pinned US package declares, so additions in a
     # later package do not fail the test.
-    assert len(_published_parameter_paths(us_model, "adds")) >= 237
+    assert len(_published_parameter_paths(us_model, "adds")) >= 232
     assert len(_published_parameter_paths(us_model, "subtracts")) >= 2

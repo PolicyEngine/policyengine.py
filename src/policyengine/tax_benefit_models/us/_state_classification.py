@@ -18,31 +18,67 @@ STATE_ASSIGNMENT_PROVIDER_INPUTS = {
 # rather than authorizing newly registered formulas at runtime.
 STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
     "able_contributions": ("able_contributions_person",),
+    "ar_medicaid_ltss_is_month_of_institutional_entry": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
     "capital_gain_distributions": (
         "schedule_d_capital_gain_distributions",
         "non_sch_d_capital_gains",
     ),
-    "capital_gains_28_percent_rate_gain": (
-        "long_term_capital_gains_on_collectibles",
-        "long_term_capital_gains_on_small_business_stock",
-    ),
     "care_expenses": ("pre_subsidy_care_expenses",),
+    "charitable_capital_gain_donations": (
+        "charitable_capital_gain_donations_50_pct_orgs",
+        "charitable_capital_gain_donations_non_50_pct_orgs",
+    ),
+    "claimable_as_dependent_on_another_return": (
+        "claimed_as_dependent_on_another_return",
+    ),
     "current_pregnancies": ("is_pregnant",),
+    "deceased_spouse_age": ("age",),
     "dividend_income": ("ordinary_dividend_income",),
+    "elects_medicaid_waiver_payments_in_actc_earned_income": (
+        "elects_medicaid_waiver_payments_in_earned_income",
+    ),
+    "foreign_earned_income_exclusion_gross": (
+        "foreign_earned_income_exclusion_amount",
+        "foreign_housing_exclusion",
+    ),
     "has_marketplace_health_coverage": (
         "has_marketplace_health_coverage_at_interview",
+    ),
+    "home_mortgage_interest_tax_unit": (
+        "home_mortgage_interest",
+        "second_residence_mortgage_interest",
     ),
     "interest_income": ("tax_exempt_interest_income", "taxable_interest_income"),
     "investment_in_529_plan": ("investment_in_529_plan_indv",),
     "is_tanf_enrolled": ("receives_tanf",),
+    "ky_medicaid_ltss_is_month_of_institutional_separation": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
+    "ky_medicaid_ltss_is_month_of_separation_from_parents": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
     "marital_unit_weight": ("household_weight",),
+    "military_retirement_income": (
+        "military_retirement_pay",
+        "military_retirement_pay_survivors",
+    ),
     "ne_dhhs_has_special_needs": ("is_disabled",),
+    "nh_ssp_other_income_deductions": ("child_support_expense", "alimony_expense"),
     "nipa_proprietors_income": (
         "self_employment_income_before_lsr",
         "farm_income",
         "partnership_s_corp_income",
     ),
     "non_mortgage_interest": ("investment_interest_expense",),
+    "noncovered_pension": (
+        "noncovered_government_pension",
+        "noncovered_other_pension",
+    ),
+    "ok_medicaid_ltss_is_month_of_separation_from_parents": (
+        "medicaid_ltss_is_initial_eligibility_determination",
+    ),
     "ordinary_dividend_income": (
         "qualified_dividend_income",
         "non_qualified_dividend_income",
@@ -64,13 +100,8 @@ STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
         "taxable_retirement_distributions",
         "tax_exempt_retirement_distributions",
     ),
+    "school_meal_net_rental_income": ("rental_income", "farm_rent_income"),
     "sep_distributions": ("taxable_sep_distributions", "tax_exempt_sep_distributions"),
-    "social_security": (
-        "social_security_dependents",
-        "social_security_disability",
-        "social_security_retirement",
-        "social_security_survivors",
-    ),
     "spm_unit_cash_assets": ("bank_account_assets", "stock_assets", "bond_assets"),
     "spm_unit_non_premium_medical_out_of_pocket_expenses": (
         "other_medical_expenses",
@@ -92,8 +123,6 @@ STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
     "tax_unit_parents": ("is_parent_of_filer_or_spouse",),
     "tax_unit_partnership_s_corp_income": ("partnership_s_corp_income",),
     "tax_unit_rental_income": ("rental_income",),
-    "tax_unit_social_security": ("social_security",),
-    "tax_unit_unemployment_compensation": ("unemployment_compensation",),
     "tax_unit_weight": ("household_weight",),
     "taxable_pension_income": (
         "taxable_public_pension_income",
@@ -107,13 +136,28 @@ STATE_ASSIGNMENT_FIXED_OBSERVATIONS = {
         "keogh_distributions",
     ),
     "taxsim_dividends": ("dividend_income",),
-    "taxsim_gssi": ("social_security",),
     "taxsim_intrec": ("taxable_interest_income",),
     "taxsim_pensions": ("pension_income",),
     "taxsim_scorp": ("partnership_s_corp_income",),
     "taxsim_stcg": ("short_term_capital_gains",),
     "taxsim_taxsimid": ("tax_unit_id",),
     "us_govt_interest": ("us_govt_interest_person",),
+    "wa_pte_receives_va_disability_compensation": (
+        "is_fully_disabled_service_connected_veteran",
+    ),
+    "wa_pte_va_total_disability_rating": (
+        "is_fully_disabled_service_connected_veteran",
+    ),
+}
+
+# policyengine-us stores a supplied Social Security benefit as its reported
+# amount, a pure input, and recalculates the benefit from it under the active
+# policy and state. The supplied value never overrides the benefit formula.
+STATE_ASSIGNMENT_REPORTED_BENEFITS = {
+    "social_security_dependents": "social_security_dependents_reported",
+    "social_security_disability": "social_security_disability_reported",
+    "social_security_retirement": "social_security_retirement_reported",
+    "social_security_survivors": "social_security_survivors_reported",
 }
 
 # Structural inputs have their own audit, independent of the observation rule.

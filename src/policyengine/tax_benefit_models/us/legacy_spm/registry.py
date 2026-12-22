@@ -91,6 +91,22 @@ MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263 = LegacySPMSource(
     spm_universe_rule="acs_household_population",
 )
 
+#: ``microcosm_us_2024_acs_local`` built from PolicyEngine/microcosm#1719 on
+#: policyengine-us 2.145.3. It stores the SPM independence role for every
+#: person, so it takes no list. It cannot store the measurement scope:
+#: policyengine-us 2.145.3 does not define ``spm_unit_spm_universe_status``.
+#: Its ACS group-quarters units are outside the measurement under Census's ACS
+#: household-population rule, as Build O's are. Remove the entry once a release
+#: carries the scope natively (PolicyEngine/policyengine-us#9462).
+MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1719 = LegacySPMSource(
+    name=(
+        "microcosm_us_2024_acs_local@"
+        "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z"
+    ),
+    source_sha256="c5c2f642e63c8e77ad958f60b8d6915401a396cd6d53c4d3e4f13c36ea243cc9",
+    spm_universe_rule="acs_household_population",
+)
+
 POPULACE_US_2024_ACS_LOCAL_BUILD_O = (  # compat: populace alias, remove after 6.20.2
     MICROCOSM_US_2024_ACS_LOCAL_BUILD_O
 )
@@ -101,6 +117,7 @@ POPULACE_US_2024_ACS_LOCAL_MICROCOSM_1263 = (  # compat: populace alias, remove 
 LEGACY_SPM_SOURCES: tuple[LegacySPMSource, ...] = (
     MICROCOSM_US_2024_ACS_LOCAL_BUILD_O,
     MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1263,
+    MICROCOSM_US_2024_ACS_LOCAL_MICROCOSM_1719,
 )
 
 

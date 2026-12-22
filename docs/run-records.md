@@ -22,7 +22,7 @@ from policyengine.core import Simulation
 
 datasets = pe.us.ensure_datasets(years=[2026], data_folder="./data")
 simulation = Simulation(
-    dataset=datasets["populace_us_2024_2026"],
+    dataset=datasets["microcosm_us_2024_2026"],
     tax_benefit_model_version=pe.us.model,
     policy={"gov.irs.credits.ctc.amount.base[0].amount": 3_000},
 )

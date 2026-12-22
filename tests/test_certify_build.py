@@ -273,6 +273,25 @@ BASE_ARGUMENTS = ["--country", "uk", "--national-build", "nat-b1"]
         ),
         ([], "one of the arguments"),
         (["--drop-regional-release", "--keep-regional-release"], "not allowed with"),
+        (
+            ["--keep-regional-release", "--check-only", "national"],
+            "--check-only needs --in-place",
+        ),
+        (
+            [
+                "--keep-regional-release",
+                "--in-place",
+                "--check-only",
+                "national",
+                "--check-results",
+                "results",
+            ],
+            "not allowed with",
+        ),
+        (
+            ["--drop-regional-release", "--in-place", "--check-only", "local-area"],
+            "--check-only local-area needs a local-area build",
+        ),
     ],
 )
 def test_arguments_refuse_incoherent_requests(certify_build, capsys, extra, message):
@@ -649,6 +668,14 @@ CHECK_RECORD = {
 }
 
 
+def check_record(manifest_uri, core_version):
+    return {
+        **CHECK_RECORD,
+        "manifest_uri": manifest_uri,
+        "core_version": core_version,
+    }
+
+
 class FakeShell:
     """Records each command; runs git for real except `git push`, imitates the rest."""
 
@@ -662,8 +689,19 @@ class FakeShell:
     def public_commands(self, home=None):
         return [" ".join(argv) for argv in self.argvs]
 
-    def __call__(self, argv, *, step, env=None, check=True, credentials=True):
+    def __call__(
+        self,
+        argv,
+        *,
+        step,
+        env=None,
+        check=True,
+        credentials=True,
+        show_output=False,
+    ):
         self.argvs.append(list(argv))
+        # A lost runner leaves only what was shown, and no other step is long.
+        assert show_output == ("check-compatibility" in argv)
         if argv[:2] == ["git", "push"]:
             pass
         elif argv[0] == "git":
@@ -716,7 +754,7 @@ class FakeShell:
                 return subprocess.CompletedProcess(argv, 1, "", "")
             record = Path(argv[argv.index("--output") + 1])
             record.parent.mkdir(parents=True, exist_ok=True)
-            record.write_text(json.dumps(CHECK_RECORD))
+            record.write_text(json.dumps(check_record(uri, asked[1])))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
@@ -899,6 +937,7 @@ def test_in_place_run_checks_the_build_made_with_another_model_then_certifies(
     assert "`loc-b1`: passed; no stored column dropped" in body
     assert "1 input takes a default (`is_disabled`)" in body
     assert "2000 of 20000 households in `x.h5`" in body
+    assert "ran separately" not in body
 
 
 def test_each_build_made_with_another_model_is_certified_on_its_record(
@@ -1029,6 +1068,288 @@ def test_without_a_named_core_a_build_made_with_the_model_is_not_checked(
 
     assert code == 0
     assert not [argv for argv in FakeShell.runs if "check-compatibility" in argv]
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_a_commands_output_is_logged_and_shown_only_when_asked(
+    certify_build, tmp_path, capsys, shown
+):
+    run = certify_build.Shell(tmp_path, tmp_path / "log.txt")
+    options = {"show_output": True} if shown else {}
+
+    result = run(["echo", "part 1 of 9 loads"], step="check", **options)
+
+    assert result.stdout == "part 1 of 9 loads\n"
+    assert "\npart 1 of 9 loads\n" in (tmp_path / "log.txt").read_text()
+    printed = capsys.readouterr().out.splitlines()
+    assert printed.count("part 1 of 9 loads") == shown
+
+
+def checked_separately_arguments(tmp_path, *extra, model="2.201.0"):
+    """One US certification's arguments, for a job that checks one build or
+    for the job that certifies the finished checks."""
+
+    return ["--country", "us", "--national-build", "nat-b1", "--local-area-build",
+            "loc-b1", "--model-version", model, "--in-place",
+            "--output-dir", str(tmp_path / "out"), *extra]  # fmt: skip
+
+
+def changed_files(checkout):
+    return subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+@pytest.mark.parametrize(
+    ("kind", "build", "commit", "release"),
+    [
+        ("national", "nat-b1", COMMIT_A, RELEASES["us"][0]),
+        ("local-area", "loc-b1", COMMIT_B, RELEASES["us"][1]),
+    ],
+)
+def test_check_only_checks_one_build_and_changes_nothing_in_the_checkout(
+    certify_build, monkeypatch, tmp_path, kind, build, commit, release
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
+    args = certify_build.parse(
+        checked_separately_arguments(
+            tmp_path, "--core-version", "3.37.0", "--check-only", kind
+        )
+    )
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert step_names(FakeShell.runs) == ["uv sync", "check-compatibility"]
+    check = FakeShell.runs[-1]
+    uri = check[check.index("--manifest-uri") + 1]
+    assert uri.endswith(f"@{commit}/releases/{release}/{build}/release_manifest.json")
+    assert check[check.index("--model-version") + 1] == "2.201.0"
+    assert check[check.index("--core-version") + 1] == "3.37.0"
+    result = (tmp_path / "out" / f"{kind}.json").read_text()
+    assert json.loads(result) == {
+        "manifest_uri": uri,
+        "record": check_record(uri, "3.37.0"),
+    }
+    # One text line, so a workflow job can pass it on as an output.
+    assert len(result.splitlines()) == 1
+    assert changed_files(checkout) == ""
+
+
+def test_check_only_says_when_a_build_needs_no_check(
+    certify_build, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
+    # The national build was made with this model version.
+    args = certify_build.parse(
+        checked_separately_arguments(
+            tmp_path, "--check-only", "national", model="2.200.0"
+        )
+    )
+    FakeShell.runs = []
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert FakeShell.runs == []
+    result = json.loads((tmp_path / "out" / "national.json").read_text())
+    assert result["record"] is None
+    assert result["manifest_uri"].endswith("/nat-b1/release_manifest.json")
+
+
+def test_check_only_checks_a_build_on_another_core_than_its_own(
+    certify_build, monkeypatch, tmp_path
+):
+    """As in a core check, which keeps the model version the build was made with."""
+
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
+    args = certify_build.parse(
+        checked_separately_arguments(
+            tmp_path,
+            "--core-version",
+            "3.37.0",
+            "--check-only",
+            "national",
+            model="2.200.0",
+        )
+    )
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert step_names(FakeShell.runs) == ["uv sync", "check-compatibility"]
+    result = json.loads((tmp_path / "out" / "national.json").read_text())
+    assert result["record"]["core_version"] == "3.37.0"
+
+
+@pytest.mark.parametrize(
+    ("model", "core"),
+    [("2.201.0", None), ("2.200.0", None), ("2.200.0", "3.37.0")],
+    ids=["both", "local-area", "named core"],
+)
+def test_finished_checks_are_certified_without_running_them_again(
+    certify_build, monkeypatch, tmp_path, model, core
+):
+    """The results of ``--check-only`` runs, as the workflow's jobs pass them on.
+
+    With 2.200.0, the model the national build was made with, only the
+    local-area build has a record, unless another core is named."""
+
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    named_core = [] if core is None else ["--core-version", core]
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
+    for kind in ("national", "local-area"):
+        check_args = certify_build.parse(
+            checked_separately_arguments(
+                tmp_path, "--check-only", kind, *named_core, model=model
+            )
+        )
+        assert certify_outcome(certify_build, check_args, hub, checkout) == 0
+    args = certify_build.parse(
+        checked_separately_arguments(
+            tmp_path,
+            "--check-results",
+            str(tmp_path / "out"),
+            *named_core,
+            model=model,
+        )
+    )
+
+    code = certify_outcome(certify_build, args, hub, checkout)
+
+    assert code == 0
+    assert step_names(FakeShell.runs) == [
+        "uv sync",
+        "certify-data",
+        "uv lock",
+        "uv sync",
+        "release_lock.py",
+        "generate",
+        # With a named core, the other country's run regenerates them.
+        *(["snapshots"] if core is None else []),
+        "check",
+    ]
+    certify_data = next(argv for argv in FakeShell.runs if "certify-data" in argv)
+    builds = {
+        "--compatibility-record": "--manifest-uri",
+        "--regional-compatibility-record": "--regional-manifest-uri",
+    }
+    if model == "2.200.0" and core is None:
+        assert "--compatibility-record" not in certify_data
+        del builds["--compatibility-record"]
+    for record_flag, uri_flag in builds.items():
+        # Each build's own record.
+        record = Path(certify_data[certify_data.index(record_flag) + 1])
+        uri = certify_data[certify_data.index(uri_flag) + 1]
+        assert json.loads(record.read_text()) == check_record(uri, core or BUNDLE_CORE)
+    if core is None:
+        assert "--core-version" not in certify_data
+    else:
+        assert certify_data[certify_data.index("--core-version") + 1] == core
+    body = (tmp_path / "out" / "py.pr-body.md").read_text()
+    assert "`loc-b1`: passed; no stored column dropped" in body
+    assert "The compatibility checks ran separately" in body
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda results: results.pop("local-area"), "no readable result"),
+        (
+            lambda results: results["local-area"].update(record=None),
+            "needs a compatibility check",
+        ),
+        (
+            lambda results: results["local-area"].update(
+                manifest_uri=results["national"]["manifest_uri"]
+            ),
+            "was checked at",
+        ),
+        (
+            lambda results: results["national"].update(record=CHECK_RECORD),
+            "needs no compatibility check",
+        ),
+        (
+            # main's core pin moved after the check.
+            lambda results: results["local-area"]["record"].update(
+                core_version="3.30.0"
+            ),
+            "was checked with policyengine-core 3.30.0",
+        ),
+    ],
+    ids=["missing", "not checked", "another build", "unneeded record", "another core"],
+)
+def test_finished_checks_that_do_not_fit_the_certification_are_refused(
+    certify_build, monkeypatch, tmp_path, change, message
+):
+    """Never replaced by a check here: the machine may be too small for it."""
+
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, _ = hub_for(certify_build, "us")
+    results = {}
+    for kind in ("national", "local-area"):
+        check_args = certify_build.parse(
+            checked_separately_arguments(
+                tmp_path, "--check-only", kind, model="2.200.0"
+            )
+        )
+        assert certify_outcome(certify_build, check_args, hub, checkout) == 0
+        results[kind] = json.loads((tmp_path / "out" / f"{kind}.json").read_text())
+    change(results)
+    given = tmp_path / "given"
+    given.mkdir()
+    for kind, result in results.items():
+        (given / f"{kind}.json").write_text(json.dumps(result))
+    args = certify_build.parse(
+        checked_separately_arguments(
+            tmp_path, "--check-results", str(given), model="2.200.0"
+        )
+    )
+    FakeShell.runs = []
+
+    refusal = certify_outcome(certify_build, args, hub, checkout)
+
+    assert isinstance(refusal, certify_build.CertifyError)
+    assert message in str(refusal)
+    assert FakeShell.runs == []
+    assert changed_files(checkout) == ""
+
+
+@pytest.mark.parametrize(
+    ("extra", "needed"),
+    [
+        (["--check-only", "national"], 5000),
+        (["--check-only", "local-area"], 3000),
+        (["--check-results", "results"], 0),
+    ],
+)
+def test_disk_check_counts_only_what_this_run_downloads(
+    certify_build, monkeypatch, tmp_path, capsys, extra, needed
+):
+    monkeypatch.setattr(certify_build, "DISK_MARGIN_BYTES", 0)
+    checkout = bundle_checkout(tmp_path)
+    hub, session = hub_for(certify_build, "us")
+    session.add_build(RELEASES["us"][0], "nat-b1", COMMIT_A, size=5000)
+    session.add_build(RELEASES["us"][1], "loc-b1", COMMIT_B, model="2.199.0", size=3000)
+    args = certify_build.parse(
+        checked_separately_arguments(tmp_path, "--dry-run", *extra)
+    )
+
+    certify_build.certify(args, hub=hub, shell_factory=FakeShell, repo=checkout)
+
+    assert json.loads(capsys.readouterr().out)["needed_bytes"] == needed
 
 
 def bundle_with_us_certificate_on(core: str) -> dict:
