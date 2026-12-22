@@ -16,7 +16,9 @@ def pinned_core_version(pyproject_text: str | None = None) -> str:
     """The one core version all of ``CORE_EXTRAS`` pin exactly.
 
     Fails if one of them has no exact pin, has a second core requirement or
-    pins core only in some environments, or if two pin different versions.
+    puts any environment marker on the pin, even one that is always true, or if
+    two pin different versions. ``3.43`` and ``3.43.0`` are the same version;
+    the result has the form that ``models`` uses.
     """
     if pyproject_text is None:
         pyproject_text = PYPROJECT.read_text()
@@ -31,6 +33,6 @@ def pinned_core_version(pyproject_text: str | None = None) -> str:
         assert core.marker is None, f"{extra}: {core}"
         (pin,) = core.specifier
         assert pin.operator == "==" and "*" not in pin.version, f"{extra}: {core}"
-        versions[extra] = str(Version(pin.version))
+        versions[extra] = Version(pin.version)
     assert len(set(versions.values())) == 1, versions
-    return versions["models"]
+    return str(versions["models"])
