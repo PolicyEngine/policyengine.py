@@ -75,3 +75,15 @@ def test_only_mains_github_release_is_marked_latest():
     assert "--latest=${{ github.ref_name == 'main' }}" in command
     assert "--latest \\" not in command
     assert "blob/${{ github.ref_name }}/CHANGELOG.md" in command
+
+
+def test_the_github_release_refuses_to_tag_a_commit_it_did_not_publish():
+    # ``publish-git-tag.sh`` ignores a failed tag push. Without
+    # ``--verify-tag``, ``gh release create`` would then create the tag on the
+    # default branch's newest commit, not on the release branch's.
+    publish = _workflow()["jobs"]["Publish"]
+    release_step = next(
+        step for step in publish["steps"] if step.get("name") == "Create GitHub Release"
+    )
+
+    assert "--verify-tag" in release_step["run"]
