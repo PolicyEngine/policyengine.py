@@ -19,8 +19,9 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from microdf import MicroDataFrame
+from pydantic import BaseModel, ConfigDict
 
-from policyengine.core import Simulation
+from policyengine.core import Dataset, Simulation, map_to_entity
 from policyengine.outputs.aggregate import Aggregate, AggregateType
 from policyengine.outputs.change_aggregate import (
     ChangeAggregate,
@@ -420,6 +421,8 @@ def test_change_threshold_tests_the_full_household_change():
     total = _change(*arguments, ChangeAggregateType.SUM, "person", change_geq=500)
     assert count == pytest.approx(4 * 2)
     assert total == pytest.approx(600 * 2)
+    exact = _change(*arguments, ChangeAggregateType.SUM, "person", change_eq=600)
+    assert exact == pytest.approx(600 * 2)
 
 
 def test_filters_test_full_values():
@@ -475,6 +478,12 @@ def test_sum_uses_the_target_entity_weights():
     arguments = (population, "household_net_income", "sum")
     assert _aggregate(*arguments, "person") == pytest.approx(800 * 2 + 100 * 5)
     assert _aggregate(*arguments, "household") == pytest.approx(800 * 8 + 100 * 11)
+    reform = population._replace(values=REFORM.values)
+    change = _change(population, reform, *arguments[1:], "person")
+    assert change == pytest.approx(600 * 2 + 50 * 5)
+    # A group's weight divides like any other amount.
+    weight = _aggregate(population, "household_weight", "sum", "person")
+    assert weight == pytest.approx(8 * 2 + 11 * 5)
 
 
 def test_count_does_not_divide():
@@ -499,6 +508,48 @@ def test_id_filter_reads_each_persons_own_link():
         chosen = dict(filter_variable="household_id", filter_variable_eq=household)
         assert _aggregate(baseline, *arguments, **chosen) == pytest.approx(level)
         assert _change(baseline, reform, *arguments, **chosen) == pytest.approx(change)
+
+
+class _Tables(BaseModel):
+    """Output data that defines only its tables and ``map_to_entity``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    person: MicroDataFrame
+    benunit: MicroDataFrame
+    household: MicroDataFrame
+
+    def map_to_entity(self, *args, **kwargs):
+        return map_to_entity(dict(self), *args, **kwargs)
+
+
+def _with_plain_tables(population):
+    """The population's simulation, with its tables in a ``_Tables``."""
+    simulation = _simulation(population)
+    data = simulation.output_dataset.data
+    tables = _Tables(**{entity: getattr(data, entity) for entity in ENTITIES})
+    simulation.output_dataset = Dataset(
+        name="Test", description="Test dataset", filepath=None, year=2024, data=tables
+    )
+    return simulation
+
+
+def test_data_needs_only_tables_and_a_mapper():
+    """``Dataset.data`` can be any object, so it may not name its person entity."""
+    baseline, reform = _with_plain_tables(BASELINE), _with_plain_tables(REFORM)
+    arguments = dict(variable="household_net_income", entity="person")
+    total = Aggregate(simulation=baseline, aggregate_type="sum", **arguments)
+    mean = Aggregate(simulation=baseline, aggregate_type="mean", **arguments)
+    change = ChangeAggregate(
+        baseline_simulation=baseline,
+        reform_simulation=reform,
+        aggregate_type="sum",
+        **arguments,
+    )
+    for output in (total, mean, change):
+        output.run()
+    assert total.result == pytest.approx(800 * 2 + 100 * 5)
+    assert mean.result == pytest.approx((8 * 800 + 5 * 100) / 13)
+    assert change.result == pytest.approx(600 * 2 + 50 * 5)
 
 
 def test_change_filter_reads_the_baseline():

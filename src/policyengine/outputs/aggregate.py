@@ -104,7 +104,8 @@ def map_output_column(
     Returns:
         A MicroSeries with the target entity's weights.
     """
-    person = data.person_entity
+    # A caller's own data class may define only its tables and map_to_entity.
+    person = getattr(data, "person_entity", "person")
     divide = split and source_entity != person
     # Merging into the person table renames a column that both tables have.
     # The IDs that link people to groups are the exception: they stay as they
