@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for us",
             "trov:mimeType": "application/json",
-            "trov:sha256": "b4d2b018ae84c8afcb6cb17df4261b6638475232ad64fd06ec93788f3b7d6dc6"
+            "trov:sha256": "b0bdd194f41113aa96110f8c98443c695a5dbb1bcfe0897f40d6890cc5a57e5d"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -102,7 +102,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "0696176e9019df6049a4dbf3fbd0b86b66b87668dcbd1d5d5e7e3d5c17eff403"
+          "trov:sha256": "b678ed219d5f64acc43b9b51412a39771e73c98ed645755ccd55b7a2cb31ab9f"
         }
       },
       "trov:hasPerformance": {
@@ -110,7 +110,7 @@
         "@type": "trov:TransparentResearchPerformance",
         "pe:builtWithModelVersion": "2.145.3",
         "pe:certifiedBy": "policyengine.py bundle certification",
-        "pe:certifiedForCoreVersion": "3.43.0",
+        "pe:certifiedForCoreVersion": "3.49.22",
         "pe:certifiedForModelVersion": "2.230.2",
         "pe:compatibilityBasis": "compatibility_checked_exact_pair",
         "pe:coreBinding": "certified",

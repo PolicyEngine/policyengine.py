@@ -23,9 +23,9 @@
       "build": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z",
       "built_with_core_version": "3.36.1",
       "built_with_model_version": "2.145.3",
-      "checked_at": "2026-12-21T15:19:36Z",
+      "checked_at": "2026-12-22T09:11:31Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.43.0",
+      "core_version": "3.49.22",
       "country": "us",
       "defaulted_inputs": [
         "aca_take_up_draw",
@@ -713,7 +713,7 @@
         "tax_unit_support_channel",
         "tax_unit_support_clone_index"
       ],
-      "policyengine_version": "6.28.6",
+      "policyengine_version": "6.30.0",
       "release": "microcosm-us-2024-national",
       "sample": {
         "method": "sha256_rank_v1",
@@ -744,9 +744,9 @@
       "build": "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z",
       "built_with_core_version": "3.36.1",
       "built_with_model_version": "2.145.3",
-      "checked_at": "2026-12-21T15:59:52Z",
+      "checked_at": "2026-12-22T09:50:19Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.43.0",
+      "core_version": "3.49.22",
       "country": "us",
       "defaulted_inputs": [
         "aca_take_up_draw",
@@ -1498,7 +1498,7 @@
         "tax_unit_support_channel",
         "tax_unit_support_clone_index"
       ],
-      "policyengine_version": "6.28.6",
+      "policyengine_version": "6.30.0",
       "release": "microcosm-us-2024-local",
       "sample": {
         "method": "sha256_rank_v1",
