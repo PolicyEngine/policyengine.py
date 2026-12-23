@@ -66,6 +66,7 @@ UNLISTED_APPROVAL_TESTS = (
     "code_health/test_stored_draw_reads.py",
     "test_memberless_group_flags.py",
     "test_uc_first_reclaim.py",
+    "test_state_pension_split_periods.py",
 )
 
 _REQUIREMENT = re.compile(r"([A-Za-z0-9._-]*[A-Za-z0-9])\s*\(?([^;()]*)\)?\s*(;.*)?")
