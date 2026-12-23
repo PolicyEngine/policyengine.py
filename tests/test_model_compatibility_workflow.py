@@ -949,10 +949,10 @@ def test_the_workflow_runs_on_tuesdays_and_fridays_and_by_hand():
     assert inputs["country"]["options"] == ["both", "us", "uk"]
     assert inputs["country"]["default"] == "both"
     assert inputs["model_version"].get("required", False) is False
-    # Scheduled runs have no inputs and check both the models and the core.
+    # Scheduled runs have no inputs and move core and both models together.
     assert inputs["check"]["type"] == "choice"
-    assert inputs["check"]["options"] == ["all", "models", "core"]
-    assert inputs["check"]["default"] == "all"
+    assert inputs["check"]["options"] == ["combined", "all", "models", "core"]
+    assert inputs["check"]["default"] == "combined"
     assert inputs["core_version"].get("required", False) is False
 
 
@@ -981,7 +981,7 @@ def test_the_plan_job_passes_the_inputs_to_the_plan_command():
     step = step_running(plan, "scripts/compatibility_workflow.py plan")
     assert step["env"]["COUNTRY"] == "${{ inputs.country || 'both' }}"
     assert step["env"]["MODEL_VERSION"] == "${{ inputs.model_version }}"
-    assert step["env"]["CHECK"] == "${{ inputs.check || 'all' }}"
+    assert step["env"]["CHECK"] == "${{ inputs.check || 'combined' }}"
     assert step["env"]["CORE_VERSION"] == "${{ inputs.core_version }}"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert '--country "$COUNTRY"' in step["run"]
@@ -996,6 +996,7 @@ def test_the_plan_job_passes_the_inputs_to_the_plan_command():
         "any",
         "core_entry",
         "core_any",
+        "core_unapproved",
         "build_checks",
         "commit",
     }
@@ -2768,7 +2769,10 @@ def test_a_run_on_a_branch_checks_the_commit_it_planned():
 
     assert {name: step["with"]["ref"] for name, step in checkouts.items()} == {
         # The full ref name never matches a tag.
+        "candidates": "${{ github.ref }}",
+        "approve-core": "${{ github.ref }}",
         "plan": "${{ github.ref }}",
+        "report-unapproved-core": PLANNED_REF,
         "check-build": PLANNED_REF,
         "check": PLANNED_REF,
         "check-core": PLANNED_REF,

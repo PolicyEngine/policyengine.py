@@ -7,10 +7,11 @@ skill first for what certification checks and records.
 
 ## When to use
 
-- **A new model release.** You usually don't need this runbook: on Tuesdays
-  and Fridays the `Check model compatibility` workflow checks each country's
-  newest model release against the builds the bundle pins and opens a draft
-  pull request when they pass (see [The scheduled workflow](#the-scheduled-workflow)).
+- **A new model or core release.** You usually don't need this runbook: on
+  Tuesdays and Fridays the `Check model compatibility` workflow chooses the
+  newest `policyengine-core`, `policyengine-us` and `policyengine-uk` versions
+  that work together, checks them against the builds the bundle pins and opens
+  one draft pull request when they pass (see [The scheduled workflow](#the-scheduled-workflow)).
   Run the steps below by hand only to certify a version the workflow didn't,
   or with options it doesn't use.
 - **A new Microcosm build.** Microcosm has published a national build, a
@@ -200,14 +201,56 @@ Tuesdays and Fridays, and by hand (`workflow_dispatch`). This section
 describes runs on `main`; a hand run can also
 [work on a pull request's branch](#running-it-on-a-pull-requests-branch). A
 hand run sets
-`check` to `all` (the default, as in scheduled runs), `models` or `core`;
+`check` to `combined` (the default, as in scheduled runs), `core`, `models` or
+`all` (`models` and `core` in one run);
 `country` to `both`, `us` or `uk`, which chooses the model checks only (the
-core check always covers both countries); an optional `model_version`, which needs
+combined and core checks always cover both countries); an optional `model_version`, which needs
 `check: models` and a single country; and an optional `core_version`,
-`us_model_version` and `uk_model_version`, which need `check: core`. Each run
-checks each country's newest model release
-against that country's pinned builds, and the newest `policyengine-core`
-release against both countries' pinned builds and model versions.
+`us_model_version` and `uk_model_version`, which need `check: core`.
+
+### The combined check
+
+A scheduled run moves core and both country packages together:
+
+- One job lists the combinations to try, the preferred one first. It pairs
+  each `policyengine-core` release from the pinned one up with the newest
+  `policyengine-us` and `policyengine-uk` releases whose requirements accept
+  it, never older than the pins. Many core versions share the same two
+  country releases, so it tries the newest three core versions with the newest
+  pair, the newest core version with each older pair, and the pinned core
+  version last, up to eight in all.
+- It leaves out a combination that the bundle already pins, or whose branch or
+  pull request exists, and every combination after it.
+- `scripts/core_approval.py run` installs each remaining combination's core
+  and `policyengine-uk` from PyPI, in a job of its own, and runs the test
+  files that `policyengine_uk/tests/core_approval_tests.txt` in that release
+  names. For a release from before that file existed, it runs the list in
+  `UNLISTED_APPROVAL_TESTS`. The other dependencies are the newest PyPI has.
+  `policyengine-us` ships no such tests, so its version is checked only by the
+  build checks below.
+- The planning job takes the first combination in the list whose tests passed.
+  A combination whose job failed or timed out is not approved. The build checks
+  and the certification below then run once, as a core check on those versions.
+  When they fail, the run does not go on to an older combination.
+- The pull request's body names the newer combinations that were not approved,
+  and the tests that failed. When none is approved, the run fails and the
+  "policyengine-core compatibility check failed" issue names them instead.
+
+To see why a combination was not approved, read its "Test core ... with
+policyengine-uk ..." job, or run the tests yourself:
+
+```bash
+python scripts/core_approval.py run --core-version <policyengine-core version> \
+  --uk-model-version <policyengine-uk version> --output approval.json
+```
+
+### The core and model checks
+
+`check: core` certifies the newest `policyengine-core` release, or the versions
+named by hand, for both countries' pinned builds. It runs the same approval
+tests on that one combination first. `check: models` certifies each country's
+newest release on the pinned core, with a pull request for each country, and
+runs no approval tests.
 
 Use `us_model_version` and `uk_model_version` when a country release needs
 another core version: one run then moves the core pin and the country pins
@@ -225,7 +268,7 @@ gh workflow run check-model-compatibility.yaml --repo PolicyEngine/policyengine.
 A country that is not named keeps its pinned version. To move one country's
 version on the pinned core, use `check: models` with `model_version` instead.
 
-- A planning job picks, for each country, the newest `policyengine-us` or
+- For `check: models`, the planning job picks, for each country, the newest `policyengine-us` or
   `policyengine-uk` release on PyPI (or the version given by hand). It leaves
   a country out when the bundle already pins that version, when any pull
   request (open, closed or merged) has come from the version's branch, or
@@ -236,8 +279,8 @@ version on the pinned core, use `check: models` with `model_version` instead.
   without a pull request holds the version back until someone opens the pull
   request or deletes the branch. A country that can't be planned fails the
   run, but the other country is still checked.
-- The planning job also picks the newest `policyengine-core` release on PyPI
-  (or the version given by hand). It leaves the core out when the bundle
+- For `check: core`, the first job picks the newest `policyengine-core` release
+  on PyPI (or the version given by hand). It leaves the core out when the bundle
   already pins that version, or when a pull request or a branch exists for
   `certify/core/policyengine-core-<version>/<digest>`, where the digest is
   the first 12 hexadecimal characters of the SHA-256 of both countries'
@@ -295,7 +338,7 @@ version on the pinned core, use `check: models` with `model_version` instead.
   because that would move them back. The job fails, says which pins changed
   and leaves the issue as it is; start the workflow again.
 - A failed core check opens or comments on the issue "policyengine-core
-  compatibility check failed", which names the step (a build's check, setup,
+  compatibility check failed", which names the step (the approval tests, a build's check, setup,
   certification, commit or pull request) and the country that failed; the next
   pass closes it, and a cancelled run leaves it as it is.
 - One run goes at a time; later runs wait in a queue.
@@ -317,8 +360,8 @@ above. A run started from any other branch differs in these ways:
 - It checks out the branch, so the check uses the branch's code and the builds
   and versions the branch pins, apart from a country version named for a core
   check.
-- It makes one certification: `check: core`, or `check: models` with a single
-  `country`. Anything else fails the planning job, because jobs that run side
+- It makes one certification: `check: combined`, `check: core`, or
+  `check: models` with a single `country`. Anything else fails the planning job, because jobs that run side
   by side can't both push to one branch. For both countries' models, run it
   twice.
 - It leaves a version out only when the branch already pins it. A

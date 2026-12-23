@@ -39,9 +39,9 @@ a newer model, pass that pin as `--model-version` to keep it. The
 gives the steps, every option and what the pull request should change.
 
 For a new model or `policyengine-core` release you usually run nothing:
-the [scheduled workflow](#the-scheduled-workflow) checks each country's
-newest model release, and the newest core release against both countries,
-twice a week and opens the pull request itself.
+the [scheduled workflow](#the-scheduled-workflow) chooses the newest versions
+that work together, checks them against both countries' builds twice a week and
+opens the pull request itself.
 
 ### Builds in their own release folders
 
@@ -199,32 +199,28 @@ result. A failure exits 1 and says why.
 ### The scheduled workflow
 
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
-Tuesdays and Fridays, and by hand for one or both countries, with an
-optional model version for a single country. For
-each country whose newest `policyengine-us` or `policyengine-uk` release the
-bundle doesn't pin yet, and whose certification branch has never had a pull
-request and doesn't exist, it checks each build the bundle pins with that
-version in a job of its own (`certify-build --check-only`), then certifies
-them on those results (`certify-build --in-place --check-results`). A pass
-opens a draft pull request from branch
-`certify/<country>/<national build>/<local-area build>/<model package>-<version>`; a failure
-opens or comments on the country's "Model compatibility check failed" issue.
-A person reviews and merges the pull request; earlier ones stay open.
+Tuesdays and Fridays, and by hand. A scheduled run moves `policyengine-core`,
+`policyengine-us` and `policyengine-uk` together. It lists recent core versions,
+each with the newest release of each country package that accepts it, and runs
+the core approval tests that `policyengine-uk` ships on each combination
+(`policyengine-us` has none). It then takes the newest combination that passed.
 
-The same runs check the newest `policyengine-core` release (or a version
-given by hand with `check: core`) when the bundle doesn't pin it yet. Each of
-both countries' builds is checked in a job of its own. One job then runs
-`certify-build --in-place --check-results --core-version <version>` for the US
-with its pinned model version and builds, commits the result in its
-checkout, and then does the same for the UK on top of that commit; the UK
-run's strict check covers both countries. Only
-when both pass does it open one draft pull request moving the core pin,
-from branch `certify/core/policyengine-core-<version>/<digest of both
-countries' pinned builds and model versions>`. A failure opens or comments
-on the "policyengine-core compatibility check failed" issue. For a country
-release that needs another core version, a run started by hand with
-`check: core` also takes `us_model_version` and `uk_model_version`, and its
-pull request moves the core pin and each named country pin together. The
+Each of both countries' builds is checked with those versions in a job of its
+own (`certify-build --check-only`). One job then runs `certify-build --in-place
+--check-results --core-version <version>` for the US, commits the result in
+its checkout, and then does the same for the UK on top of that commit; the UK
+run's strict check covers both countries. Only when both pass does it open one
+draft pull request, from branch `certify/core/policyengine-core-<version>/<digest
+of both countries' pinned builds and model versions>`. A failure, or no
+approved combination, opens or comments on the "policyengine-core compatibility
+check failed" issue. A person reviews and merges the pull request.
+
+By hand, `check: core` does the same for versions you name (`core_version`,
+`us_model_version`, `uk_model_version`). `check: models` moves one or both
+country packages on the pinned core instead, without approval tests, and opens
+a pull request for each country from branch
+`certify/<country>/<national build>/<local-area build>/<model package>-<version>`;
+its failures go to the country's "Model compatibility check failed" issue. The
 [runbook](../runbooks/microcosm-certification.md#the-scheduled-workflow) has
 the details.
 
