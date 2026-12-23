@@ -1,3 +1,10 @@
+## [6.31.3] - 2026-12-23
+
+### Fixed
+
+- The US income distribution example counts households with `COUNT` instead of summing `household_weight`, which `Aggregate` weighted a second time. The output docs and agent guides use the variable and filter names that `Aggregate` accepts, and the docs explain how `relative_change_geq` treats a negative baseline.
+
+
 ## [6.31.2] - 2026-12-23
 
 ### Changed
