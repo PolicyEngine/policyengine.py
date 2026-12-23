@@ -130,9 +130,24 @@ class Simulation(BaseModel):
 
     @property
     def storage_id(self) -> str:
-        """Include resolved SPM settings, and a UK run's explicit capital
-        gains response settings, in cache and saved-result identity."""
+        """Include resolved SPM settings, a US annual run's frozen input
+        history, and a UK run's explicit capital gains response settings, in
+        cache and saved-result identity."""
         storage_id = self.id
+        history = getattr(self.dataset, "metadata", {}).get("annual_input_sources")
+        if history:
+            from policyengine.tax_benefit_models.us.datasets import (
+                _derived_cache_identity,
+            )
+
+            annual = {
+                "dataset_id": self.dataset.id,
+                "year": self.dataset.year,
+                "history": history,
+                "runtime": _derived_cache_identity(),
+            }
+            encoded = json.dumps(annual, sort_keys=True, separators=(",", ":"))
+            storage_id += f"-annual-{hashlib.sha256(encoded.encode()).hexdigest()}"
         config = self.spm_config
         if config is not None:
             encoded = json.dumps(config, sort_keys=True, separators=(",", ":"))
