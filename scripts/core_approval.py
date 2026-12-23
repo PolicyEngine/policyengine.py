@@ -54,20 +54,6 @@ APPROVAL_TIME_LIMIT_SECONDS = 5 * 60 * 60
 
 #: policyengine-uk's list of test files, below its ``tests`` directory.
 APPROVAL_LIST = "core_approval_tests.txt"
-#: The files to run for a policyengine-uk release from before it had the list.
-UNLISTED_APPROVAL_TESTS = (
-    "test_stored_draw_input_source.py",
-    "test_stored_draw_consumers.py",
-    "test_stored_draw_core_route.py",
-    "test_supplied_input_tightening.py",
-    "test_supplied_inputs.py",
-    "test_subsample.py",
-    "test_input_records.py",
-    "code_health/test_stored_draw_reads.py",
-    "test_memberless_group_flags.py",
-    "test_uc_first_reclaim.py",
-    "test_state_pension_split_periods.py",
-)
 
 _REQUIREMENT = re.compile(r"([A-Za-z0-9._-]*[A-Za-z0-9])\s*\(?([^;()]*)\)?\s*(;.*)?")
 _CLAUSE = re.compile(r"(~=|==|!=|<=|>=|<|>)\s*([0-9]+(?:\.[0-9]+)*)")
@@ -269,14 +255,10 @@ def choose(
 
 
 def approval_tests(tests_directory: Path) -> list[Path]:
-    """The test files policyengine-uk lists, or those an earlier release has."""
+    """The test files policyengine-uk lists."""
 
-    listing = tests_directory / APPROVAL_LIST
-    names = (
-        [line.strip() for line in listing.read_text().splitlines() if line.strip()]
-        if listing.is_file()
-        else list(UNLISTED_APPROVAL_TESTS)
-    )
+    listing = (tests_directory / APPROVAL_LIST).read_text()
+    names = [name.strip() for name in listing.splitlines() if name.strip()]
     missing = [name for name in names if not (tests_directory / name).is_file()]
     if missing or not names:
         raise ValueError(
@@ -352,6 +334,10 @@ def run_approval_tests(core_version: str, uk_model_version: str) -> dict[str, An
             print(located.stderr, file=sys.stderr)
             return _refusal("policyengine_uk could not be imported")
         package = Path(located.stdout.split()[-1])
+        if not (package / "tests" / APPROVAL_LIST).is_file():
+            return _refusal(
+                f"policyengine-uk {uk_model_version} has no tests/{APPROVAL_LIST}"
+            )
         # An empty configuration, so pytest looks for no other.
         configuration = work / "pytest.ini"
         configuration.write_text("[pytest]\n")

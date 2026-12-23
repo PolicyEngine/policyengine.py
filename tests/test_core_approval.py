@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -321,15 +322,25 @@ def test_the_package_names_its_approval_tests(script, tmp_path):
     assert script.approval_tests(tmp_path) == [tmp_path / name for name in names]
 
 
-def test_an_earlier_release_without_a_list_runs_the_files_it_should_name(
-    script, tmp_path
+def test_a_release_without_a_list_is_not_approved_and_says_why(
+    script, tmp_path, monkeypatch
 ):
-    (tmp_path / "code_health").mkdir()
-    for name in script.UNLISTED_APPROVAL_TESTS:
-        (tmp_path / name).touch()
-    assert script.approval_tests(tmp_path) == [
-        tmp_path / name for name in script.UNLISTED_APPROVAL_TESTS
-    ]
+    """policyengine-uk's list is the only one, so nothing stands in for it."""
+
+    (tmp_path / "tests").mkdir()
+    monkeypatch.setattr(
+        script.subprocess,
+        "run",
+        lambda command, **options: subprocess.CompletedProcess(
+            command, 0, stdout=f"{tmp_path}\n", stderr=""
+        ),
+    )
+    result = script.run_approval_tests("3.49.46", "3.15.0")
+
+    assert result["passed"] is False
+    assert result["reason"] == (
+        "policyengine-uk 3.15.0 has no tests/core_approval_tests.txt"
+    )
 
 
 def test_a_missing_approval_test_is_an_error(script, tmp_path):

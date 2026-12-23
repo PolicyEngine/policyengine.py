@@ -221,8 +221,8 @@ A scheduled run moves core and both country packages together:
 - `scripts/core_approval.py run` then takes each core version in turn, newest
   first. It installs it with `policyengine-uk` from PyPI and runs the test files
   that `policyengine_uk/tests/core_approval_tests.txt` in that release names,
-  until one core version passes. For a release from before that file existed, it
-  runs the list in `UNLISTED_APPROVAL_TESTS`. The other dependencies are the
+  until one core version passes. A release without that file is not approved on
+  any core version. The other dependencies are the
   newest PyPI has. `policyengine-us` ships no such tests, so its version is
   checked only by the build checks below. No core version is started after five
   hours.
