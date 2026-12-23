@@ -18,18 +18,18 @@
         "schema:url": "https://policyengine.org"
       },
       "schema:dateCreated": "2026-12-17T08:25:39.716798+00:00",
-      "schema:description": "TRACE TRO for certified runtime bundle us-6.29.0 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
+      "schema:description": "TRACE TRO for certified runtime bundle us-6.31.3 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
       "schema:name": "policyengine us certified bundle TRO",
       "trov:createdWith": {
         "@type": "schema:SoftwareApplication",
         "schema:name": "policyengine",
-        "schema:softwareVersion": "6.29.0"
+        "schema:softwareVersion": "6.31.3"
       },
       "trov:hasArrangement": [
         {
           "@id": "arrangement/1",
           "@type": "trov:ArtifactArrangement",
-          "rdfs:comment": "Certified arrangement for bundle us-6.29.0.",
+          "rdfs:comment": "Certified arrangement for bundle us-6.31.3.",
           "trov:hasArtifactLocation": [
             {
               "@id": "arrangement/1/location/bundle_manifest",
@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for us",
             "trov:mimeType": "application/json",
-            "trov:sha256": "5d1cfdc35a1a9d3789a582c4ab8df667f505185d214a9095105c7971c989b22a"
+            "trov:sha256": "94d87d90e408268d998c107fbf2dcf6e829d6681879d189ed471b3d1e1ffa01e"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -102,7 +102,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "9dd16b36237e4f43dbf605637ea150ba9066d309695a29fc351065f7e05361b6"
+          "trov:sha256": "cd6bd2d1e13fa55a8e042ed381d585f9a91f8a6d59eb30ec220c1d799c8293bf"
         }
       },
       "trov:hasPerformance": {
@@ -110,7 +110,7 @@
         "@type": "trov:TransparentResearchPerformance",
         "pe:builtWithModelVersion": "2.145.3",
         "pe:certifiedBy": "policyengine.py bundle certification",
-        "pe:certifiedForCoreVersion": "3.43.0",
+        "pe:certifiedForCoreVersion": "3.49.22",
         "pe:certifiedForModelVersion": "2.230.2",
         "pe:compatibilityBasis": "compatibility_checked_exact_pair",
         "pe:coreBinding": "certified",

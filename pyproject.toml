@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "policyengine"
-version = "6.29.0"
+version = "6.31.3"
 description = "A package to conduct policy analysis using PolicyEngine tax-benefit models."
 readme = "README.md"
 authors = [
@@ -43,17 +43,17 @@ graph = [
     "networkx>=3.0",
 ]
 models = [
-    "policyengine-core==3.43.0",
+    "policyengine-core==3.49.22",
     "policyengine-us==2.230.2",
-    "policyengine-uk==3.0.1",
+    "policyengine-uk==3.11.1",
     "spm-calculator==1.1.0",
 ]
 uk = [
-    "policyengine-core==3.43.0",
-    "policyengine-uk==3.0.1",
+    "policyengine-core==3.49.22",
+    "policyengine-uk==3.11.1",
 ]
 us = [
-    "policyengine-core==3.43.0",
+    "policyengine-core==3.49.22",
     "policyengine-us==2.230.2",
     "spm-calculator==1.1.0",
 ]
@@ -74,9 +74,9 @@ dev = [
     "pytest-cov>=5.0.0",
     "hypothesis>=6.100.0",
     "rfc8785>=0.1.4",
-    "policyengine-core==3.43.0",
+    "policyengine-core==3.49.22",
     "policyengine-us==2.230.2",
-    "policyengine-uk==3.0.1",
+    "policyengine-uk==3.11.1",
     "spm-calculator==1.1.0",
 ]
 
