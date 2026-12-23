@@ -944,21 +944,19 @@ def _approval_lines(approval: Mapping[str, Any]) -> list[str]:
         "# Core approval tests",
         "",
         f"policyengine-uk's {approval['tests']} core approval tests passed on "
-        "this combination. policyengine-us has none.",
+        "these versions. policyengine-us has none.",
     ]
     if approval["held_back"]:
         lines += [
             "",
-            "Newer combinations did not pass:",
+            "Newer core versions did not pass:",
             "",
-            "| Core | policyengine-us | policyengine-uk | Why not |",
-            "|---|---|---|---|",
+            "| Core | Why not |",
+            "|---|---|",
         ]
         for held in approval["held_back"]:
             why = " ".join(held["why"].split()).replace("|", "\\|")
-            lines.append(
-                f"| {held['core_version']} | {held['us']} | {held['uk']} | {why} |"
-            )
+            lines.append(f"| {held['core_version']} | {why} |")
     return lines
 
 

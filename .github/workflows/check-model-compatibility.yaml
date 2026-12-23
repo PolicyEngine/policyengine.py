@@ -3,17 +3,16 @@
 # Fridays, and by hand for named versions.
 #
 # A scheduled run (check: combined) moves all three together. The candidates job
-# lists combinations to try: recent core versions, each with the newest release
-# of each country package that accepts it, down to the pinned core. The
-# approve-core job installs each one from PyPI and runs the tests that
-# policyengine-uk ships to show that a core version works with it
-# (policyengine-us has none). The plan job then takes the newest combination
-# that passed, and the jobs described below as the core check certify it. Its
-# pull request names the newer combinations that did not pass, and why. When
-# none passes, the report-unapproved-core job opens or comments on the
-# "policyengine-core compatibility check failed" issue and the run fails. A
-# combination newer than the pins that already has a pull request or a branch is
-# not tried again, and neither is any older one.
+# takes the newest policyengine-us and policyengine-uk releases and lists the
+# core versions both accept, newest first. The approve-core job installs each
+# in turn from PyPI and runs the tests that policyengine-uk ships to show that a
+# core version works with it (policyengine-us has none), until one passes. The
+# jobs described below as the core check then certify those versions. The pull
+# request names the newer core versions that did not pass, and why. When none
+# passes, the pins stay as they are, the report-unapproved-core job opens or
+# comments on the "policyengine-core compatibility check failed" issue, and the
+# run fails. A core version that already has a pull request or a branch with the
+# same country versions is not tried again, and neither is any older one.
 #
 # A core check started by hand runs the same tests on the versions it names
 # before it checks any build. The rest describes the separate model and core
@@ -130,8 +129,8 @@ env:
   UV_PYTHON: "3.13"
 
 jobs:
-  # The combinations of core and country versions to try, the preferred one
-  # first. None for a model check, or when there is nothing newer to certify.
+  # The core versions to try, newest first. None for a model check, or when there
+  # is nothing newer to certify.
   candidates:
     name: List the core versions to try
     runs-on: ubuntu-latest
@@ -141,7 +140,6 @@ jobs:
       pull-requests: read
     outputs:
       planned: ${{ steps.candidates.outputs.planned }}
-      jobs: ${{ steps.candidates.outputs.jobs }}
       any: ${{ steps.candidates.outputs.any }}
     steps:
       - uses: actions/checkout@v6
@@ -150,7 +148,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: List the combinations of versions to try
+      - name: List the core versions and the country versions they go with
         id: candidates
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,33 +171,20 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --github-output "$GITHUB_OUTPUT"
 
-  # policyengine-uk's core approval tests on each combination, side by side.
-  # Failing tests don't fail the job: its result says so, and the plan job takes
-  # the next combination. A job that stops before it has a result approves
-  # nothing. These jobs run code from PyPI, so they hold no secret and no token
-  # that can write.
+  # policyengine-uk's core approval tests on each core version in turn, newest
+  # first, until one passes. Failing tests don't fail the job: its results say so.
+  # It runs code from PyPI, so it holds no secret and no token that can write.
   approve-core:
-    name: Test core ${{ matrix.core_version }} with policyengine-uk ${{ matrix.uk_model_version }}
+    name: Find the newest core that passes policyengine-uk's tests
     needs: candidates
     if: ${{ needs.candidates.outputs.any == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.candidates.outputs.jobs) }}
+    # The script starts no core version after five hours.
+    timeout-minutes: 355
     permissions:
       contents: read
-    # One per combination: each job sets only its own.
     outputs:
-      approval_0: ${{ steps.approve.outputs.approval_0 }}
-      approval_1: ${{ steps.approve.outputs.approval_1 }}
-      approval_2: ${{ steps.approve.outputs.approval_2 }}
-      approval_3: ${{ steps.approve.outputs.approval_3 }}
-      approval_4: ${{ steps.approve.outputs.approval_4 }}
-      approval_5: ${{ steps.approve.outputs.approval_5 }}
-      approval_6: ${{ steps.approve.outputs.approval_6 }}
-      approval_7: ${{ steps.approve.outputs.approval_7 }}
+      results: ${{ steps.approve.outputs.results }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -214,16 +199,13 @@ jobs:
       - name: Run the core approval tests
         id: approve
         env:
-          CORE_VERSION: ${{ matrix.core_version }}
-          UK_MODEL_VERSION: ${{ matrix.uk_model_version }}
-          RESULT: ${{ matrix.result }}
-          OUTPUT: ${{ runner.temp }}/approval.json
+          PLANNED: ${{ needs.candidates.outputs.planned }}
+          OUTPUT: ${{ runner.temp }}/approvals.json
         run: |
           python scripts/core_approval.py run \
-            --core-version "$CORE_VERSION" \
-            --uk-model-version "$UK_MODEL_VERSION" \
+            --planned "$PLANNED" \
             --output "$OUTPUT"
-          echo "$RESULT=$(cat "$OUTPUT")" >> "$GITHUB_OUTPUT"
+          echo "results=$(cat "$OUTPUT")" >> "$GITHUB_OUTPUT"
 
   plan:
     needs: [candidates, approve-core]
@@ -254,25 +236,11 @@ jobs:
         id: choose
         env:
           PLANNED: ${{ needs.candidates.outputs.planned }}
-          APPROVAL_0: ${{ needs.approve-core.outputs.approval_0 }}
-          APPROVAL_1: ${{ needs.approve-core.outputs.approval_1 }}
-          APPROVAL_2: ${{ needs.approve-core.outputs.approval_2 }}
-          APPROVAL_3: ${{ needs.approve-core.outputs.approval_3 }}
-          APPROVAL_4: ${{ needs.approve-core.outputs.approval_4 }}
-          APPROVAL_5: ${{ needs.approve-core.outputs.approval_5 }}
-          APPROVAL_6: ${{ needs.approve-core.outputs.approval_6 }}
-          APPROVAL_7: ${{ needs.approve-core.outputs.approval_7 }}
+          RESULTS: ${{ needs.approve-core.outputs.results }}
         run: |
           python scripts/core_approval.py choose \
             --planned "$PLANNED" \
-            --result "$APPROVAL_0" \
-            --result "$APPROVAL_1" \
-            --result "$APPROVAL_2" \
-            --result "$APPROVAL_3" \
-            --result "$APPROVAL_4" \
-            --result "$APPROVAL_5" \
-            --result "$APPROVAL_6" \
-            --result "$APPROVAL_7" \
+            --results "$RESULTS" \
             --github-output "$GITHUB_OUTPUT"
       - name: Choose the model version for each country and the core version
         id: plan
@@ -307,7 +275,7 @@ jobs:
           echo "::error::Could not plan the check for: $UNPLANNED. The step above lists the error."
           exit 1
 
-  # Reports a run in which no combination passed the approval tests. No build is
+  # Reports a run in which no core version passed the approval tests. No build is
   # checked then, so the check-core job, which reports the rest, does not run.
   report-unapproved-core:
     name: Report that no core version was approved

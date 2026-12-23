@@ -212,43 +212,37 @@ combined and core checks always cover both countries); an optional `model_versio
 
 A scheduled run moves core and both country packages together:
 
-- One job lists the combinations to try, the preferred one first. It pairs
-  each `policyengine-core` release from the pinned one up with the newest
-  `policyengine-us` and `policyengine-uk` releases whose requirements accept
-  it, never older than the pins. Many core versions share the same two
-  country releases, so it tries the newest three core versions with the newest
-  pair, the newest core version with each older pair, and the pinned core
-  version last, up to eight in all.
-- It leaves out a combination that the bundle already pins, or whose branch or
-  pull request exists, and every combination after it.
-- `scripts/core_approval.py run` installs each remaining combination's core
-  and `policyengine-uk` from PyPI, in a job of its own, and runs the test
-  files that `policyengine_uk/tests/core_approval_tests.txt` in that release
-  names. For a release from before that file existed, it runs the list in
-  `UNLISTED_APPROVAL_TESTS`. The other dependencies are the newest PyPI has.
-  `policyengine-us` ships no such tests, so its version is checked only by the
-  build checks below.
-- The planning job takes the first combination in the list whose tests passed.
-  A combination whose job failed or timed out is not approved. The build checks
-  and the certification below then run once, as a core check on those versions.
-  When they fail, the run does not go on to an older combination.
-- The pull request's body names the newer combinations that were not approved,
-  and the tests that failed. When none is approved, the run fails and the
-  "policyengine-core compatibility check failed" issue names them instead.
+- One job takes the newest `policyengine-us` and `policyengine-uk` releases and
+  lists the `policyengine-core` versions that both accept, from the newest down
+  to the pinned one. The versions each release accepts are the ones its
+  `policyengine-core` requirement on PyPI allows.
+- It leaves out the versions that the bundle already pins, or whose branch or
+  pull request exists, and every core version older than that.
+- `scripts/core_approval.py run` then takes each core version in turn, newest
+  first. It installs it with `policyengine-uk` from PyPI and runs the test files
+  that `policyengine_uk/tests/core_approval_tests.txt` in that release names,
+  until one core version passes. For a release from before that file existed, it
+  runs the list in `UNLISTED_APPROVAL_TESTS`. The other dependencies are the
+  newest PyPI has. `policyengine-us` ships no such tests, so its version is
+  checked only by the build checks below. No core version is started after five
+  hours.
+- The build checks and the certification below then run once, as a core check on
+  those versions. When they fail, the run does not go on to an older core.
+- The pull request's body names the newer core versions that were not approved,
+  and the tests that failed. When none is approved, the pins stay as they are,
+  the run fails and the "policyengine-core compatibility check failed" issue
+  names the tests instead. A core version that breaks `policyengine-uk` needs a
+  fixed release of one of them; the next scheduled run picks it up.
 
-To see why a combination was not approved, read its "Test core ... with
-policyengine-uk ..." job, or run the tests yourself:
-
-```bash
-python scripts/core_approval.py run --core-version <policyengine-core version> \
-  --uk-model-version <policyengine-uk version> --output approval.json
-```
+To see why a core version was not approved, read the "Find the newest core that
+passes policyengine-uk's tests" job, or start the workflow with `check: core` and
+that `core_version`.
 
 ### The core and model checks
 
 `check: core` certifies the newest `policyengine-core` release, or the versions
 named by hand, for both countries' pinned builds. It runs the same approval
-tests on that one combination first. `check: models` certifies each country's
+tests on that one core version first. `check: models` certifies each country's
 newest release on the pinned core, with a pull request for each country, and
 runs no approval tests.
 

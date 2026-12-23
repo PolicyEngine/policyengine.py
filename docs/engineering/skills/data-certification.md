@@ -200,10 +200,9 @@ result. A failure exits 1 and says why.
 
 `.github/workflows/check-model-compatibility.yaml` runs at 06:17 UTC on
 Tuesdays and Fridays, and by hand. A scheduled run moves `policyengine-core`,
-`policyengine-us` and `policyengine-uk` together. It lists recent core versions,
-each with the newest release of each country package that accepts it, and runs
-the core approval tests that `policyengine-uk` ships on each combination
-(`policyengine-us` has none). It then takes the newest combination that passed.
+`policyengine-us` and `policyengine-uk` together. It takes the newest release of
+each country package and the newest core version that both accept and that passes
+the core approval tests `policyengine-uk` ships (`policyengine-us` has none).
 
 Each of both countries' builds is checked with those versions in a job of its
 own (`certify-build --check-only`). One job then runs `certify-build --in-place
@@ -212,7 +211,7 @@ its checkout, and then does the same for the UK on top of that commit; the UK
 run's strict check covers both countries. Only when both pass does it open one
 draft pull request, from branch `certify/core/policyengine-core-<version>/<digest
 of both countries' pinned builds and model versions>`. A failure, or no
-approved combination, opens or comments on the "policyengine-core compatibility
+approved core version, opens or comments on the "policyengine-core compatibility
 check failed" issue. A person reviews and merges the pull request.
 
 By hand, `check: core` does the same for versions you name (`core_version`,

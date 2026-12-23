@@ -5,21 +5,21 @@
 before it checks any data build:
 
 ``candidates``
-    List the combinations of core, ``policyengine-us`` and ``policyengine-uk``
-    to try, the preferred one first. A scheduled run (``--check combined``)
-    pairs core versions with the newest release of each country package that
-    accepts them (``combined_candidates``). A core check started by hand has
-    one combination, the versions it names. A model check has none.
+    List the core versions to try, newest first. A scheduled run (``--check
+    combined``) takes the newest ``policyengine-us`` and ``policyengine-uk``
+    releases and every core version both accept. A core check started by hand
+    has one core version, with the country versions it names. A model check has
+    none.
 
 ``run``
-    Install one combination from PyPI and run the tests that
-    ``policyengine-uk`` ships to show that a core version works with it. Write
-    the result as JSON. Failing tests are a result, not an error, so that the
-    run can go on with an older combination. ``policyengine-us`` has no such
+    Install each core version in turn from PyPI, with ``policyengine-uk``, and
+    run the tests that ``policyengine-uk`` ships to show that a core version
+    works with it. Stop at the first that passes. Write the results as JSON.
+    Failing tests are a result, not an error. ``policyengine-us`` has no such
     tests.
 
 ``choose``
-    Take the first combination whose tests passed, as the ``core_entry`` that
+    Take the core version that passed, as the ``core_entry`` that
     ``compatibility_workflow.py plan --core-entry`` checks and certifies. When
     none passed, say why in the ``unapproved`` output.
 
@@ -35,24 +35,22 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import xml.etree.ElementTree as ElementTree
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 import compatibility_workflow
 from compatibility_workflow import CORE_PACKAGE, COUNTRIES
 
-#: The approve-core job has this many outputs, one per combination.
-MAX_CANDIDATES = 8
-#: How many core versions to try with the newest releases of both countries.
-NEWEST_CORES = 3
-PYPI_WORKERS = 8
 #: How many failing tests a result names.
 NAMED_FAILURES = 5
 INSTALL_TIMEOUT_SECONDS = 600
 TESTS_TIMEOUT_SECONDS = 1200
+#: No core version is started this long after the first, so that the job ends
+#: with its results before GitHub stops it after six hours.
+APPROVAL_TIME_LIMIT_SECONDS = 5 * 60 * 60
 
 #: policyengine-uk's list of test files, below its ``tests`` directory.
 APPROVAL_LIST = "core_approval_tests.txt"
@@ -155,49 +153,6 @@ def core_requirements(package: str, version: str) -> list[str]:
     return _pypi(f"{package}/{version}")["info"]["requires_dist"] or []
 
 
-def _combinations(
-    core_versions: Sequence[str],
-    releases: Mapping[str, Sequence[tuple[str, Sequence[str]]]],
-) -> list[tuple[str, dict[str, str]]]:
-    """The core versions to try, newest first, each with the newest release of
-    each country package that accepts it.
-
-    Many core versions go with the same two releases. The newest few are tried
-    for the newest releases, then the newest one for each older pair, so that
-    one bad core release, or one country release that needs it, does not stop
-    the run. The oldest version, the pinned one, is always the last.
-    """
-
-    pairs = []
-    for core_version in core_versions:
-        models = {
-            country: next(
-                (
-                    version
-                    for version, requirements in releases[country]
-                    if accepts_core(requirements, core_version)
-                ),
-                None,
-            )
-            for country in COUNTRIES
-        }
-        if None not in models.values():
-            pairs.append((core_version, models))
-    if not pairs:
-        return []
-
-    chosen: list[tuple[str, dict[str, str]]] = []
-    taken: dict[tuple[str, ...], int] = {}
-    newest_pair = tuple(pairs[0][1].values())
-    for core_version, models in pairs[:-1]:
-        pair = tuple(models.values())
-        limit = NEWEST_CORES if pair == newest_pair else 1
-        if taken.get(pair, 0) < limit:
-            taken[pair] = taken.get(pair, 0) + 1
-            chosen.append((core_version, models))
-    return [*chosen[: MAX_CANDIDATES - 1], pairs[-1]]
-
-
 def combined_candidates(
     bundle: Mapping[str, Any],
     *,
@@ -207,29 +162,38 @@ def combined_candidates(
     branch_exists: Callable[[str], bool],
     target_branch: Optional[str] = None,
 ) -> dict[str, Any]:
-    """The combinations a scheduled run tries, as core check entries.
+    """The core versions a scheduled run tries, newest first, each a core check
+    entry with the newest release of both country packages.
 
-    ``candidates`` stops before the first combination that needs no check: the
-    pinned one, or one that already has a pull request or a branch. That one
-    is ``otherwise``, the entry to use when no newer combination passes.
+    ``candidates`` stops before the first entry that needs no check: the
+    pinned versions, or a pull request or branch that already exists for it.
+    That one is ``otherwise``, the entry to use when no newer core passes.
     """
 
     def listed(package: str) -> Sequence[str]:
         return releases_since(package, bundle["packages"][package]["version"])
 
-    releases = {}
+    model_versions = {}
+    requirements = []
     for country in COUNTRIES:
         package = bundle["countries"][country]["model_package"]
-        versions = listed(package)
-        with ThreadPoolExecutor(PYPI_WORKERS) as workers:
-            requirements = workers.map(
-                lambda version, package=package: core_requirements(package, version),
-                versions,
-            )
-            releases[country] = list(zip(versions, requirements))
+        model_versions[country] = listed(package)[0]
+        requirements += core_requirements(package, model_versions[country])
+
+    core_versions = [
+        version
+        for version in listed(CORE_PACKAGE)
+        if accepts_core(requirements, version)
+    ]
+    if not core_versions:
+        raise ValueError(
+            f"No {CORE_PACKAGE} release since the pinned one is accepted by both "
+            f"policyengine-us {model_versions['us']} and policyengine-uk "
+            f"{model_versions['uk']}."
+        )
 
     candidates = []
-    for core_version, model_versions in _combinations(listed(CORE_PACKAGE), releases):
+    for core_version in core_versions:
         entry = compatibility_workflow.plan_core(
             bundle,
             core_version=core_version,
@@ -245,7 +209,7 @@ def combined_candidates(
     return {"candidates": candidates, "otherwise": None}
 
 
-# ── Which combination is certified ────────────────────────────────────────
+# ── Which core version is certified ───────────────────────────────────────
 
 
 def _model_versions(entry: Mapping[str, Any]) -> dict[str, str]:
@@ -254,48 +218,49 @@ def _model_versions(entry: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
-def _why_not(result: Optional[Mapping[str, Any]]) -> str:
-    if result is None:
-        return "its approval job did not finish"
+def _why_not(result: Mapping[str, Any]) -> str:
     if not result["failed"]:
         return result["reason"]
     return f"{result['reason']}: {', '.join(result['failed'])}"
 
 
 def choose(
-    planned: Mapping[str, Any], results: Sequence[Optional[Mapping[str, Any]]]
+    planned: Mapping[str, Any], results: Sequence[Mapping[str, Any]]
 ) -> tuple[Optional[dict[str, Any]], str]:
     """The entry to certify, and why there is none.
 
-    ``results`` holds each candidate's result, in order; ``None`` or a missing
-    one is a job that did not finish. The chosen entry's ``approval`` records
-    the newer combinations it was chosen over.
+    ``results`` holds the results of the first candidates, in order, up to the
+    one that passed. It is shorter when the job stopped or ran out of time. The
+    chosen entry's ``approval`` records the newer core versions that failed.
     """
 
-    held_back: list[dict[str, str]] = []
-    for index, entry in enumerate(planned["candidates"]):
-        result = results[index] if index < len(results) else None
-        if result is not None and result["passed"]:
+    candidates = planned["candidates"]
+    held_back = []
+    for entry, result in zip(candidates, results):
+        if result["passed"]:
             approval = {"tests": result["tests"], "held_back": held_back}
             return {**entry, "approval": approval}, ""
         held_back.append(
-            {
-                "core_version": entry["core_version"],
-                **_model_versions(entry),
-                "why": _why_not(result),
-            }
+            {"core_version": entry["core_version"], "why": _why_not(result)}
         )
+
+    not_tried = [entry["core_version"] for entry in candidates[len(results) :]]
     otherwise = planned["otherwise"]
-    if not held_back or (
-        otherwise is not None and otherwise["reason"] != "already_pinned"
+    if not candidates or (
+        not not_tried
+        and otherwise is not None
+        and otherwise["reason"] != "already_pinned"
     ):
         return otherwise, ""
-    unapproved = "core approval tests. " + "; ".join(
-        f"core {held['core_version']} with policyengine-us {held['us']} and "
-        f"policyengine-uk {held['uk']}: {held['why']}"
-        for held in held_back
+    versions = _model_versions(candidates[0])
+    reasons = [f"core {held['core_version']}: {held['why']}" for held in held_back]
+    if not_tried:
+        reasons.append(f"not tried: {', '.join(not_tried)}")
+    unapproved = (
+        f"core approval tests, with policyengine-us {versions['us']} and "
+        f"policyengine-uk {versions['uk']}. {'; '.join(reasons)}"
     )
-    entry = {**planned["candidates"][0], "action": "unapproved", "reason": None}
+    entry = {**candidates[0], "action": "unapproved", "reason": None}
     return entry, " ".join(unapproved.split())
 
 
@@ -445,45 +410,49 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
 
 def _cmd_candidates(args: argparse.Namespace) -> int:
     planned = _plan(args)
-    jobs = [
-        {
-            "core_version": entry["core_version"],
-            "uk_model_version": _model_versions(entry)["uk"],
-            "result": f"approval_{index}",
-        }
-        for index, entry in enumerate(planned["candidates"])
-    ]
+    candidates = planned["candidates"]
     compatibility_workflow.write_outputs(
         args.github_output,
-        {
-            "planned": _compact(planned),
-            "jobs": _compact(jobs),
-            "any": "true" if jobs else "false",
-        },
+        {"planned": _compact(planned), "any": "true" if candidates else "false"},
     )
-    rows = ["| Core to try | policyengine-us | policyengine-uk |", "|---|---|---|"]
-    for entry in planned["candidates"]:
-        models = _model_versions(entry)
-        rows.append(f"| {entry['core_version']} | {models['us']} | {models['uk']} |")
-    if jobs:
-        compatibility_workflow.write_summary("\n".join(rows) + "\n\n")
+    if candidates:
+        versions = _model_versions(candidates[0])
+        cores = ", ".join(entry["core_version"] for entry in candidates)
+        compatibility_workflow.write_summary(
+            f"Core versions to try with policyengine-us {versions['us']} and "
+            f"policyengine-uk {versions['uk']}, newest first: {cores}\n\n"
+        )
     return 0
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    result = run_approval_tests(args.core_version, args.uk_model_version)
-    Path(args.output).write_text(_compact(result) + "\n")
-    if not result["passed"]:
+    results: list[dict[str, Any]] = []
+    started = time.monotonic()
+    for entry in json.loads(args.planned)["candidates"]:
+        if results and time.monotonic() - started > APPROVAL_TIME_LIMIT_SECONDS:
+            break
+        core_version = entry["core_version"]
+        uk_model_version = _model_versions(entry)["uk"]
         print(
-            f"::warning::policyengine-core {args.core_version} is not approved for "
-            f"policyengine-uk {args.uk_model_version}: {_why_not(result)}"
+            f"Testing core {core_version} with policyengine-uk {uk_model_version}",
+            flush=True,
         )
+        result = run_approval_tests(core_version, uk_model_version)
+        results.append(result)
+        if result["passed"]:
+            break
+        print(
+            f"::warning::policyengine-core {core_version} is not approved for "
+            f"policyengine-uk {uk_model_version}: {_why_not(result)}",
+            flush=True,
+        )
+    Path(args.output).write_text(_compact(results) + "\n")
     return 0
 
 
 def _cmd_choose(args: argparse.Namespace) -> int:
     if args.planned:
-        results = [json.loads(result) if result else None for result in args.result]
+        results = json.loads(args.results) if args.results else []
         entry, unapproved = choose(json.loads(args.planned), results)
     else:
         # The plan command names it, and the plan job fails.
@@ -507,16 +476,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
-    candidates = commands.add_parser(
-        "candidates", help="List the combinations of versions to try"
-    )
+    candidates = commands.add_parser("candidates", help="List the core versions to try")
     compatibility_workflow.add_plan_options(candidates)
     candidates.set_defaults(handler=_cmd_candidates)
 
-    run = commands.add_parser("run", help="Run the approval tests on one combination")
-    run.add_argument("--core-version", required=True)
-    run.add_argument("--uk-model-version", required=True)
-    run.add_argument("--output", required=True, help="Write the result to this file")
+    run = commands.add_parser("run", help="Run the approval tests until one passes")
+    run.add_argument(
+        "--planned", required=True, help="The candidates command's planned output"
+    )
+    run.add_argument("--output", required=True, help="Write the results to this file")
     run.set_defaults(handler=_cmd_run)
 
     chooser = commands.add_parser("choose", help="Choose the first that passed")
@@ -524,10 +492,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--planned", required=True, help="The candidates command's planned output"
     )
     chooser.add_argument(
-        "--result",
-        action="append",
-        default=[],
-        help="One combination's result, in order; empty when its job did not finish",
+        "--results",
+        required=True,
+        help="What the run command wrote; empty when its job did not finish",
     )
     chooser.add_argument("--github-output", help="Append the outputs to this file")
     chooser.set_defaults(handler=_cmd_choose)

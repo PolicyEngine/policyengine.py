@@ -1,8 +1,8 @@
 """Choosing the policyengine-core version that a recertification moves to.
 
-``scripts/core_approval.py`` lists the core versions to try, each with the
-newest policyengine-us and policyengine-uk releases that accept it, runs
-policyengine-uk's own core approval tests on each, and chooses the first that
+``scripts/core_approval.py`` lists the core versions that the newest
+policyengine-us and policyengine-uk releases both accept, runs policyengine-uk's
+own core approval tests on them from the newest down, and chooses the first that
 passes. No test here calls GitHub or PyPI, or installs a package.
 """
 
@@ -123,17 +123,15 @@ def test_a_requirement_the_script_cannot_read_is_an_error(script):
         script.accepts_core(["policyengine-core==3.49.*"], "3.49.22")
 
 
-def test_each_core_version_is_tried_with_the_newest_releases_that_accept_it(script):
+def test_every_core_the_newest_releases_both_accept_is_tried_newest_first(script):
     planned = list_candidates(script)
 
     assert [versions_of(entry) for entry in planned["candidates"]] == [
         ("3.49.47", "2.247.2", "3.15.0"),
         ("3.49.46", "2.247.2", "3.15.0"),
         ("3.49.45", "2.247.2", "3.15.0"),
-        # The newest core below what the newest US release needs.
-        ("3.49.27", "2.238.19", "3.15.0"),
-        # The pinned core always comes last, with releases it can still take.
-        ("3.49.22", "2.238.19", "3.15.0"),
+        ("3.49.44", "2.247.2", "3.15.0"),
+        ("3.49.28", "2.247.2", "3.15.0"),
     ]
     assert planned["otherwise"] is None
     first = planned["candidates"][0]
@@ -142,31 +140,11 @@ def test_each_core_version_is_tried_with_the_newest_releases_that_accept_it(scri
     assert first["countries"]["us"]["pinned_model_version"] == "2.230.2"
 
 
-def test_there_are_never_more_candidates_than_the_workflow_has_outputs(script):
-    cores = [f"3.50.{patch}" for patch in range(20, 0, -1)] + ["3.49.22"]
-    us_releases = [f"2.{240 + index}.0" for index in range(20, 0, -1)] + ["2.230.2"]
-    requirements = {
-        release: f">={core}" for release, core in zip(us_releases, cores, strict=True)
-    } | {"3.11.1": ">=3.49.22"}
-    planned = script.combined_candidates(
-        make_bundle(**PINS),
-        releases_since=lambda package, pinned: {
-            "policyengine-core": cores,
-            "policyengine-us": us_releases,
-            "policyengine-uk": ["3.11.1"],
-        }[package],
-        core_requirements=lambda package, version: [
-            f"policyengine-core{requirements[version]}"
-        ],
-        pull_request_exists=lambda branch: False,
-        branch_exists=lambda branch: False,
-    )
+def test_no_core_that_both_newest_releases_accept_is_an_error(script):
+    releases = RELEASES | {"policyengine-core": ["3.49.27", "3.49.22"]}
 
-    tried = [entry["core_version"] for entry in planned["candidates"]]
-    assert len(tried) == script.MAX_CANDIDATES - 1
-    assert tried == cores[: script.MAX_CANDIDATES - 1]
-    # The pinned combination is what the bundle already has.
-    assert planned["otherwise"]["reason"] == "already_pinned"
+    with pytest.raises(ValueError, match="2.247.2 and policyengine-uk 3.15.0"):
+        list_candidates(script, releases=releases)
 
 
 def test_nothing_is_tried_when_every_pin_is_the_newest(script):
@@ -211,28 +189,19 @@ def test_the_newest_combination_that_passes_is_chosen(script):
     assert unapproved == ""
 
 
-def test_an_older_combination_is_chosen_when_newer_ones_fail(script):
+def test_an_older_core_is_chosen_when_newer_ones_fail(script):
     planned = list_candidates(script)
     failure = refused("test_subsample.py::test_a", "test_uc_first_reclaim.py::test_b")
-    # The second job never finished.
-    chosen, unapproved = script.choose(
-        planned, [failure, None, failure, failure, approved()]
-    )
+    chosen, unapproved = script.choose(planned, [failure, failure, approved()])
 
-    assert versions_of(chosen) == ("3.49.22", "2.238.19", "3.15.0")
+    assert versions_of(chosen) == ("3.49.45", "2.247.2", "3.15.0")
     held_back = chosen["approval"]["held_back"]
-    assert [held["core_version"] for held in held_back] == [
-        "3.49.47",
-        "3.49.46",
-        "3.49.45",
-        "3.49.27",
-    ]
+    assert [held["core_version"] for held in held_back] == ["3.49.47", "3.49.46"]
     assert "test_subsample.py::test_a" in held_back[0]["why"]
-    assert "did not finish" in held_back[1]["why"]
     assert unapproved == ""
 
 
-def test_no_passing_combination_is_a_failure_that_names_the_tests(script):
+def test_no_passing_core_is_a_failure_that_names_the_tests(script):
     planned = list_candidates(script)
     chosen, unapproved = script.choose(
         planned, [refused("test_subsample.py::test_a")] * 5
@@ -240,9 +209,30 @@ def test_no_passing_combination_is_a_failure_that_names_the_tests(script):
 
     assert chosen["action"] == "unapproved"
     assert versions_of(chosen) == ("3.49.47", "2.247.2", "3.15.0")
-    assert "3.49.47" in unapproved and "3.49.22" in unapproved
+    assert "3.49.47" in unapproved and "3.49.28" in unapproved
     assert "test_subsample.py::test_a" in unapproved
+    assert "not tried" not in unapproved
     assert "\n" not in unapproved
+
+
+def test_core_versions_the_job_had_no_time_for_are_named(script):
+    planned = list_candidates(script)
+    _, unapproved = script.choose(planned, [refused("a")] * 3)
+
+    assert "not tried: 3.49.44, 3.49.28" in unapproved
+
+
+def test_an_approval_job_that_stopped_is_a_failure(script):
+    """Even when an older core already has a pull request: nothing was tried."""
+
+    third = list_candidates(script)["candidates"][2]["branch"]
+    planned = list_candidates(
+        script, pull_request_exists=lambda branch: branch == third
+    )
+    chosen, unapproved = script.choose(planned, [])
+
+    assert chosen["action"] == "unapproved"
+    assert "not tried: 3.49.47, 3.49.46" in unapproved
 
 
 def test_an_older_combination_with_a_pull_request_is_not_a_failure(script):
@@ -379,20 +369,58 @@ def candidates_command(*arguments):
     return ["candidates", "--repository", "PolicyEngine/policyengine.py", *arguments]
 
 
-def test_a_scheduled_run_lists_combinations_as_jobs(script, tmp_path, monkeypatch):
+def test_a_scheduled_run_lists_the_core_versions_to_try(script, tmp_path, monkeypatch):
     exit_code, outputs = run_command(
         script, tmp_path, monkeypatch, candidates_command("--check", "combined")
     )
 
     assert exit_code == 0
-    jobs = json.loads(outputs["jobs"])
     assert outputs["any"] == "true"
-    assert [job["result"] for job in jobs] == [
-        f"approval_{index}" for index in range(5)
-    ]
-    assert jobs[0]["core_version"] == "3.49.47"
-    assert jobs[0]["uk_model_version"] == "3.15.0"
     assert len(json.loads(outputs["planned"])["candidates"]) == 5
+
+
+def run_approvals(script, tmp_path, monkeypatch, results, **options):
+    """The core versions the run command tests, and the results it writes."""
+
+    tried = []
+
+    def run_approval_tests(core_version, uk_model_version):
+        assert uk_model_version == "3.15.0"
+        tried.append(core_version)
+        return results[len(tried) - 1]
+
+    monkeypatch.setattr(script, "run_approval_tests", run_approval_tests)
+    for name, value in options.items():
+        monkeypatch.setattr(script, name, value)
+    output = tmp_path / "approvals.json"
+    planned = json.dumps(list_candidates(script))
+    assert script.main(["run", "--planned", planned, "--output", str(output)]) == 0
+    return tried, json.loads(output.read_text())
+
+
+def test_the_tests_run_from_the_newest_core_down_to_the_first_that_passes(
+    script, tmp_path, monkeypatch
+):
+    results = [refused("a"), refused("a"), approved()]
+
+    tried, written = run_approvals(script, tmp_path, monkeypatch, results)
+
+    assert tried == ["3.49.47", "3.49.46", "3.49.45"]
+    assert written == results
+
+
+def test_no_core_is_started_after_the_time_limit(script, tmp_path, monkeypatch):
+    tried, written = run_approvals(
+        script,
+        tmp_path,
+        monkeypatch,
+        [refused("a")] * 5,
+        APPROVAL_TIME_LIMIT_SECONDS=-1,
+    )
+
+    # The newest is always tried.
+    assert tried == ["3.49.47"]
+    assert written == [refused("a")]
 
 
 def test_a_hand_run_tests_only_the_versions_it_names(script, tmp_path, monkeypatch):
@@ -421,7 +449,6 @@ def test_a_model_check_needs_no_approval(script, tmp_path, monkeypatch):
     )
 
     assert outputs["any"] == "false"
-    assert json.loads(outputs["jobs"]) == []
 
 
 def test_the_choice_reaches_the_plan(script, tmp_path, monkeypatch):
@@ -433,10 +460,7 @@ def test_the_choice_reaches_the_plan(script, tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         ["choose", "--planned", listed["planned"]]
-        + ["--result", ""]
-        + ["--result", json.dumps(refused("a"))] * 3
-        + ["--result", json.dumps(approved())]
-        + ["--result", ""] * 3,
+        + ["--results", json.dumps([refused("a"), approved()])],
     )
     assert exit_code == 0
     assert chosen["unapproved"] == ""
@@ -448,12 +472,12 @@ def test_the_choice_reaches_the_plan(script, tmp_path, monkeypatch):
     assert planned["any"] == "false"
     assert planned["unplanned"] == ""
     assert versions_of(json.loads(planned["core_entry"])) == (
-        "3.49.22",
-        "2.238.19",
+        "3.49.46",
+        "2.247.2",
         "3.15.0",
     )
     builds = json.loads(planned["build_checks"])
-    assert {build["core_version"] for build in builds} == {"3.49.22"}
+    assert {build["core_version"] for build in builds} == {"3.49.46"}
     assert len(builds) == 4
 
 
@@ -474,7 +498,7 @@ def plan(script, tmp_path, monkeypatch, core_entry, *arguments):
 
 def test_a_failed_candidates_job_fails_the_plan(script, tmp_path, monkeypatch):
     exit_code, chosen = run_command(
-        script, tmp_path, monkeypatch, ["choose", "--planned", ""]
+        script, tmp_path, monkeypatch, ["choose", "--planned", "", "--results", ""]
     )
     assert exit_code == 0
 
@@ -502,12 +526,12 @@ def test_the_pull_request_says_what_was_held_back_and_why(script):
     shared = script.compatibility_workflow
     planned = list_candidates(script)
     chosen, _ = script.choose(
-        planned, [refused("test_subsample.py::test_a")] * 4 + [approved()]
+        planned, [refused("test_subsample.py::test_a")] * 2 + [approved()]
     )
     body = shared.core_pull_request_body(chosen, {"us": "US body", "uk": "UK body"})
 
     assert "419 core approval tests" in body
-    assert "3.49.47" in body and "2.247.2" in body
+    assert "| 3.49.47 |" in body and "| 3.49.46 |" in body
     assert "test_subsample.py::test_a" in body
     without = {key: value for key, value in chosen.items() if key != "approval"}
     assert "approval" not in shared.core_pull_request_body(
@@ -528,21 +552,18 @@ def test_the_approval_jobs_run_before_the_plan(script):
 
     assert approve["needs"] == "candidates"
     assert approve["if"] == "${{ needs.candidates.outputs.any == 'true' }}"
-    assert approve["strategy"]["fail-fast"] is False
-    assert approve["strategy"]["matrix"]["include"] == (
-        "${{ fromJSON(needs.candidates.outputs.jobs) }}"
-    )
+    assert approve["outputs"] == {"results": "${{ steps.approve.outputs.results }}"}
+    # Longer than the script's own limit plus one more core version, so that it
+    # stops by itself and still writes its results.
+    last_start = script.APPROVAL_TIME_LIMIT_SECONDS
+    one_core = script.INSTALL_TIMEOUT_SECONDS + script.TESTS_TIMEOUT_SECONDS
+    assert approve["timeout-minutes"] * 60 > last_start + one_core
     assert planning["needs"] == ["candidates", "approve-core"]
     # Also when an approval job failed, or none was needed.
     assert planning["if"] == "${{ !cancelled() }}"
-    results = {f"approval_{index}" for index in range(script.MAX_CANDIDATES)}
-    assert set(approve["outputs"]) == results
     choose = step_named(planning, "Choose the core version that passed")
-    for index in range(script.MAX_CANDIDATES):
-        assert choose["env"][f"APPROVAL_{index}"] == (
-            f"${{{{ needs.approve-core.outputs.approval_{index} }}}}"
-        )
-        assert f'--result "$APPROVAL_{index}"' in choose["run"]
+    assert choose["env"]["RESULTS"] == "${{ needs.approve-core.outputs.results }}"
+    assert '--results "$RESULTS"' in choose["run"]
     assert '--planned "$PLANNED"' in choose["run"]
     plan_step = step_running(planning, "scripts/compatibility_workflow.py plan")
     assert plan_step["env"]["CORE_ENTRY"] == ("${{ steps.choose.outputs.core_entry }}")

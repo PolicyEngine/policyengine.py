@@ -663,13 +663,14 @@ The same for the US and the UK:
 
 1. The package publishes its new version to PyPI.
 2. At 06:17 UTC on the next Tuesday or Friday,
-   `.github/workflows/check-model-compatibility.yaml` lists combinations of
-   the three packages to try. Each is a `policyengine-core` version with the
-   newest `policyengine-us` and `policyengine-uk` releases that accept it,
-   from the newest core version down to the one the bundle pins.
-3. It installs each combination and runs the tests that `policyengine-uk`
-   ships to show that a core version works with it. `policyengine-us` has no
-   such tests. It takes the newest combination that passes.
+   `.github/workflows/check-model-compatibility.yaml` takes the newest
+   `policyengine-us` and `policyengine-uk` releases and lists the
+   `policyengine-core` versions that both accept, from the newest down to the
+   one the bundle pins.
+3. It installs each core version in turn and runs the tests that
+   `policyengine-uk` ships to show that a core version works with it, until one
+   passes. `policyengine-us` has no such tests. No pull request in either
+   country's repository is needed for this.
 4. It runs `certify-build --core-version` with those versions for the US, then
    for the UK on top of the US result, each on the national and local-area
    builds the bundle pins: the compatibility check on each build, then
@@ -677,11 +678,11 @@ The same for the US and the UK:
 5. When both countries pass, it opens one draft pull request that moves every
    pin that changes, from branch
    `certify/core/policyengine-core-<version>/<digest of both countries' pinned
-   builds and model versions>`. The body names the newer combinations that did
-   not pass their approval tests, and the tests that failed. When no
-   combination passes, or either country fails, it opens or comments on the
-   "policyengine-core compatibility check failed" issue. No data rebuild
-   starts.
+   builds and model versions>`. The body names the newer core versions that
+   did not pass the approval tests, and the tests that failed. When no core
+   version passes, or either country fails, the pins stay as they are and it
+   opens or comments on the "policyengine-core compatibility check failed"
+   issue. No data rebuild starts.
 6. A person reviews and merges the pull request, and the next
    `policyengine.py` release ships a runtime bundle certifying both
    countries' existing builds for those versions.
