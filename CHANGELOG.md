@@ -1,3 +1,10 @@
+## [6.31.4] - 2026-12-23
+
+### Fixed
+
+- Update litellm to 1.103.1 and refresh twelve other locked dependencies to releases that fix known security issues.
+
+
 ## [6.31.3] - 2026-12-23
 
 ### Fixed
