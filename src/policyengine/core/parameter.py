@@ -21,6 +21,17 @@ class Parameter(BaseModel):
     data_type: Optional[type] = None
     tax_benefit_model_version: TaxBenefitModelVersion
     unit: Optional[str] = None
+    period: Optional[str] = Field(
+        default=None,
+        description=(
+            "The period the parameter's value is for, such as 'year' or "
+            "'month', as written in the parameter's own 'period' metadata. "
+            "That includes metadata that core copies down from a node marked "
+            "'propagate_metadata_to_children'. None when the parameter's "
+            "metadata has no 'period', even if a node or scale above it "
+            "states one."
+        ),
+    )
     economy: bool = Field(
         default=True,
         description=(
