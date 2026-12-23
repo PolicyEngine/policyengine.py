@@ -290,8 +290,8 @@ poverty_count = Aggregate(
     variable="household_id",
     entity="household",
     aggregate_type=AggregateType.COUNT,
-    filter_variable="in_absolute_poverty_bhc",
-    filter_eq=True,
+    filter_variable="in_poverty_bhc",
+    filter_variable_eq=True,
 )
 poverty_count.run()
 print(f"Households in poverty: {poverty_count.result:,.0f}")

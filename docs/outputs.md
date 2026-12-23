@@ -41,7 +41,7 @@ Aggregate(
     simulation=baseline,
     variable="household_net_income",
     aggregate_type=AggregateType.MEAN,
-    filter_variable="household_size",
+    filter_variable="household_count_people",
     filter_variable_geq=4,
 )
 ```
@@ -105,7 +105,7 @@ winners = ChangeAggregate(
 )
 ```
 
-Or on a relative change — `relative_change_geq=0.05` selects households with a 5 %+ gain.
+Or on a relative change, `(reform - baseline) / baseline`: `relative_change_geq=0.05` selects the households with a positive baseline whose income rises by at least 5%. A negative baseline flips the sign, so it also selects households whose negative income falls by at least 5% of its size and leaves out those whose negative income rises.
 
 At another entity, the filters read full values, as in `Aggregate`: the change thresholds test the change in each unit's full value, and `filter_variable` tests its full value in the baseline. SUM then adds the selected units' shares. For `household_net_income` with `entity="person"`, `change_geq=500` selects the people whose household gains at least 500, and SUM counts each of those households' changes once because all their members pass together. Adding an age filter would leave only the shares of the members who pass it.
 
