@@ -1,3 +1,12 @@
+## [6.31.2] - 2026-12-23
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261219T200441Z-ec078bb0` (microcosm_uk_2024_25, policyengine-uk 3.11.1) into the PolicyEngine bundle manifest.
+- Certify the US populace data release `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z` (microcosm_us_2024, policyengine-us 2.230.2) into the PolicyEngine bundle manifest. It moves policyengine-core from 3.43.0 to 3.49.22.
+- Tests read the pinned policyengine-core version from `pyproject.toml`, so moving it no longer needs hand edits to them.
+
+
 ## [6.31.1] - 2026-12-22
 
 ### Fixed
