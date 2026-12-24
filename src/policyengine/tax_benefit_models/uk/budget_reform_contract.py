@@ -131,7 +131,7 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Any, Optional, Union
 
 CONTRACT_ID = "policyengine-uk/budget-reform-contract"
-CONTRACT_VERSION = "2.1.0"
+CONTRACT_VERSION = "2.1.1"
 PRIOR_LAW_OPTION = "statutory"
 # The cos decision under which the prior-law call was taken.
 PRIOR_LAW_DECISION = "d1344"
@@ -191,10 +191,10 @@ MA_INCOME_CONDITION = (
 )
 SEPTEMBER_CPI_RISE = "gov.economic_assumptions.yoy_growth.september_cpi_uprating"
 NICS = "gov.hmrc.national_insurance"
-PRIMARY_THRESHOLD = f"{NICS}.class_1.thresholds.primary_threshold"
-UPPER_EARNINGS_LIMIT = f"{NICS}.class_1.thresholds.upper_earnings_limit"
-LOWER_PROFITS_LIMIT = f"{NICS}.class_4.thresholds.lower_profits_limit"
-UPPER_PROFITS_LIMIT = f"{NICS}.class_4.thresholds.upper_profits_limit"
+PRIMARY_THRESHOLD = f"{NICS}.class_1.employee_scale[1].threshold"
+UPPER_EARNINGS_LIMIT = f"{NICS}.class_1.employee_scale[2].threshold"
+LOWER_PROFITS_LIMIT = f"{NICS}.class_4.contribution_scale[1].threshold"
+UPPER_PROFITS_LIMIT = f"{NICS}.class_4.contribution_scale[2].threshold"
 
 
 # Case definitions.

@@ -377,7 +377,7 @@ quantile_leq = 2  # Bottom two deciles
 ```
 gov.hmrc.income_tax.allowances.personal_allowance.amount
 gov.hmrc.income_tax.rates.uk[0]  # Basic rate
-gov.hmrc.national_insurance.class_1.rates.main
+gov.hmrc.national_insurance.class_1.employee_scale[1].rate
 gov.dwp.universal_credit.means_test.reduction_rate
 gov.dwp.universal_credit.elements.child.first_child
 gov.dwp.child_benefit.amount.first_child

@@ -6,7 +6,8 @@
 change any verdict, expected value or actual value. The rows were recorded
 from main's runner at ``503d4998`` and recorded again for contract 2.0.0
 (cos d1344), whose only row changes are the extended freeze's checks after
-2033-34. The real cases exercise
+2033-34, and for contract 2.1.1, which names four National Insurance thresholds
+by their scale paths. The real cases exercise
 fixed fake routes; focused cases cover matching comparisons, tolerances,
 missing values, matching pending checks and expected rejections. To record
 the fixture again, put a source tree holding main's runner first on

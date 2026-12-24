@@ -343,9 +343,11 @@ def test_assertion_ids_change_no_verdict():
 
     The fixture holds the rows the runner produced on main 503d4998, before
     rows carried an ``assertion_id``, recorded again for contract 2.0.0
-    (only the extended freeze's checks after 2033-34 changed), for every
-    case and route under fixed fake routes plus focused verdict scenarios
-    (see ``tests/uk_contract_row_scenarios.py``).
+    (only the extended freeze's checks after 2033-34 changed) and for contract
+    2.1.1 (only the names of four National Insurance thresholds, and the fake
+    values made from those names, changed), for every case and route under
+    fixed fake routes plus focused verdict scenarios (see
+    ``tests/uk_contract_row_scenarios.py``).
     """
 
     from pathlib import Path
