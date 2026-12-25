@@ -12,7 +12,9 @@
 # passes, the pins stay as they are, the report-unapproved-core job opens or
 # comments on the "policyengine-core compatibility check failed" issue, and the
 # run fails. A core version that already has a pull request or a branch with the
-# same country versions is not tried again, and neither is any older one.
+# same country versions is not tried again, and neither is any older one. When
+# every newer one fails, only an open pull request for it keeps the run from
+# failing.
 #
 # A core check started by hand runs the same tests on the versions it names
 # before it checks any build. The rest describes the separate model and core
@@ -71,12 +73,13 @@
 # Scheduled runs, and runs started by hand from main, work on main as above. A
 # run started by hand from another branch ("Use workflow from") checks that
 # branch instead: its code, its pinned builds and its pinned versions, apart
-# from a country version named for a core check. A pass
-# commits the certification to that branch, so a pull request can move a pin
-# itself. It opens no pull request, writes certify-build's pull request body to
-# the run's summary, and leaves the issues alone. It makes one certification:
-# check core, or check models with one country. A protected branch other than
-# main is refused, because the App may push past its required review.
+# from the versions a combined check chooses and a country version named for a
+# core check. A pass commits the certification to that branch, so a pull request
+# can move a pin itself. It opens no pull request, writes certify-build's pull
+# request body to the run's summary, and leaves the issues alone. It makes one
+# certification: check combined, check core, or check models with one country. A
+# protected branch other than main is refused, because the App may push past its
+# required review.
 
 name: Check model compatibility
 
@@ -190,9 +193,11 @@ jobs:
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
+      # No cache: the jobs that hold secrets would restore what this one saves.
       - uses: astral-sh/setup-uv@v8.1.0
         with:
           version: ${{ env.UV_VERSION }}
+          enable-cache: false
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}

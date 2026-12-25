@@ -550,9 +550,19 @@ def newest_pypi_version(package: str) -> str:
 
 
 def pull_request_exists(repository: str, branch: str) -> bool:
-    """Whether any pull request, open or closed, comes from ``branch``.
+    """Whether any pull request, open or closed, comes from ``branch``."""
 
-    ``head=<owner>:<branch>`` lists only this repository's pull requests, so
+    return _has_pull_request(repository, branch, state="all")
+
+
+def pull_request_is_open(repository: str, branch: str) -> bool:
+    """Whether an open pull request comes from ``branch``."""
+
+    return _has_pull_request(repository, branch, state="open")
+
+
+def _has_pull_request(repository: str, branch: str, *, state: str) -> bool:
+    """``head=<owner>:<branch>`` lists only this repository's pull requests, so
     a fork's branch with the same name never counts.
     """
 
@@ -567,7 +577,7 @@ def pull_request_exists(repository: str, branch: str) -> bool:
             "-f",
             f"head={owner}:{branch}",
             "-f",
-            "state=all",
+            f"state={state}",
             "--jq",
             "length",
         ],

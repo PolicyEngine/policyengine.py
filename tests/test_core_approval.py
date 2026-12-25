@@ -355,6 +355,21 @@ def test_an_older_combination_that_nobody_can_merge_is_a_failure(script, existin
     assert f"core 3.49.45: {why}" in unapproved
 
 
+def test_only_open_pull_requests_count_as_proposed(script, monkeypatch):
+    shared = script.compatibility_workflow
+    commands = []
+
+    def run(command, **options):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="0\n", stderr="")
+
+    monkeypatch.setattr(shared.subprocess, "run", run)
+
+    assert shared.pull_request_is_open("PolicyEngine/policyengine.py", "b") is False
+    assert "state=open" in commands[0]
+    assert "head=PolicyEngine:b" in commands[0]
+
+
 def test_only_the_pinned_versions_passing_is_a_failure(script):
     releases = RELEASES | {
         "policyengine-us": ["2.230.2"],
@@ -581,7 +596,7 @@ def run_command(script, tmp_path, monkeypatch, arguments, bundle=None):
     shared = script.compatibility_workflow
     monkeypatch.setattr(shared, "BUNDLE_PATH", bundle_path)
     monkeypatch.setattr(shared, "pull_request_exists", lambda *arguments: False)
-    monkeypatch.setattr(shared, "pull_request_is_open", lambda *arguments: True, False)
+    monkeypatch.setattr(shared, "pull_request_is_open", lambda *arguments: True)
     monkeypatch.setattr(shared, "remote_branch_exists", lambda branch: False)
     monkeypatch.setattr(shared, "newest_pypi_version", lambda name: RELEASES[name][0])
     monkeypatch.setattr(script, "releases_since", lambda name, pinned: RELEASES[name])

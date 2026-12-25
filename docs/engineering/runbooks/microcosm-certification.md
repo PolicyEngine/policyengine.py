@@ -217,7 +217,8 @@ A scheduled run moves core and both country packages together:
   to the pinned one. The versions each release accepts are the ones its
   `policyengine-core` requirement on PyPI allows.
 - It leaves out the versions that the bundle already pins, or whose branch or
-  pull request exists, and every core version older than that.
+  pull request exists, and every core version older than that. When a lookup on
+  GitHub fails part-way, the list ends there.
 - `scripts/core_approval.py run` then takes each core version in turn, newest
   first. It installs it with `policyengine-uk` from PyPI and runs the test files
   that `policyengine_uk/tests/core_approval_tests.txt` in that release names,
@@ -231,12 +232,18 @@ A scheduled run moves core and both country packages together:
 - The pull request's body names the newer core versions that were not approved,
   and the tests that failed. When none is approved, the pins stay as they are,
   the run fails and the "policyengine-core compatibility check failed" issue
-  names the tests instead. A core version that breaks `policyengine-uk` needs a
-  fixed release of one of them; the next scheduled run picks it up.
+  names the tests instead, and any core version that was not tried. A core
+  version that breaks `policyengine-uk` needs a fixed release of one of them; the
+  next scheduled run picks it up. The run does not fail when an older core version
+  already has an open pull request for the same country versions. The issue also
+  says when no core version is accepted by both country releases.
 
 To see why a core version was not approved, read the "Find the newest core that
-passes policyengine-uk's tests" job, or start the workflow with `check: core` and
-that `core_version`.
+passes policyengine-uk's tests" job. To test it again, choose **Re-run all jobs**
+on the run's page: **Re-run failed jobs** only reports the same result again. Or
+start the workflow with `check: core`, that `core_version`, and the
+`us_model_version` and `uk_model_version` it was tried with; without those two,
+the run tests the pinned country versions.
 
 ### The core and model checks
 
@@ -352,8 +359,8 @@ Scheduled runs, and runs started from `main`, work on `main` as described
 above. A run started from any other branch differs in these ways:
 
 - It checks out the branch, so the check uses the branch's code and the builds
-  and versions the branch pins, apart from a country version named for a core
-  check.
+  and versions the branch pins, apart from the versions a combined check chooses
+  and a country version named for a core check.
 - It makes one certification: `check: combined`, `check: core`, or
   `check: models` with a single `country`. Anything else fails the planning job, because jobs that run side
   by side can't both push to one branch. For both countries' models, run it

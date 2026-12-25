@@ -31,7 +31,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,6 +60,13 @@ MOST_CANDIDATES = 50
 
 #: policyengine-uk's list of test files, below its ``tests`` directory.
 APPROVAL_LIST = "core_approval_tests.txt"
+
+#: Why the entry that ends the list proposes no version that a person can merge.
+NOT_PROPOSED = {
+    "already_pinned": "already pinned",
+    "pull_request_exists": "its pull request is closed",
+    "branch_exists": "its branch has no pull request",
+}
 
 _REQUIREMENT = re.compile(r"([A-Za-z0-9._-]*[A-Za-z0-9])\s*\(?([^;()]*)\)?\s*(;.*)?")
 _CLAUSE = re.compile(r"(~=|==|!=|<=|>=|<|>)\s*([0-9]+(?:\.[0-9]+)*)")
@@ -144,6 +153,24 @@ def core_requirements(package: str, version: str) -> list[str]:
     return _pypi(f"{package}/{version}")["info"]["requires_dist"] or []
 
 
+def planned_run(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    otherwise: Optional[Mapping[str, Any]] = None,
+    proposed: bool = False,
+    unlisted: Sequence[str] = (),
+) -> dict[str, Any]:
+    """The ``candidates`` command's ``planned`` output, which ``run`` and
+    ``choose`` read. ``combined_candidates`` says what each part holds."""
+
+    return {
+        "candidates": list(candidates),
+        "otherwise": otherwise,
+        "proposed": proposed,
+        "unlisted": list(unlisted),
+    }
+
+
 def combined_candidates(
     bundle: Mapping[str, Any],
     *,
@@ -151,7 +178,7 @@ def combined_candidates(
     core_requirements: Callable[[str, str], Sequence[str]],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Callable[[str], bool],
-    pull_request_is_open: Optional[Callable[[str], bool]] = None,
+    pull_request_is_open: Callable[[str], bool],
     target_branch: Optional[str] = None,
 ) -> dict[str, Any]:
     """The core versions a scheduled run tries, newest first, each a core check
@@ -159,9 +186,10 @@ def combined_candidates(
 
     ``candidates`` stops before the first entry that needs no check: the
     pinned versions, or a pull request or branch that already exists for it.
-    That one is ``otherwise``, the entry to use when no newer core passes.
+    That one is ``otherwise``, and ``proposed`` says whether it has an open pull
+    request, so that nothing is wrong when no newer core passes.
     ``unlisted`` names the older core versions left off the list, after the
-    first ``MOST_CANDIDATES``. They are not tried.
+    first ``MOST_CANDIDATES`` or from a failed lookup on. They are not tried.
     """
 
     def listed(package: str) -> Sequence[str]:
@@ -179,16 +207,9 @@ def combined_candidates(
         for version in listed(CORE_PACKAGE)
         if accepts_core(requirements, version)
     ]
-    if not core_versions:
-        raise ValueError(
-            f"No {CORE_PACKAGE} release since the pinned one is accepted by both "
-            f"policyengine-us {model_versions['us']} and policyengine-uk "
-            f"{model_versions['uk']}."
-        )
 
-    candidates = []
-    for core_version in core_versions[:MOST_CANDIDATES]:
-        entry = compatibility_workflow.plan_core(
+    def planned_entry(core_version: str) -> dict[str, Any]:
+        return compatibility_workflow.plan_core(
             bundle,
             core_version=core_version,
             model_versions=model_versions,
@@ -197,14 +218,31 @@ def combined_candidates(
             branch_exists=branch_exists,
             target_branch=target_branch,
         )
+
+    if not core_versions:
+        entry = planned_entry(listed(CORE_PACKAGE)[0])
+        if entry["action"] != "error":
+            reason = (
+                f"no {CORE_PACKAGE} release since the pinned one is accepted by "
+                f"both policyengine-us {model_versions['us']} and policyengine-uk "
+                f"{model_versions['uk']}"
+            )
+            entry |= {"action": "unapproved", "reason": reason}
+        return planned_run([], otherwise=entry)
+
+    candidates: list[dict[str, Any]] = []
+    for position, core_version in enumerate(core_versions[:MOST_CANDIDATES]):
+        entry = planned_entry(core_version)
+        if entry["action"] == "error" and candidates:
+            print(f"::warning::The list ends at core {core_version}: {entry['reason']}")
+            return planned_run(candidates, unlisted=core_versions[position:])
         if entry["action"] != "check":
-            return {"candidates": candidates, "otherwise": entry, "unlisted": []}
+            proposed = entry["reason"] == "pull_request_exists" and (
+                pull_request_is_open(entry["branch"])
+            )
+            return planned_run(candidates, otherwise=entry, proposed=proposed)
         candidates.append(entry)
-    return {
-        "candidates": candidates,
-        "otherwise": None,
-        "unlisted": core_versions[MOST_CANDIDATES:],
-    }
+    return planned_run(candidates, unlisted=core_versions[MOST_CANDIDATES:])
 
 
 # ── Which core version is certified ───────────────────────────────────────
@@ -245,14 +283,16 @@ def choose(
     not_tried = [entry["core_version"] for entry in candidates[len(results) :]]
     not_tried += planned["unlisted"]
     otherwise = planned["otherwise"]
-    if not candidates or (
-        not not_tried
-        and otherwise is not None
-        and otherwise["reason"] != "already_pinned"
-    ):
+    if not candidates:
+        no_common_core = otherwise is not None and otherwise["action"] == "unapproved"
+        return otherwise, otherwise["reason"] if no_common_core else ""
+    if planned["proposed"] and not not_tried:
         return otherwise, ""
     versions = _model_versions(candidates[0])
     reasons = [f"core {held['core_version']}: {held['why']}" for held in held_back]
+    if otherwise is not None and not planned["proposed"]:
+        why = NOT_PROPOSED[otherwise["reason"]]
+        reasons.append(f"core {otherwise['core_version']}: {why}")
     if not_tried:
         reasons.append(f"not tried: {', '.join(not_tried)}")
     unapproved = (
@@ -288,26 +328,45 @@ def read_result(exit_code: int, report: Path) -> dict[str, Any]:
 
     if not report.is_file():
         return _refusal(f"pytest exited with {exit_code} and wrote no report")
-    cases = list(ElementTree.parse(report).iter("testcase"))
+    try:
+        cases = list(ElementTree.parse(report).iter("testcase"))
+    except ElementTree.ParseError:
+        return _refusal(f"pytest exited with {exit_code} and left an unfinished report")
     failed = [
         f"{case.get('classname')}::{case.get('name')}"
         for case in cases
         if case.find("failure") is not None or case.find("error") is not None
     ]
+    # An expected failure is reported as skipped.
+    skipped = sum(case.find("skipped") is not None for case in cases)
+    passed = len(cases) - len(failed) - skipped
     if failed:
         reason = f"{len(failed)} test{'' if len(failed) == 1 else 's'} failed"
     elif exit_code != 0:
         reason = f"pytest exited with {exit_code}"
-    elif not any(case.find("skipped") is None for case in cases):
+    elif not passed:
         reason = "no test passed"
     else:
         reason = ""
     return {
         "passed": not reason,
-        "tests": len(cases),
+        "tests": passed,
         "failed": failed[:NAMED_FAILURES],
         "reason": reason,
     }
+
+
+def _run_tests(command: Sequence[str], directory: Path) -> int:
+    """Run pytest and return its exit code. At the time limit, stop its worker
+    processes too: they would slow the next core version's tests."""
+
+    process = subprocess.Popen(command, cwd=directory, start_new_session=True)
+    try:
+        return process.wait(timeout=TESTS_TIMEOUT_SECONDS)
+    except BaseException:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise
 
 
 def run_approval_tests(core_version: str, uk_model_version: str) -> dict[str, Any]:
@@ -318,7 +377,7 @@ def run_approval_tests(core_version: str, uk_model_version: str) -> dict[str, An
     this checkout is imported.
     """
 
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         python = root / "venv" / "bin" / "python"
         installs = [
@@ -332,7 +391,7 @@ def run_approval_tests(core_version: str, uk_model_version: str) -> dict[str, An
             try:
                 subprocess.run(command, check=True, timeout=INSTALL_TIMEOUT_SECONDS)
             except subprocess.SubprocessError:
-                return _refusal("the packages could not be installed together")
+                return _refusal("the packages could not be installed")
         work = root / "work"
         work.mkdir()
         located = subprocess.run(
@@ -359,18 +418,17 @@ def run_approval_tests(core_version: str, uk_model_version: str) -> dict[str, An
         configuration.write_text("[pytest]\n")
         report = work / "junit.xml"
         try:
-            tests = subprocess.run(
+            exit_code = _run_tests(
                 [str(python), "-m", "pytest"]
                 + [str(path) for path in test_files]
                 + ["-c", str(configuration), "--rootdir", str(package.parent)]
                 + ["-p", "no:cacheprovider", "-o", "xfail_strict=true"]
                 + ["-n", "4", "--dist", "worksteal", "--junitxml", str(report)],
-                cwd=work,
-                timeout=TESTS_TIMEOUT_SECONDS,
+                work,
             )
         except subprocess.TimeoutExpired:
             return _refusal("the tests did not finish in time")
-        return read_result(tests.returncode, report)
+        return read_result(exit_code, report)
 
 
 # ── Command line ──────────────────────────────────────────────────────────
@@ -383,7 +441,7 @@ def _compact(value: Any) -> str:
 def _plan(args: argparse.Namespace) -> dict[str, Any]:
     target_branch, model_versions = compatibility_workflow.checked_plan_options(args)
     if args.check == "models":
-        return {"candidates": [], "otherwise": None, "unlisted": []}
+        return planned_run([])
     bundle = json.loads(Path(compatibility_workflow.BUNDLE_PATH).read_text())
     lookups = {
         "pull_request_exists": lambda branch: (
@@ -397,6 +455,9 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
             bundle,
             releases_since=releases_since,
             core_requirements=core_requirements,
+            pull_request_is_open=lambda branch: (
+                compatibility_workflow.pull_request_is_open(args.repository, branch)
+            ),
             **lookups,
         )
     entry = compatibility_workflow.plan_core(
@@ -407,8 +468,8 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
         **lookups,
     )
     if entry["action"] == "check":
-        return {"candidates": [entry], "otherwise": None, "unlisted": []}
-    return {"candidates": [], "otherwise": entry, "unlisted": []}
+        return planned_run([entry])
+    return planned_run([], otherwise=entry)
 
 
 def _cmd_candidates(args: argparse.Namespace) -> int:
