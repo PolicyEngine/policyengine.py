@@ -190,7 +190,7 @@ def combined_candidates(
     request, so that nothing is wrong when no newer core passes.
     ``unlisted`` names the older core versions left off the list, which are not
     tried: those after the first ``MOST_CANDIDATES``, from a failed lookup on, or
-    after an entry that has no open pull request.
+    after ``otherwise``.
     """
 
     def listed(package: str) -> Sequence[str]:
@@ -253,7 +253,7 @@ def combined_candidates(
             candidates,
             otherwise=entry,
             proposed=proposed,
-            unlisted=[] if proposed else core_versions[position + 1 :],
+            unlisted=core_versions[position + 1 :],
         )
     return planned_run(candidates, unlisted=core_versions[MOST_CANDIDATES:])
 
@@ -293,19 +293,21 @@ def choose(
             {"core_version": entry["core_version"], "why": _why_not(result)}
         )
 
-    not_tried = [entry["core_version"] for entry in candidates[len(results) :]]
-    not_tried += planned["unlisted"]
+    without_result = [entry["core_version"] for entry in candidates[len(results) :]]
     otherwise = planned["otherwise"]
     if not candidates:
         no_common_core = otherwise is not None and otherwise["action"] == "unapproved"
         return otherwise, otherwise["reason"] if no_common_core else ""
-    if planned["proposed"] and not not_tried:
+    if planned["proposed"] and not without_result:
         return otherwise, ""
     versions = _model_versions(candidates[0])
     reasons = [f"core {held['core_version']}: {held['why']}" for held in held_back]
-    if otherwise is not None and not planned["proposed"]:
+    if otherwise is not None:
         why = NOT_PROPOSED[otherwise["reason"]]
+        if planned["proposed"]:
+            why = "it has an open pull request"
         reasons.append(f"core {otherwise['core_version']}: {why}")
+    not_tried = without_result + planned["unlisted"]
     if not_tried:
         reasons.append(f"not tried: {', '.join(not_tried)}")
     unapproved = (
@@ -499,6 +501,11 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
             f"Core versions to try with policyengine-us {versions['us']} and "
             f"policyengine-uk {versions['uk']}, newest first: {cores}\n\n"
         )
+    otherwise = planned["otherwise"]
+    if otherwise is not None and otherwise["action"] == "error":
+        # Fail this job, so that "Re-run failed jobs" repeats the lookup.
+        print(f"::error::Could not list the core versions: {otherwise['reason']}")
+        return 1
     return 0
 
 
