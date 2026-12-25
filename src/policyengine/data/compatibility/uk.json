@@ -11,13 +11,13 @@
           "sample_households": 2000,
           "sha256": "50541929dab9bcab378b77fb57744457be1b250630111f2abf585a50d831fc1b",
           "totals": {
-            "child_benefit": 325282746.5609157,
-            "household_net_income": 43346402986.62327,
+            "child_benefit": 325282714.28871614,
+            "household_net_income": 43346402982.44727,
             "housing_benefit": 132382632.56556909,
             "income_tax": 7693183017.611061,
             "pension_credit": 107920000.47857343,
             "state_pension": 3965946716.715646,
-            "universal_credit": 1456776878.4457877
+            "universal_credit": 1456776876.9424107
           },
           "year": 2024
         }
@@ -25,9 +25,9 @@
       "build": "uk-frs-calibration-attempt-20261219T200441Z-ec078bb0",
       "built_with_core_version": "3.34.10",
       "built_with_model_version": "2.180.0",
-      "checked_at": "2026-12-22T09:10:55Z",
+      "checked_at": "2026-12-25T06:32:13Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.22",
+      "core_version": "3.50.1",
       "country": "uk",
       "defaulted_inputs": [
         "adp_daily_living_category",
@@ -182,7 +182,7 @@
         "trading_allowance_full_relief",
         "ward_code"
       ],
-      "policyengine_version": "6.30.0",
+      "policyengine_version": "6.31.4",
       "release": "microcosm-uk-2024-25-national",
       "sample": {
         "method": "sha256_rank_v1",
@@ -201,13 +201,13 @@
           "sample_households": 2000,
           "sha256": "35f66f6057099e15933141e237e23445df6562282c28a25ca8e9da3ef4e170f1",
           "totals": {
-            "child_benefit": 178584646.93346772,
-            "household_net_income": 22599967939.484604,
+            "child_benefit": 178584629.0062666,
+            "household_net_income": 22599967921.40805,
             "housing_benefit": 131749182.01027428,
             "income_tax": 3686212417.5494056,
             "pension_credit": 84091779.04839821,
             "state_pension": 1800485846.1784194,
-            "universal_credit": 948419068.8695037
+            "universal_credit": 948419068.2719952
           },
           "year": 2024
         }
@@ -215,9 +215,9 @@
       "build": "uk-local-candidate-f100-s42-20261219T095552Z-512d2059",
       "built_with_core_version": "3.34.10",
       "built_with_model_version": "2.180.0",
-      "checked_at": "2026-12-22T09:11:40Z",
+      "checked_at": "2026-12-25T06:32:08Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.22",
+      "core_version": "3.50.1",
       "country": "uk",
       "defaulted_inputs": [
         "adp_daily_living_category",
@@ -371,7 +371,7 @@
         "trading_allowance_full_relief",
         "ward_code"
       ],
-      "policyengine_version": "6.30.0",
+      "policyengine_version": "6.31.4",
       "release": "microcosm-uk-2024-25-dense",
       "sample": {
         "method": "sha256_rank_v1",

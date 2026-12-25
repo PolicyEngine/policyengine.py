@@ -75,7 +75,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for uk",
             "trov:mimeType": "application/json",
-            "trov:sha256": "e73d32a1ff08c9f79773fa49d9a3f63e89892c2febb3b0833bb0f45b3f7162be"
+            "trov:sha256": "6d1b088ebf96442493a73ceead77433c35c5349c841ee67837318572b7238cc5"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -102,7 +102,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "b549bb07d234f586f2a66a9737c2f05f6e7e9c5988a6fcd0baabe6edad44a639"
+          "trov:sha256": "efaf1ec0fd1e42439d903120365c5c064448b58ac9b1413778a0010beb52e3c2"
         }
       },
       "trov:hasPerformance": {
@@ -110,7 +110,7 @@
         "@type": "trov:TransparentResearchPerformance",
         "pe:builtWithModelVersion": "2.180.0",
         "pe:certifiedBy": "policyengine.py bundle certification",
-        "pe:certifiedForCoreVersion": "3.49.22",
+        "pe:certifiedForCoreVersion": "3.50.1",
         "pe:certifiedForModelVersion": "3.11.1",
         "pe:compatibilityBasis": "compatibility_checked_exact_pair",
         "pe:coreBinding": "certified",
