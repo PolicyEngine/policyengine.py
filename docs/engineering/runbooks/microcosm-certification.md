@@ -224,8 +224,8 @@ A scheduled run moves core and both country packages together:
   until one core version passes. A release without that file is not approved on
   any core version. The other dependencies are the
   newest PyPI has. `policyengine-us` ships no such tests, so its version is
-  checked only by the build checks below. No core version is started after five
-  hours.
+  checked only by the build checks below. A run lists the newest 50 core versions
+  at most, and starts none after five hours.
 - The build checks and the certification below then run once, as a core check on
   those versions. When they fail, the run does not go on to an older core.
 - The pull request's body names the newer core versions that were not approved,

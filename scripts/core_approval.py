@@ -51,6 +51,10 @@ TESTS_TIMEOUT_SECONDS = 1200
 #: No core version is started this long after the first, so that the job ends
 #: with its results before GitHub stops it after six hours.
 APPROVAL_TIME_LIMIT_SECONDS = 5 * 60 * 60
+#: How many core versions a scheduled run lists. One takes about six minutes, so
+#: more would not fit in that time. The list also has to fit in one environment
+#: variable, which Linux limits to 128 KiB; 50 entries take about 47 KB.
+MOST_CANDIDATES = 50
 
 #: policyengine-uk's list of test files, below its ``tests`` directory.
 APPROVAL_LIST = "core_approval_tests.txt"
@@ -155,6 +159,8 @@ def combined_candidates(
     ``candidates`` stops before the first entry that needs no check: the
     pinned versions, or a pull request or branch that already exists for it.
     That one is ``otherwise``, the entry to use when no newer core passes.
+    ``unlisted`` names the older core versions left off the list, after the
+    first ``MOST_CANDIDATES``. They are not tried.
     """
 
     def listed(package: str) -> Sequence[str]:
@@ -180,7 +186,7 @@ def combined_candidates(
         )
 
     candidates = []
-    for core_version in core_versions:
+    for core_version in core_versions[:MOST_CANDIDATES]:
         entry = compatibility_workflow.plan_core(
             bundle,
             core_version=core_version,
@@ -191,9 +197,13 @@ def combined_candidates(
             target_branch=target_branch,
         )
         if entry["action"] != "check":
-            return {"candidates": candidates, "otherwise": entry}
+            return {"candidates": candidates, "otherwise": entry, "unlisted": []}
         candidates.append(entry)
-    return {"candidates": candidates, "otherwise": None}
+    return {
+        "candidates": candidates,
+        "otherwise": None,
+        "unlisted": core_versions[MOST_CANDIDATES:],
+    }
 
 
 # ── Which core version is certified ───────────────────────────────────────
@@ -232,6 +242,7 @@ def choose(
         )
 
     not_tried = [entry["core_version"] for entry in candidates[len(results) :]]
+    not_tried += planned["unlisted"]
     otherwise = planned["otherwise"]
     if not candidates or (
         not not_tried
@@ -338,6 +349,10 @@ def run_approval_tests(core_version: str, uk_model_version: str) -> dict[str, An
             return _refusal(
                 f"policyengine-uk {uk_model_version} has no tests/{APPROVAL_LIST}"
             )
+        try:
+            test_files = approval_tests(package / "tests")
+        except ValueError as error:
+            return _refusal(str(error))
         # An empty configuration, so pytest looks for no other.
         configuration = work / "pytest.ini"
         configuration.write_text("[pytest]\n")
@@ -345,7 +360,7 @@ def run_approval_tests(core_version: str, uk_model_version: str) -> dict[str, An
         try:
             tests = subprocess.run(
                 [str(python), "-m", "pytest"]
-                + [str(path) for path in approval_tests(package / "tests")]
+                + [str(path) for path in test_files]
                 + ["-c", str(configuration), "--rootdir", str(package.parent)]
                 + ["-p", "no:cacheprovider", "-o", "xfail_strict=true"]
                 + ["-n", "4", "--dist", "worksteal", "--junitxml", str(report)],
@@ -367,7 +382,7 @@ def _compact(value: Any) -> str:
 def _plan(args: argparse.Namespace) -> dict[str, Any]:
     target_branch, model_versions = compatibility_workflow.checked_plan_options(args)
     if args.check == "models":
-        return {"candidates": [], "otherwise": None}
+        return {"candidates": [], "otherwise": None, "unlisted": []}
     bundle = json.loads(Path(compatibility_workflow.BUNDLE_PATH).read_text())
     lookups = {
         "pull_request_exists": lambda branch: (
@@ -391,8 +406,8 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
         **lookups,
     )
     if entry["action"] == "check":
-        return {"candidates": [entry], "otherwise": None}
-    return {"candidates": [], "otherwise": entry}
+        return {"candidates": [entry], "otherwise": None, "unlisted": []}
+    return {"candidates": [], "otherwise": entry, "unlisted": []}
 
 
 def _cmd_candidates(args: argparse.Namespace) -> int:
