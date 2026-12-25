@@ -188,8 +188,9 @@ def combined_candidates(
     pinned versions, or a pull request or branch that already exists for it.
     That one is ``otherwise``, and ``proposed`` says whether it has an open pull
     request, so that nothing is wrong when no newer core passes.
-    ``unlisted`` names the older core versions left off the list, after the
-    first ``MOST_CANDIDATES`` or from a failed lookup on. They are not tried.
+    ``unlisted`` names the older core versions left off the list, which are not
+    tried: those after the first ``MOST_CANDIDATES``, from a failed lookup on, or
+    after an entry that has no open pull request.
     """
 
     def listed(package: str) -> Sequence[str]:
@@ -233,15 +234,27 @@ def combined_candidates(
     candidates: list[dict[str, Any]] = []
     for position, core_version in enumerate(core_versions[:MOST_CANDIDATES]):
         entry = planned_entry(core_version)
-        if entry["action"] == "error" and candidates:
-            print(f"::warning::The list ends at core {core_version}: {entry['reason']}")
+        if entry["action"] == "check":
+            candidates.append(entry)
+            continue
+        if not candidates:
+            return planned_run([], otherwise=entry)
+        proposed = False
+        failure = entry["reason"] if entry["action"] == "error" else None
+        if entry["reason"] == "pull_request_exists":
+            try:
+                proposed = pull_request_is_open(entry["branch"])
+            except (OSError, subprocess.SubprocessError) as error:
+                failure = f"{type(error).__name__}: {error}"
+        if failure:
+            print(f"::warning::The list ends at core {core_version}: {failure}")
             return planned_run(candidates, unlisted=core_versions[position:])
-        if entry["action"] != "check":
-            proposed = entry["reason"] == "pull_request_exists" and (
-                pull_request_is_open(entry["branch"])
-            )
-            return planned_run(candidates, otherwise=entry, proposed=proposed)
-        candidates.append(entry)
+        return planned_run(
+            candidates,
+            otherwise=entry,
+            proposed=proposed,
+            unlisted=[] if proposed else core_versions[position + 1 :],
+        )
     return planned_run(candidates, unlisted=core_versions[MOST_CANDIDATES:])
 
 

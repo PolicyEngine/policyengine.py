@@ -14,7 +14,8 @@
 # run fails. A core version that already has a pull request or a branch with the
 # same country versions is not tried again, and neither is any older one. When
 # every newer one fails, only an open pull request for it keeps the run from
-# failing.
+# failing. When it is the newest of all, nothing is tried and the run passes,
+# whether or not a person closed the pull request.
 #
 # A core check started by hand runs the same tests on the versions it names
 # before it checks any build. The rest describes the separate model and core
@@ -49,7 +50,7 @@
 #
 # The core check takes the newest policyengine-core release (or the version
 # named by hand) against both countries' pinned builds and model versions.
-# The plan leaves it out when the bundle already pins it (and no country
+# The candidates job leaves it out when the bundle already pins it (and no country
 # version named by hand moves), or a pull request or a branch exists for
 # certify/core/policyengine-core-<version>/<digest of both countries' pinned
 # builds and model versions>, so it is checked again once a pin changes. The
@@ -280,8 +281,9 @@ jobs:
           echo "::error::Could not plan the check for: $UNPLANNED. The step above lists the error."
           exit 1
 
-  # Reports a run in which no core version passed the approval tests. No build is
-  # checked then, so the check-core job, which reports the rest, does not run.
+  # Reports a run in which no core version passed the approval tests. The
+  # check-core job, which reports the rest, does not run then: no build is checked
+  # for the core.
   report-unapproved-core:
     name: Report that no core version was approved
     needs: plan
