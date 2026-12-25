@@ -175,6 +175,22 @@ def test_only_combinations_newer_than_an_existing_pull_request_are_tried(script)
     assert planned["otherwise"]["reason"] == "pull_request_exists"
 
 
+def test_no_more_cores_are_listed_than_one_job_can_try(script, monkeypatch):
+    """The list grows with every core release until .py moves its pins, and it
+    reaches the approval job in one environment variable, which Linux limits."""
+
+    monkeypatch.setattr(script, "MOST_CANDIDATES", 2, raising=False)
+
+    planned = list_candidates(script)
+
+    assert [entry["core_version"] for entry in planned["candidates"]] == [
+        "3.49.47",
+        "3.49.46",
+    ]
+    assert planned["otherwise"] is None
+    assert planned["unlisted"] == ["3.49.45", "3.49.44", "3.49.28"]
+
+
 # ── Which candidate is certified ──────────────────────────────────────────
 
 
@@ -221,6 +237,17 @@ def test_core_versions_the_job_had_no_time_for_are_named(script):
     _, unapproved = script.choose(planned, [refused("a")] * 3)
 
     assert "not tried: 3.49.44, 3.49.28" in unapproved
+
+
+def test_core_versions_left_off_a_long_list_are_named(script, monkeypatch):
+    monkeypatch.setattr(script, "MOST_CANDIDATES", 2, raising=False)
+    planned = list_candidates(script)
+    chosen, unapproved = script.choose(
+        planned, [refused("a")] * len(planned["candidates"])
+    )
+
+    assert chosen["action"] == "unapproved"
+    assert "not tried: 3.49.45, 3.49.44, 3.49.28" in unapproved
 
 
 def test_an_approval_job_that_stopped_is_a_failure(script):
@@ -341,6 +368,31 @@ def test_a_release_without_a_list_is_not_approved_and_says_why(
     assert result["reason"] == (
         "policyengine-uk 3.15.0 has no tests/core_approval_tests.txt"
     )
+
+
+def test_a_release_that_lists_a_missing_test_is_not_approved_and_says_why(
+    script, tmp_path, monkeypatch
+):
+    """As a result, not an error: the failure issue names only results."""
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / script.APPROVAL_LIST).write_text("test_one.py\n")
+    monkeypatch.setattr(
+        script.subprocess,
+        "run",
+        lambda command, **options: subprocess.CompletedProcess(
+            command, 0, stdout=f"{tmp_path}\n", stderr=""
+        ),
+    )
+    planned = json.dumps(list_candidates(script))
+    output = tmp_path / "approvals.json"
+
+    exit_code = script.main(["run", "--planned", planned, "--output", str(output)])
+
+    assert exit_code == 0
+    first = json.loads(output.read_text())[0]
+    assert first["passed"] is False
+    assert "test_one.py" in first["reason"]
 
 
 def test_a_missing_approval_test_is_an_error(script, tmp_path):
