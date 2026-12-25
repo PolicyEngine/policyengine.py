@@ -22,7 +22,7 @@
         "built_with_model_version": "2.180.0",
         "certified_by": "policyengine.py bundle certification",
         "certified_for_core_version": "3.49.22",
-        "certified_for_model_version": "3.11.1",
+        "certified_for_model_version": "3.20.1",
         "compatibility_basis": "compatibility_checked_exact_pair",
         "core_binding": "certified",
         "data_build_id": "uk-frs-calibration-attempt-20261219T200441Z-ec078bb0"
@@ -114,9 +114,9 @@
       "default_dataset_uri": "hf://policyengine/populace-uk-private/releases/microcosm-uk-2024-25-national/uk-frs-calibration-attempt-20261219T200441Z-ec078bb0/microcosm_uk_2024_25.h5@59008639a8e8021b7f2a4cb3e3ba64c018e9b610",
       "model_package": {
         "name": "policyengine-uk",
-        "sha256": "5c46882ca9aadea5639175c81f7b103980d7c9e145975958e314021392d91782",
-        "version": "3.11.1",
-        "wheel_url": "https://files.pythonhosted.org/packages/59/18/8c531699c10da14105745a11b547683fe558bc11b1f5b96de9fb0db2f336/policyengine_uk-3.11.1-py3-none-any.whl"
+        "sha256": "9e8041c871df970e696488069a070b172cdbd234c67f0063eff544bb065a7cb8",
+        "version": "3.20.1",
+        "wheel_url": "https://files.pythonhosted.org/packages/03/b5/9b39a03b39caa208084743023181176c811b644111a3adfc50dba495452a/policyengine_uk-3.20.1-py3-none-any.whl"
       },
       "policyengine_version": "6.31.4",
       "region_datasets": {
@@ -433,10 +433,10 @@
     "policyengine-uk": {
       "country": "uk",
       "import_name": "policyengine_uk",
-      "install_requirement": "policyengine-uk==3.11.1",
+      "install_requirement": "policyengine-uk==3.20.1",
       "name": "policyengine-uk",
       "role": "country_model",
-      "version": "3.11.1"
+      "version": "3.20.1"
     },
     "policyengine-us": {
       "country": "us",
