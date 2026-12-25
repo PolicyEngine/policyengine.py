@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -68,6 +70,7 @@ def list_candidates(script, *, bundle=None, releases=None, **lookups):
         pull_request_exists=lookups.get("pull_request_exists", lambda branch: False),
         branch_exists=lookups.get("branch_exists", lambda branch: False),
         target_branch=lookups.get("target_branch"),
+        pull_request_is_open=lookups.get("pull_request_is_open", lambda branch: True),
     )
 
 
@@ -141,11 +144,68 @@ def test_every_core_the_newest_releases_both_accept_is_tried_newest_first(script
     assert first["countries"]["us"]["pinned_model_version"] == "2.230.2"
 
 
-def test_no_core_that_both_newest_releases_accept_is_an_error(script):
+def test_no_core_that_both_newest_releases_accept_is_reported(script):
     releases = RELEASES | {"policyengine-core": ["3.49.27", "3.49.22"]}
+    planned = list_candidates(script, releases=releases)
+    assert planned["candidates"] == []
 
-    with pytest.raises(ValueError, match="2.247.2 and policyengine-uk 3.15.0"):
-        list_candidates(script, releases=releases)
+    chosen, unapproved = script.choose(planned, [])
+
+    assert chosen["action"] == "unapproved"
+    assert versions_of(chosen) == ("3.49.27", "2.247.2", "3.15.0")
+    assert "policyengine-us 2.247.2 and policyengine-uk 3.15.0" in unapproved
+
+
+def test_a_failed_lookup_ends_the_list_and_the_rest_are_named(script):
+    planned = list_candidates(script)
+    third = planned["candidates"][2]["branch"]
+
+    def pull_request_exists(branch):
+        if branch == third:
+            raise OSError("GitHub did not answer")
+        return False
+
+    planned = list_candidates(script, pull_request_exists=pull_request_exists)
+    assert [entry["core_version"] for entry in planned["candidates"]] == [
+        "3.49.47",
+        "3.49.46",
+    ]
+
+    chosen, unapproved = script.choose(planned, [refused("a"), refused("b")])
+
+    assert chosen["action"] == "unapproved"
+    assert "core 3.49.46: 1 tests failed: b" in unapproved
+    assert "not tried: 3.49.45, 3.49.44, 3.49.28" in unapproved
+
+
+def test_a_failed_first_lookup_is_an_error(script):
+    def pull_request_exists(branch):
+        raise OSError("GitHub did not answer")
+
+    planned = list_candidates(script, pull_request_exists=pull_request_exists)
+
+    assert planned["candidates"] == []
+    assert planned["otherwise"]["action"] == "error"
+
+
+def test_the_releases_leave_out_what_nobody_should_install(script, monkeypatch):
+    published, yanked = [{"yanked": False}], [{"yanked": True}]
+    releases = {
+        "3.49.9": published,
+        "3.49.22": published,
+        "3.49.100": published,
+        "3.49.30": yanked,
+        "3.49.31": yanked + published,
+        "3.49.32": [],
+        "3.50.0rc1": published,
+    }
+    monkeypatch.setattr(script, "_pypi", lambda path: {"releases": releases})
+
+    assert script.releases_since("policyengine-core", "3.49.22") == [
+        "3.49.100",
+        "3.49.31",
+        "3.49.22",
+    ]
 
 
 def test_nothing_is_tried_when_every_pin_is_the_newest(script):
@@ -275,6 +335,26 @@ def test_an_older_combination_with_a_pull_request_is_not_a_failure(script):
     assert unapproved == ""
 
 
+@pytest.mark.parametrize(
+    "existing,why",
+    [
+        ("pull_request_exists", "its pull request is closed"),
+        ("branch_exists", "its branch has no pull request"),
+    ],
+)
+def test_an_older_combination_that_nobody_can_merge_is_a_failure(script, existing, why):
+    third = list_candidates(script)["candidates"][2]["branch"]
+    planned = list_candidates(
+        script,
+        **{existing: lambda branch: branch == third},
+        pull_request_is_open=lambda branch: False,
+    )
+    chosen, unapproved = script.choose(planned, [refused("a"), refused("b")])
+
+    assert chosen["action"] == "unapproved"
+    assert f"core 3.49.45: {why}" in unapproved
+
+
 def test_only_the_pinned_versions_passing_is_a_failure(script):
     releases = RELEASES | {
         "policyengine-us": ["2.230.2"],
@@ -330,6 +410,31 @@ def test_the_result_says_which_tests_failed(
     assert result["passed"] is passed
     assert result["reason"] == reason
     assert result["failed"] == (["m::test_two"] if extra else [])
+
+
+def test_only_the_tests_that_passed_are_counted(script, tmp_path):
+    """JUNIT holds one test that passed and one expected failure."""
+
+    report = tmp_path / "junit.xml"
+    report.write_text(JUNIT.format(extra=""))
+
+    assert script.read_result(0, report)["tests"] == 1
+
+
+@pytest.mark.parametrize(
+    "report_text",
+    [
+        '<testsuites><testsuite><testcase classname="m" name="test_two">',
+        '<testsuites><testsuite><testcase classname="m" name="test_two">'
+        "<skipped/></testcase></testsuite></testsuites>",
+    ],
+    ids=["unfinished", "only skipped tests"],
+)
+def test_a_report_that_shows_no_pass_approves_nothing(script, tmp_path, report_text):
+    report = tmp_path / "junit.xml"
+    report.write_text(report_text)
+
+    assert script.read_result(0, report)["passed"] is False
 
 
 def test_a_run_without_a_passing_test_or_a_report_approves_nothing(script, tmp_path):
@@ -395,6 +500,72 @@ def test_a_release_that_lists_a_missing_test_is_not_approved_and_says_why(
     assert "test_one.py" in first["reason"]
 
 
+def test_packages_that_cannot_be_installed_are_not_approved(script, monkeypatch):
+    def run(command, **options):
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(script.subprocess, "run", run)
+    result = script.run_approval_tests("3.49.46", "3.15.0")
+
+    assert result["passed"] is False
+    assert result["reason"] == "the packages could not be installed"
+
+
+#: Stands in for the environment's Python: it names the package's folder, or runs
+#: "tests" that start another process, as pytest-xdist does, and never end.
+STAND_IN_PYTHON = """#!/bin/sh
+if [ "$1" = -c ]; then echo "{package}"; exit 0; fi
+sleep 120 &
+echo $! > "{worker}"
+wait
+"""
+
+
+def is_running(process_id):
+    try:
+        os.kill(process_id, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_the_time_limit_stops_the_tests_worker_processes_too(
+    script, tmp_path, monkeypatch
+):
+    """A worker that went on would take the next core version's processor time."""
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_one.py").touch()
+    (tmp_path / "tests" / script.APPROVAL_LIST).write_text("test_one.py\n")
+    worker = tmp_path / "worker"
+    run_command_for_real = subprocess.run
+
+    def run(command, **options):
+        if command[0] != "uv":
+            return run_command_for_real(command, **options)
+        if command[1] == "venv":
+            python = Path(command[-1]) / "bin" / "python"
+            python.parent.mkdir(parents=True)
+            python.write_text(STAND_IN_PYTHON.format(package=tmp_path, worker=worker))
+            python.chmod(0o755)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(script.subprocess, "run", run)
+    monkeypatch.setattr(script, "TESTS_TIMEOUT_SECONDS", 3)
+
+    result = script.run_approval_tests("3.49.46", "3.15.0")
+
+    assert result["reason"] == "the tests did not finish in time"
+    process_id = int(worker.read_text())
+    give_up = time.monotonic() + 5
+    while is_running(process_id) and time.monotonic() < give_up:
+        time.sleep(0.1)
+    still_running = is_running(process_id)
+    if still_running:
+        os.kill(process_id, 9)
+    assert not still_running
+
+
 def test_a_missing_approval_test_is_an_error(script, tmp_path):
     (tmp_path / script.APPROVAL_LIST).write_text("test_one.py\n")
     with pytest.raises(ValueError, match="test_one.py"):
@@ -410,6 +581,7 @@ def run_command(script, tmp_path, monkeypatch, arguments, bundle=None):
     shared = script.compatibility_workflow
     monkeypatch.setattr(shared, "BUNDLE_PATH", bundle_path)
     monkeypatch.setattr(shared, "pull_request_exists", lambda *arguments: False)
+    monkeypatch.setattr(shared, "pull_request_is_open", lambda *arguments: True, False)
     monkeypatch.setattr(shared, "remote_branch_exists", lambda branch: False)
     monkeypatch.setattr(shared, "newest_pypi_version", lambda name: RELEASES[name][0])
     monkeypatch.setattr(script, "releases_since", lambda name, pinned: RELEASES[name])
@@ -641,6 +813,9 @@ def test_the_approval_jobs_hold_no_secret_and_no_token_that_can_write():
     assert "secrets." not in json.dumps(approve)
     checkout = approve["steps"][0]
     assert checkout["with"]["persist-credentials"] is False
+    # Jobs that hold secrets restore the cache that a job without this saves.
+    (setup_uv,) = (step for step in approve["steps"] if "setup-uv" in str(step))
+    assert setup_uv["with"]["enable-cache"] is False
 
 
 def test_a_core_that_nothing_approves_is_reported_and_fails_the_run(script):

@@ -151,6 +151,7 @@ def combined_candidates(
     core_requirements: Callable[[str, str], Sequence[str]],
     pull_request_exists: Callable[[str], bool],
     branch_exists: Callable[[str], bool],
+    pull_request_is_open: Optional[Callable[[str], bool]] = None,
     target_branch: Optional[str] = None,
 ) -> dict[str, Any]:
     """The core versions a scheduled run tries, newest first, each a core check
