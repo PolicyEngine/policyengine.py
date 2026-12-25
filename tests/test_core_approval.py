@@ -320,7 +320,8 @@ def test_an_approval_job_that_stopped_is_a_failure(script):
     chosen, unapproved = script.choose(planned, [])
 
     assert chosen["action"] == "unapproved"
-    assert "not tried: 3.49.47, 3.49.46" in unapproved
+    assert "core 3.49.45: it has an open pull request" in unapproved
+    assert "not tried: 3.49.47, 3.49.46, 3.49.44, 3.49.28" in unapproved
 
 
 def test_an_older_combination_with_a_pull_request_is_not_a_failure(script):
@@ -659,6 +660,38 @@ def test_a_scheduled_run_lists_the_core_versions_to_try(script, tmp_path, monkey
     assert exit_code == 0
     assert outputs["any"] == "true"
     assert len(json.loads(outputs["planned"])["candidates"]) == 5
+
+
+def test_a_failed_lookup_fails_the_job_that_can_repeat_it(
+    script, tmp_path, monkeypatch
+):
+    """ "Re-run failed jobs" repeats only failed jobs, and gives the others'
+    stored outputs to them."""
+
+    def core_requirements(name, version):
+        return [f"policyengine-core{REQUIREMENTS[version]}"]
+
+    def pull_request_exists(*arguments):
+        raise OSError("GitHub did not answer")
+
+    bundle_path = tmp_path / "manifest.json"
+    bundle_path.write_text(json.dumps(make_bundle(**PINS)))
+    shared = script.compatibility_workflow
+    monkeypatch.setattr(shared, "BUNDLE_PATH", bundle_path)
+    monkeypatch.setattr(shared, "pull_request_exists", pull_request_exists)
+    monkeypatch.setattr(script, "releases_since", lambda name, pinned: RELEASES[name])
+    monkeypatch.setattr(script, "core_requirements", core_requirements)
+    output = tmp_path / "github_output"
+
+    exit_code = script.main(
+        candidates_command("--check", "combined", "--github-output", str(output))
+    )
+
+    assert exit_code == 1
+    # Still written, for the plan job, which plans the model checks.
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert outputs["any"] == "false"
+    assert json.loads(outputs["planned"])["otherwise"]["action"] == "error"
 
 
 def test_a_run_on_another_branch_certifies_on_that_branch(
