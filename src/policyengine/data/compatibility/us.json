@@ -11,11 +11,11 @@
           "sample_households": 2000,
           "sha256": "23f749c812fca2c4674a51ec82d9e03c223816d26f72f3617f3856d602647f08",
           "totals": {
-            "household_net_income": 294253032119.2352,
+            "household_net_income": 294253032146.4501,
             "income_tax": 48859693845.032845,
             "snap": 1993242860.2269084,
             "social_security": 28544852102.115368,
-            "ssi": 1152294151.1509838
+            "ssi": 1152294154.5014112
           },
           "year": 2024
         }
@@ -23,9 +23,9 @@
       "build": "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z",
       "built_with_core_version": "3.36.1",
       "built_with_model_version": "2.145.3",
-      "checked_at": "2026-12-22T09:11:31Z",
+      "checked_at": "2026-12-25T06:33:19Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.22",
+      "core_version": "3.50.1",
       "country": "us",
       "defaulted_inputs": [
         "aca_take_up_draw",
@@ -713,7 +713,7 @@
         "tax_unit_support_channel",
         "tax_unit_support_clone_index"
       ],
-      "policyengine_version": "6.30.0",
+      "policyengine_version": "6.31.4",
       "release": "microcosm-us-2024-national",
       "sample": {
         "method": "sha256_rank_v1",
@@ -732,11 +732,11 @@
           "sample_households": 2000,
           "sha256": "c5c2f642e63c8e77ad958f60b8d6915401a396cd6d53c4d3e4f13c36ea243cc9",
           "totals": {
-            "household_net_income": 17354640279.802155,
+            "household_net_income": 17354640278.982872,
             "income_tax": 3788508773.025447,
             "snap": 82470937.16327,
             "social_security": 1210473861.9164414,
-            "ssi": 39677506.46214199
+            "ssi": 39677506.23913714
           },
           "year": 2024
         }
@@ -744,9 +744,9 @@
       "build": "populace-us-2024-buildo-acs-local-5e8944bfa-20261205T213746Z",
       "built_with_core_version": "3.36.1",
       "built_with_model_version": "2.145.3",
-      "checked_at": "2026-12-22T09:50:19Z",
+      "checked_at": "2026-12-25T07:11:22Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
-      "core_version": "3.49.22",
+      "core_version": "3.50.1",
       "country": "us",
       "defaulted_inputs": [
         "aca_take_up_draw",
@@ -1498,7 +1498,7 @@
         "tax_unit_support_channel",
         "tax_unit_support_clone_index"
       ],
-      "policyengine_version": "6.30.0",
+      "policyengine_version": "6.31.4",
       "release": "microcosm-us-2024-local",
       "sample": {
         "method": "sha256_rank_v1",
