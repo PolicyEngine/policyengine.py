@@ -353,6 +353,38 @@ def test_an_older_combination_that_nobody_can_merge_is_a_failure(script, existin
 
     assert chosen["action"] == "unapproved"
     assert f"core 3.49.45: {why}" in unapproved
+    assert "not tried: 3.49.44, 3.49.28" in unapproved
+
+
+def test_a_failed_lookup_of_an_open_pull_request_ends_the_list(script):
+    third = list_candidates(script)["candidates"][2]["branch"]
+
+    def pull_request_is_open(branch):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    planned = list_candidates(
+        script,
+        pull_request_exists=lambda branch: branch == third,
+        pull_request_is_open=pull_request_is_open,
+    )
+    assert [entry["core_version"] for entry in planned["candidates"]] == [
+        "3.49.47",
+        "3.49.46",
+    ]
+    assert planned["unlisted"] == ["3.49.45", "3.49.44", "3.49.28"]
+
+
+def test_the_newest_combination_with_a_pull_request_needs_no_other_lookup(script):
+    def pull_request_is_open(branch):
+        raise AssertionError("nothing newer can fail")
+
+    planned = list_candidates(
+        script,
+        pull_request_exists=lambda branch: True,
+        pull_request_is_open=pull_request_is_open,
+    )
+
+    assert script.choose(planned, [])[0]["reason"] == "pull_request_exists"
 
 
 def test_only_open_pull_requests_count_as_proposed(script, monkeypatch):
@@ -627,6 +659,21 @@ def test_a_scheduled_run_lists_the_core_versions_to_try(script, tmp_path, monkey
     assert exit_code == 0
     assert outputs["any"] == "true"
     assert len(json.loads(outputs["planned"])["candidates"]) == 5
+
+
+def test_a_run_on_another_branch_certifies_on_that_branch(
+    script, tmp_path, monkeypatch
+):
+    _, outputs = run_command(
+        script,
+        tmp_path,
+        monkeypatch,
+        candidates_command("--check", "combined", "--ref", "refs/heads/move-pins"),
+    )
+
+    for entry in json.loads(outputs["planned"])["candidates"]:
+        assert entry["branch"] == "move-pins"
+        assert entry["opens_pull_request"] is False
 
 
 def run_approvals(script, tmp_path, monkeypatch, results, **options):
