@@ -17,18 +17,18 @@
         "schema:name": "PolicyEngine",
         "schema:url": "https://policyengine.org"
       },
-      "schema:description": "TRACE TRO for certified runtime bundle us-6.25.2 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
+      "schema:description": "TRACE TRO for certified runtime bundle us-6.25.3 covering the bundle manifest, the certified dataset artifact, the country model wheel, and the country data release manifest when it is available.",
       "schema:name": "policyengine us certified bundle TRO",
       "trov:createdWith": {
         "@type": "schema:SoftwareApplication",
         "schema:name": "policyengine",
-        "schema:softwareVersion": "6.25.2"
+        "schema:softwareVersion": "6.25.3"
       },
       "trov:hasArrangement": [
         {
           "@id": "arrangement/1",
           "@type": "trov:ArtifactArrangement",
-          "rdfs:comment": "Certified arrangement for bundle us-6.25.2.",
+          "rdfs:comment": "Certified arrangement for bundle us-6.25.3.",
           "trov:hasArtifactLocation": [
             {
               "@id": "arrangement/1/location/bundle_manifest",
@@ -74,7 +74,7 @@
             "@type": "trov:ResearchArtifact",
             "schema:name": "policyengine.py bundle manifest for us",
             "trov:mimeType": "application/json",
-            "trov:sha256": "8858b2cdaf0836f4cc6d5bb53f4167cb9210926c5b1b5a4f06d6f0f4f5175019"
+            "trov:sha256": "cafa481d9ea7fe3065c6218c37ce686f7478dd3de3a44b108451befcb4193e1b"
           },
           {
             "@id": "composition/1/artifact/data_release_manifest",
@@ -101,7 +101,7 @@
         "trov:hasFingerprint": {
           "@id": "composition/1/fingerprint",
           "@type": "trov:CompositionFingerprint",
-          "trov:sha256": "41a65e82153460a3a3e46140e7f76c611789df3d089732b067d9610506193f48"
+          "trov:sha256": "c005f9aa67331b48def35b56aea030994c63c2a55987ab028a910500ffee8ee3"
         }
       },
       "trov:hasPerformance": {

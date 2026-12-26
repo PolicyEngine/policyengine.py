@@ -1,3 +1,14 @@
+## [6.25.3] - 2026-12-26
+
+### Changed
+
+- Certify the US populace data release `populace-us-2024-spm-20260915` (populace_us_2024, policyengine-us 2.2.5) into the PolicyEngine bundle manifest.
+
+### Fixed
+
+- Keep Medicaid in 2027 for US adults who fall short of the federal work requirement in the states that put off denials and coverage losses for it, by moving to policyengine-us 2.2.5. Its other rules are those of policyengine-us 2.2.3.
+
+
 ## [6.25.2] - 2026-12-11
 
 ### Changed
