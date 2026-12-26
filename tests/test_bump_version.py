@@ -141,3 +141,94 @@ def test_sync_bundle_versions_fails_when_required_field_missing(tmp_path):
         bump_version.sync_bundle_versions(bundle_path, "4.3.2")
 
     assert bundle_path.read_text() == original
+
+
+def _release_checkout(tmp_path, pyproject_version, fragment_name):
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nversion = "{pyproject_version}"\n'
+    )
+    (tmp_path / "CHANGELOG.md").write_text(f"## [{pyproject_version}] - 2026-12-21\n")
+    changelog_dir = tmp_path / "changelog.d"
+    changelog_dir.mkdir()
+    (changelog_dir / fragment_name).write_text("Pin policyengine-us 2.2.5.\n")
+    return tmp_path
+
+
+def _bump_checkout(checkout, monkeypatch):
+    # ``main`` finds the checkout from the script's own path.
+    monkeypatch.setattr(
+        bump_version, "__file__", str(checkout / ".github" / "bump_version.py")
+    )
+    bump_version.main()
+
+
+def test_a_release_branch_versions_within_its_own_series(tmp_path, monkeypatch):
+    # The repository's tags include main's newer series; a release branch
+    # cut from 6.25.2 must publish 6.25.3, not 6.30.1.
+    checkout = _release_checkout(tmp_path, "6.25.2", "us-pin.changed.md")
+    monkeypatch.setattr(
+        bump_version,
+        "get_git_tag_versions",
+        lambda _repo_root: ["6.25.1", "6.25.2", "6.29.0", "6.30.0"],
+    )
+    monkeypatch.setenv("POLICYENGINE_RELEASE_SERIES", "6.25")
+
+    _bump_checkout(checkout, monkeypatch)
+
+    assert 'version = "6.25.3"' in (checkout / "pyproject.toml").read_text()
+
+
+def test_without_a_release_series_the_highest_tag_still_wins(tmp_path, monkeypatch):
+    checkout = _release_checkout(tmp_path, "6.25.2", "us-pin.changed.md")
+    monkeypatch.setattr(
+        bump_version,
+        "get_git_tag_versions",
+        lambda _repo_root: ["6.25.2", "6.30.0"],
+    )
+    monkeypatch.delenv("POLICYENGINE_RELEASE_SERIES", raising=False)
+
+    _bump_checkout(checkout, monkeypatch)
+
+    assert 'version = "6.30.1"' in (checkout / "pyproject.toml").read_text()
+
+
+@pytest.mark.parametrize("fragment_name", ["feature.added.md", "api.breaking.md"])
+def test_a_release_branch_refuses_to_leave_its_series(
+    tmp_path, monkeypatch, fragment_name
+):
+    # A minor or major bump would take a version main has already published.
+    checkout = _release_checkout(tmp_path, "6.25.2", fragment_name)
+    monkeypatch.setattr(
+        bump_version, "get_git_tag_versions", lambda _repo_root: ["6.30.0"]
+    )
+    monkeypatch.setenv("POLICYENGINE_RELEASE_SERIES", "6.25")
+
+    with pytest.raises(SystemExit):
+        _bump_checkout(checkout, monkeypatch)
+
+    assert 'version = "6.25.2"' in (checkout / "pyproject.toml").read_text()
+
+
+def test_a_release_series_must_hold_the_checkouts_own_version(tmp_path, monkeypatch):
+    checkout = _release_checkout(tmp_path, "6.30.0", "us-pin.changed.md")
+    monkeypatch.setattr(
+        bump_version, "get_git_tag_versions", lambda _repo_root: ["6.25.2"]
+    )
+    monkeypatch.setenv("POLICYENGINE_RELEASE_SERIES", "6.25")
+
+    with pytest.raises(SystemExit):
+        _bump_checkout(checkout, monkeypatch)
+
+    assert 'version = "6.30.0"' in (checkout / "pyproject.toml").read_text()
+
+
+@pytest.mark.parametrize("series_text", ["6", "6.25.2", "six.25"])
+def test_a_malformed_release_series_is_refused(tmp_path, monkeypatch, series_text):
+    checkout = _release_checkout(tmp_path, "6.25.2", "us-pin.changed.md")
+    monkeypatch.setattr(bump_version, "get_git_tag_versions", lambda _repo_root: [])
+    monkeypatch.setenv("POLICYENGINE_RELEASE_SERIES", series_text)
+
+    with pytest.raises(SystemExit):
+        _bump_checkout(checkout, monkeypatch)
+
+    assert 'version = "6.25.2"' in (checkout / "pyproject.toml").read_text()

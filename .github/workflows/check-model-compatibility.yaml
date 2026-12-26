@@ -25,6 +25,11 @@
 # compatibility check failed" issue; the next pass closes it, and a cancelled
 # run leaves it as it is.
 
+# RELEASE BRANCH COPY (release/6.25.x): start it by hand from this branch or
+# from a branch cut from it ("Use workflow from"). It checks and certifies that
+# branch's pinned builds, opens the draft pull request against release/6.25.x,
+# and leaves main's failure issues alone. The schedule runs only on main's copy.
+
 name: Check model compatibility
 
 on:
@@ -74,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ github.ref_name }}
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -117,7 +122,7 @@ jobs:
       # The checkout keeps no token: certify-build runs without one.
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ github.ref_name }}
           persist-credentials: false
       # The US check downloads about 11 GB of builds and certify-build wants
       # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These
@@ -210,7 +215,7 @@ jobs:
           # git asks gh for credentials, and gh gives it GH_TOKEN.
           gh auth setup-git
           git push origin "HEAD:refs/heads/$BRANCH"
-          url=$(gh pr create --draft --base main --head "$BRANCH" \
+          url=$(gh pr create --draft --base release/6.25.x --head "$BRANCH" \
             --title "Certify Microcosm $label build $NATIONAL_BUILD for $MODEL_PACKAGE $MODEL_VERSION" \
             --body-file "$body")
           echo "url=$url" >> "$GITHUB_OUTPUT"
@@ -241,7 +246,7 @@ jobs:
           path: ${{ runner.temp }}/compatibility/compatibility-${{ matrix.country }}.json
           if-no-files-found: error
       - name: Open, update or close the failure issue
-        if: always()
+        if: always() && github.ref_name == 'main'
         env:
           GH_TOKEN: ${{ github.token }}
           ENTRY: ${{ toJSON(matrix) }}
