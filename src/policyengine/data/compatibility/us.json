@@ -23,7 +23,7 @@
       "build": "populace-us-2024-spm-20260915",
       "built_with_core_version": "3.32.5",
       "built_with_model_version": "2.2.1",
-      "checked_at": "2026-12-11T15:00:38Z",
+      "checked_at": "2026-12-26T15:05:25Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
       "core_version": "3.43.0",
       "country": "us",
@@ -39,9 +39,9 @@
       "manifest_uri": "hf://dataset/policyengine/populace-us@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/release_manifest.json",
       "model_package": {
         "name": "policyengine-us",
-        "version": "2.2.3",
-        "wheel_sha256": "5ad424c82535f7bdc03f615e673035bb839f1eb2ecdf55dd2eaee68f9198d35a",
-        "wheel_url": "https://files.pythonhosted.org/packages/b2/d6/1dc660c43ab27c602eed5a8340ecbb7d474ebc7376018445aac05e00da4b/policyengine_us-2.2.3-py3-none-any.whl"
+        "version": "2.2.5",
+        "wheel_sha256": "000bf0094c644d32110f2331dca35400301b9c176e3368ca76af8ef9d9920e39",
+        "wheel_url": "https://files.pythonhosted.org/packages/b7/f1/739972e17fb9f2129ff44f27e28ced369f584c4b53e08457249a394066be/policyengine_us-2.2.5-py3-none-any.whl"
       },
       "never_modelled_columns": [
         "ACTC_CRD",
@@ -233,7 +233,7 @@
         "tax_unit_support_channel",
         "tax_unit_support_clone_index"
       ],
-      "policyengine_version": "6.25.0",
+      "policyengine_version": "6.25.2",
       "release": "microcosm-us-2024-national",
       "sample": {
         "method": "sha256_rank_v1",
@@ -264,7 +264,7 @@
       "build": "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z",
       "built_with_core_version": "3.32.5",
       "built_with_model_version": "2.2.1",
-      "checked_at": "2026-12-11T15:06:35Z",
+      "checked_at": "2026-12-26T15:22:50Z",
       "compatibility_basis": "compatibility_checked_exact_pair",
       "core_version": "3.43.0",
       "country": "us",
@@ -280,9 +280,9 @@
       "manifest_uri": "hf://dataset/policyengine/populace-us@28f355b8931d14fd9705ebe818554f578f1719d6/releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/release_manifest.json",
       "model_package": {
         "name": "policyengine-us",
-        "version": "2.2.3",
-        "wheel_sha256": "5ad424c82535f7bdc03f615e673035bb839f1eb2ecdf55dd2eaee68f9198d35a",
-        "wheel_url": "https://files.pythonhosted.org/packages/b2/d6/1dc660c43ab27c602eed5a8340ecbb7d474ebc7376018445aac05e00da4b/policyengine_us-2.2.3-py3-none-any.whl"
+        "version": "2.2.5",
+        "wheel_sha256": "000bf0094c644d32110f2331dca35400301b9c176e3368ca76af8ef9d9920e39",
+        "wheel_url": "https://files.pythonhosted.org/packages/b7/f1/739972e17fb9f2129ff44f27e28ced369f584c4b53e08457249a394066be/policyengine_us-2.2.5-py3-none-any.whl"
       },
       "never_modelled_columns": [
         "ACTC_CRD",
@@ -514,7 +514,7 @@
         "tax_unit_support_channel",
         "tax_unit_support_clone_index"
       ],
-      "policyengine_version": "6.25.0",
+      "policyengine_version": "6.25.2",
       "release": "microcosm-us-2024-local",
       "sample": {
         "method": "sha256_rank_v1",

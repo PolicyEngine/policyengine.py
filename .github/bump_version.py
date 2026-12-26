@@ -1,12 +1,16 @@
 """Infer semver bump from towncrier fragment types and update version."""
 
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 SEMVER_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# A release branch sets this to its major.minor series, such as "6.25", so its
+# versions stay in that series: the repository's highest tags are main's.
+RELEASE_SERIES_VARIABLE = "POLICYENGINE_RELEASE_SERIES"
 
 
 def parse_version(version: str) -> tuple[int, int, int]:
@@ -56,14 +60,45 @@ def get_git_tag_versions(repo_root: Path) -> list[str]:
     return versions
 
 
+def get_release_series() -> tuple[int, int] | None:
+    """Read the release branch's major.minor series, or None on main."""
+    value = os.environ.get(RELEASE_SERIES_VARIABLE, "").strip()
+    if not value:
+        return None
+    match = re.fullmatch(r"(\d+)\.(\d+)", value)
+    if not match:
+        print(
+            f"{RELEASE_SERIES_VARIABLE} must be a major.minor series such as "
+            f"6.25, not {value!r}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return int(match.group(1)), int(match.group(2))
+
+
 def get_current_version(
     pyproject_path: Path,
     changelog_path: Path,
     repo_root: Path,
+    series: tuple[int, int] | None = None,
 ) -> str:
-    candidates = [get_pyproject_version(pyproject_path)]
+    pyproject_version = get_pyproject_version(pyproject_path)
+    candidates = [pyproject_version]
     candidates.extend(get_changelog_versions(changelog_path))
     candidates.extend(get_git_tag_versions(repo_root))
+    if series is not None:
+        if parse_version(pyproject_version)[:2] != series:
+            print(
+                f"pyproject.toml's version {pyproject_version} is outside the "
+                f"release series {series[0]}.{series[1]}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        candidates = [
+            candidate
+            for candidate in candidates
+            if parse_version(candidate)[:2] == series
+        ]
     return max(candidates, key=parse_version)
 
 
@@ -154,8 +189,17 @@ def main():
     changelog_dir = root / "changelog.d"
     bundle_path = root / "src" / "policyengine" / "data" / "bundle" / "manifest.json"
 
-    current = get_current_version(pyproject, changelog, root)
+    series = get_release_series()
+    current = get_current_version(pyproject, changelog, root, series)
     bump = infer_bump(changelog_dir)
+    if series is not None and bump != "patch":
+        # A minor or major version in this series is one main has published.
+        print(
+            f"The {series[0]}.{series[1]} release series takes patch releases "
+            f"only; the changelog fragments ask for a {bump} release",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     new = bump_version(current, bump)
 
     print(f"Version: {current} -> {new} ({bump})")

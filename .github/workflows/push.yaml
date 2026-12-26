@@ -1,5 +1,12 @@
 # Unified workflow for pushes to main.
 #
+# RELEASE BRANCH COPY (release/6.25.x): this branch starts from the 6.25.2 tag
+# and publishes 6.25 patch releases below main's series, the first on
+# policyengine-us 2.2.5. A push here runs the same jobs as a push to main, except
+# that Versioning keeps the version in the 6.25 series (main's tags are
+# higher), only main deploys the docs and notifies consumers, and only main's
+# GitHub release is marked as the latest.
+#
 # Phase 1 (normal push): Lint + Test → Docs + Versioning
 #   Versioning commits with message "Update package version".
 #   The commit pushes to main, re-triggering this workflow for Phase 2.
@@ -19,6 +26,7 @@ on:
   push:
     branches:
       - main
+      - release/6.25.x
   workflow_dispatch:
 
 permissions:
@@ -87,7 +95,7 @@ jobs:
     name: Deploy documentation
     runs-on: ubuntu-latest
     needs: [Lint, Test]
-    if: github.event.head_commit.message != 'Update package version'
+    if: github.ref_name == 'main' && github.event.head_commit.message != 'Update package version'
     concurrency:
       group: 'pages'
       cancel-in-progress: false
@@ -155,6 +163,9 @@ jobs:
           python scripts/bundle.py check --published-spm --include-tros --strict-tros
           python scripts/release_lock.py
       - name: Build changelog
+        env:
+          # The release branch's next version is a 6.25 patch, not main's.
+          POLICYENGINE_RELEASE_SERIES: ${{ github.ref_name == 'release/6.25.x' && '6.25' || '' }}
         run: pip install yaml-changelog towncrier && make changelog
       - name: Generate derived bundle metadata
         run: python scripts/bundle.py generate
@@ -216,6 +227,16 @@ jobs:
           python scripts/release_lock.py
       - name: Publish a git tag
         run: ".github/publish-git-tag.sh"
+      - name: Check that the version's tag names this commit
+        # publish-git-tag.sh ignores a failed push. Without its own tag, or
+        # with a tag of that name on another commit, nothing is uploaded.
+        run: |
+          VERSION=$(python .github/fetch_version.py)
+          TAGGED=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" | tail -n 1 | cut -f 1)
+          if [[ "$TAGGED" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $VERSION names '${TAGGED:-no commit}', not $GITHUB_SHA."
+            exit 1
+          fi
       - name: Build package
         run: python -m build
       - name: Smoke-test the built wheel
@@ -244,10 +265,13 @@ jobs:
       - name: Create GitHub Release
         run: |
           VERSION=$(python .github/fetch_version.py)
+          # --verify-tag: publish-git-tag.sh ignores a failed tag push, and
+          # without it gh would tag the default branch's newest commit.
           gh release create "$VERSION" \
+            --verify-tag \
             --title "v$VERSION" \
-            --notes "See [CHANGELOG.md](https://github.com/PolicyEngine/policyengine.py/blob/main/CHANGELOG.md) for details." \
-            --latest \
+            --notes "See [CHANGELOG.md](https://github.com/PolicyEngine/policyengine.py/blob/${{ github.ref_name }}/CHANGELOG.md) for details." \
+            --latest=${{ github.ref_name == 'main' }} \
             "release-assets/policyengine-bundle-$VERSION.json" \
             "release-assets/policyengine-bundle-$VERSION.constraints.txt" \
             "release-assets/policyengine-bundle-$VERSION.citation.txt" \
@@ -258,6 +282,9 @@ jobs:
     name: Open consumer update PRs
     runs-on: ubuntu-latest
     needs: [Publish]
+    # API v1 and the simulation service move to a release branch's version by
+    # hand, so the release branch notifies nobody.
+    if: github.ref_name == 'main'
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6

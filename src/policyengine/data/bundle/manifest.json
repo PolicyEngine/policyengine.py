@@ -147,7 +147,7 @@
         "built_with_model_version": "2.2.1",
         "certified_by": "policyengine.py bundle certification",
         "certified_for_core_version": "3.43.0",
-        "certified_for_model_version": "2.2.3",
+        "certified_for_model_version": "2.2.5",
         "compatibility_basis": "compatibility_checked_exact_pair",
         "core_binding": "certified",
         "data_build_id": "populace-us-2024-spm-20260915"
@@ -245,9 +245,9 @@
       "default_dataset_uri": "hf://policyengine/populace-us/releases/microcosm-us-2024-national/populace-us-2024-spm-20260915/populace_us_2024.h5@0ff35303e4e5c10bf1cfb2da8f65c83d7dfa9ab3",
       "model_package": {
         "name": "policyengine-us",
-        "sha256": "5ad424c82535f7bdc03f615e673035bb839f1eb2ecdf55dd2eaee68f9198d35a",
-        "version": "2.2.3",
-        "wheel_url": "https://files.pythonhosted.org/packages/b2/d6/1dc660c43ab27c602eed5a8340ecbb7d474ebc7376018445aac05e00da4b/policyengine_us-2.2.3-py3-none-any.whl"
+        "sha256": "000bf0094c644d32110f2331dca35400301b9c176e3368ca76af8ef9d9920e39",
+        "version": "2.2.5",
+        "wheel_url": "https://files.pythonhosted.org/packages/b7/f1/739972e17fb9f2129ff44f27e28ced369f584c4b53e08457249a394066be/policyengine_us-2.2.5-py3-none-any.whl"
       },
       "policyengine_version": "6.25.2",
       "region_datasets": {
@@ -385,10 +385,10 @@
     "policyengine-us": {
       "country": "us",
       "import_name": "policyengine_us",
-      "install_requirement": "policyengine-us==2.2.3",
+      "install_requirement": "policyengine-us==2.2.5",
       "name": "policyengine-us",
       "role": "country_model",
-      "version": "2.2.3"
+      "version": "2.2.5"
     },
     "spm-calculator": {
       "country": "us",
