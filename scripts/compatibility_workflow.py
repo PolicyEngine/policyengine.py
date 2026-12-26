@@ -5,7 +5,9 @@
 Fridays, and by hand for a named model or core version. It checks each
 country's newest model release (the model check) and the newest
 ``policyengine-core`` release against both countries' pinned builds and model
-versions (the core check). It uses five commands:
+versions (the core check). A scheduled run makes one core check that also moves
+both countries, to the versions ``scripts/core_approval.py`` chose. The workflow
+uses five commands of this script:
 
 ``plan``
     For each country, choose the model version to check: the newest
@@ -27,6 +29,9 @@ versions (the core check). It uses five commands:
     a country release that needs another core version.
     A failed core lookup is named ``core`` in ``unplanned``, and the model
     checks still run. ``--check models`` or ``--check core`` plans one kind.
+    ``--core-entry`` is the core check that ``core_approval.py choose`` chose
+    from the versions that passed the approval tests. The workflow always
+    passes it, and ``--check combined`` needs it.
     A run started by hand from a branch other than main (``--ref``) plans one
     check, of that branch's pins, and names that branch, so a pass is
     committed there and opens no pull request.
@@ -81,7 +86,7 @@ MAIN_BRANCH = "main"
 ISSUE_TITLE = "Model compatibility check failed: {label}"
 CORE_PACKAGE = "policyengine-core"
 CORE_ISSUE_TITLE = "policyengine-core compatibility check failed"
-CHECKS = ("all", "models", "core")
+CHECKS = ("combined", "all", "models", "core")
 #: Each country's pins the core check names in its branch, in this order.
 CORE_BRANCH_PINS = ("national_build", "local_area_build", "model_version")
 OUTCOMES = ("passed", "failed", "cancelled")
@@ -545,9 +550,19 @@ def newest_pypi_version(package: str) -> str:
 
 
 def pull_request_exists(repository: str, branch: str) -> bool:
-    """Whether any pull request, open or closed, comes from ``branch``.
+    """Whether any pull request, open or closed, comes from ``branch``."""
 
-    ``head=<owner>:<branch>`` lists only this repository's pull requests, so
+    return _has_pull_request(repository, branch, state="all")
+
+
+def pull_request_is_open(repository: str, branch: str) -> bool:
+    """Whether an open pull request comes from ``branch``."""
+
+    return _has_pull_request(repository, branch, state="open")
+
+
+def _has_pull_request(repository: str, branch: str, *, state: str) -> bool:
+    """``head=<owner>:<branch>`` lists only this repository's pull requests, so
     a fork's branch with the same name never counts.
     """
 
@@ -562,7 +577,7 @@ def pull_request_exists(repository: str, branch: str) -> bool:
             "-f",
             f"head={owner}:{branch}",
             "-f",
-            "state=all",
+            f"state={state}",
             "--jq",
             "length",
         ],
@@ -931,6 +946,30 @@ def _core_moves(entry: Mapping[str, Any]) -> str:
     return f"{sentence}; {_joined(kept)}." if kept else f"{sentence}."
 
 
+def _approval_lines(approval: Mapping[str, Any]) -> list[str]:
+    """What the core approval tests said, for the pull request body."""
+
+    lines = [
+        "",
+        "# Core approval tests",
+        "",
+        f"policyengine-uk's {approval['tests']} core approval tests passed on "
+        "these versions. policyengine-us has none.",
+    ]
+    if approval["held_back"]:
+        lines += [
+            "",
+            "Newer core versions did not pass:",
+            "",
+            "| Core | Why not |",
+            "|---|---|",
+        ]
+        for held in approval["held_back"]:
+            why = " ".join(held["why"].split()).replace("|", "\\|")
+            lines.append(f"| {held['core_version']} | {why} |")
+    return lines
+
+
 def core_pull_request_body(entry: Mapping[str, Any], bodies: Mapping[str, str]) -> str:
     """The core check's pull request body: a header naming the versions that
     move and the six pins, then each country's ``certify-build`` body."""
@@ -954,6 +993,8 @@ def core_pull_request_body(entry: Mapping[str, Any], bodies: Mapping[str, str]) 
             f"{pinned['national_build']}` | `{pinned['local_area_release']}/"
             f"{pinned['local_area_build']}` |"
         )
+    if "approval" in entry:
+        lines += _approval_lines(entry["approval"])
     for country in COUNTRIES:
         lines += [
             "",
@@ -967,13 +1008,23 @@ def core_pull_request_body(entry: Mapping[str, Any], bodies: Mapping[str, str]) 
 # ── Command line ──────────────────────────────────────────────────────────
 
 
-def _write_outputs(path: Optional[str], outputs: Mapping[str, str]) -> None:
+def write_outputs(path: Optional[str], outputs: Mapping[str, str]) -> None:
     lines = [f"{name}={value}" for name, value in outputs.items()]
     if path:
         with open(path, "a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
     else:
         print("\n".join(lines))
+
+
+def write_summary(summary: str) -> None:
+    """Print ``summary`` and add it to the run's summary page."""
+
+    print(summary, end="")
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as handle:
+            handle.write(summary)
 
 
 def _core_summary(entry: Mapping[str, Any]) -> str:
@@ -1027,7 +1078,16 @@ def _summary(entries: Iterable[Mapping[str, Any]]) -> str:
     return "\n".join(rows) + "\n"
 
 
-def _cmd_plan(args: argparse.Namespace) -> int:
+def checked_plan_options(
+    args: argparse.Namespace,
+) -> tuple[Optional[str], dict[str, str]]:
+    """The branch a run commits to (``None`` on main) and the country versions
+    named for the core check. Options that don't go together are refused."""
+
+    if args.check == "combined" and args.country != "both":
+        raise ValueError(
+            "The combined check covers both countries: leave --country at both."
+        )
     if args.model_version and args.check != "models":
         raise ValueError("A named model version needs --check models.")
     if args.core_version and args.check != "core":
@@ -1051,7 +1111,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             f"{target_branch!r} is protected. Start the run from a pull "
             "request's branch instead."
         )
-    one_check = args.check == "core" or (
+    one_check = args.check in ("combined", "core") or (
         args.check == "models" and args.country != "both"
     )
     if target_branch is not None and not one_check:
@@ -1059,8 +1119,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         # second push would be refused after a long check.
         raise ValueError(
             f"A run on {target_branch!r} makes one certification: choose check "
-            "core, or check models with one country."
+            "combined, check core, or check models with one country."
         )
+    return target_branch, core_model_versions
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    target_branch, core_model_versions = checked_plan_options(args)
     bundle = json.loads(Path(BUNDLE_PATH).read_text())
     countries = list(COUNTRIES) if args.country == "both" else [args.country]
 
@@ -1079,7 +1144,12 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             target_branch=target_branch,
         )
     core = None
-    if args.check in ("all", "core"):
+    if args.core_entry is not None:
+        # core_approval.py chose it, or found nothing to check (null).
+        core = json.loads(args.core_entry)
+    elif args.check == "combined":
+        raise ValueError("The combined check needs --core-entry.")
+    elif args.check in ("all", "core"):
         # Both countries, whichever --country names: one core serves both.
         core = plan_core(
             bundle,
@@ -1094,7 +1164,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     unplanned = [entry["country"] for entry in entries if entry["action"] == "error"]
     if core is not None and core["action"] == "error":
         unplanned.append("core")
-    _write_outputs(
+    write_outputs(
         args.github_output,
         {
             "matrix": json.dumps(to_check, separators=(",", ":"), sort_keys=True),
@@ -1109,14 +1179,10 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             "unplanned": ",".join(unplanned),
         },
     )
-    summary = (_summary(entries) if entries else "") + (
-        ("\n" if entries else "") + _core_summary(core) if core is not None else ""
+    write_summary(
+        (_summary(entries) if entries else "")
+        + (("\n" if entries else "") + _core_summary(core) if core is not None else "")
     )
-    print(summary, end="")
-    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if step_summary:
-        with open(step_summary, "a", encoding="utf-8") as handle:
-            handle.write(summary)
     return 0
 
 
@@ -1126,7 +1192,7 @@ def _cmd_build_checks(args: argparse.Namespace) -> int:
     if entry["opens_pull_request"] and pull_request_exists(
         args.repository, entry["branch"]
     ):
-        _write_outputs(args.github_output, {"certified": "true"})
+        write_outputs(args.github_output, {"certified": "true"})
         print(
             f"{entry['branch']} already has a pull request, so nothing is left to do."
         )
@@ -1147,7 +1213,7 @@ def _cmd_build_checks(args: argparse.Namespace) -> int:
         path.write_text(result + "\n")
     if failed:
         names = ", ".join(failed)
-        _write_outputs(args.github_output, {"failed": names})
+        write_outputs(args.github_output, {"failed": names})
         print(
             f"::error::No passing compatibility check of the {names}. "
             "Its own job in this run says why."
@@ -1155,7 +1221,7 @@ def _cmd_build_checks(args: argparse.Namespace) -> int:
         return 1
     changed = ", ".join(changed_pins(entry, json.loads(Path(BUNDLE_PATH).read_text())))
     if changed:
-        _write_outputs(args.github_output, {"changed_pins": changed})
+        write_outputs(args.github_output, {"changed_pins": changed})
         print(
             f"::error::The bundle's pins changed after this run was planned: {changed}. "
             "Nothing was certified. Start the workflow again."
@@ -1292,6 +1358,46 @@ def _add_outcome_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_plan_options(parser: argparse.ArgumentParser) -> None:
+    """The options that say what a run checks."""
+
+    parser.add_argument(
+        "--check",
+        choices=CHECKS,
+        default="all",
+        help="combined: core and both models together, as scheduled runs do. "
+        "The model checks, the core check, or both of those (all, the default)",
+    )
+    parser.add_argument("--country", choices=("both", *COUNTRIES), default="both")
+    parser.add_argument(
+        "--model-version",
+        help="Check this model version (one country, --check models)",
+    )
+    parser.add_argument("--core-version", help="Check this core version (--check core)")
+    for country in COUNTRIES:
+        parser.add_argument(
+            f"--{country}-model-version",
+            help=f"Move the {COUNTRY_LABELS[country]} model to this version in the "
+            "core check, instead of keeping its pinned one (--check core)",
+        )
+    parser.add_argument(
+        "--ref",
+        default=f"refs/heads/{MAIN_BRANCH}",
+        help="The full name of the branch the run started from (GITHUB_REF). "
+        "Any branch but main takes the result itself, and the run makes one "
+        "check: combined, core, or models with one country",
+    )
+    parser.add_argument(
+        "--ref-protected",
+        choices=("true", "false"),
+        default="false",
+        help="Whether rules protect that branch (GITHUB_REF_PROTECTED). A "
+        "protected branch other than main is refused",
+    )
+    parser.add_argument("--repository", required=True, help="owner/name")
+    parser.add_argument("--github-output", help="Append the outputs to this file")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1299,40 +1405,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     plan = commands.add_parser(
         "plan", help="Choose the model version per country and the core version"
     )
+    add_plan_options(plan)
     plan.add_argument(
-        "--check",
-        choices=CHECKS,
-        default="all",
-        help="The model checks, the core check, or all (the default)",
+        "--core-entry",
+        help="The core check that core_approval.py chose, as JSON, or null for "
+        "none. Without it, the plan chooses the core version itself",
     )
-    plan.add_argument("--country", choices=("both", *COUNTRIES), default="both")
-    plan.add_argument(
-        "--model-version",
-        help="Check this model version (one country, --check models)",
-    )
-    plan.add_argument("--core-version", help="Check this core version (--check core)")
-    for country in COUNTRIES:
-        plan.add_argument(
-            f"--{country}-model-version",
-            help=f"Move the {COUNTRY_LABELS[country]} model to this version in the "
-            "core check, instead of keeping its pinned one (--check core)",
-        )
-    plan.add_argument(
-        "--ref",
-        default=f"refs/heads/{MAIN_BRANCH}",
-        help="The full name of the branch the run started from (GITHUB_REF). "
-        "Any branch but main takes the result itself, and the run makes one "
-        "check: core, or models with one country",
-    )
-    plan.add_argument(
-        "--ref-protected",
-        choices=("true", "false"),
-        default="false",
-        help="Whether rules protect that branch (GITHUB_REF_PROTECTED). A "
-        "protected branch other than main is refused",
-    )
-    plan.add_argument("--repository", required=True, help="owner/name")
-    plan.add_argument("--github-output", help="Append the outputs to this file")
     plan.set_defaults(handler=_cmd_plan)
 
     build_checks = commands.add_parser(
