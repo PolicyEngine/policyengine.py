@@ -1149,13 +1149,16 @@ def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
     assert app_token["uses"].startswith("actions/create-github-app-token@")
     assert app_token["with"]["app-id"] == "${{ secrets.APP_ID }}"
     assert app_token["with"]["private-key"] == "${{ secrets.APP_PRIVATE_KEY }}"
-    assert checkout["with"]["ref"] == "main"
+    # The release branch's copy certifies the commit it is started from, and
+    # so does its plan: a push in between changes neither.
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert steps_of(workflow()["jobs"]["plan"])[0]["with"]["ref"] == "${{ github.sha }}"
     assert pull_request["env"]["GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
     assert pull_request["env"]["BRANCH"] == "${{ matrix.branch }}"
     assert pull_request["id"] == "pull-request"
     assert "--draft" in pull_request["run"]
     assert '--head "$BRANCH"' in pull_request["run"]
-    assert "--base main" in pull_request["run"]
+    assert "--base release/6.25.x" in pull_request["run"]
     # Each run's branch is new: nothing is force-pushed over an earlier run.
     assert "--force" not in pull_request["run"]
     assert 'git push origin "HEAD:refs/heads/$BRANCH"' in pull_request["run"]
@@ -1296,7 +1299,7 @@ def test_the_pull_request_step_commits_the_listed_files_and_pushes_as_the_app(
         f"[commit] [-q] [-m] [{title}]",
         "gh [auth] [setup-git]",
         f"git [push] [origin] [HEAD:refs/heads/{US_BRANCH}]",
-        f"gh [pr] [create] [--draft] [--base] [main] [--head] [{US_BRANCH}] "
+        f"gh [pr] [create] [--draft] [--base] [release/6.25.x] [--head] [{US_BRANCH}] "
         f"[--title] [{title}] [--body-file] [{body}]",
     ]
     assert outputs == "url=https://github.com/PolicyEngine/policyengine.py/pull/901\n"
@@ -1326,8 +1329,10 @@ def test_every_run_records_and_reports_its_result():
     )
     report = step_running(check, "scripts/compatibility_workflow.py report")
 
-    for step in (record, upload, report):
+    for step in (record, upload):
         assert step["if"] == "always()", step.get("name")
+    # A release branch's run leaves main's failure issues alone.
+    assert report["if"] == "always() && github.ref_name == 'main'"
     assert upload["with"]["name"] == "compatibility-${{ matrix.country }}"
     assert report["env"]["GH_TOKEN"] == "${{ github.token }}"
     for step in (record, report):

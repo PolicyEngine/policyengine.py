@@ -11,10 +11,12 @@ The check passes only when all of these hold:
    The build model is read in a throwaway ``uv run`` environment as the
    regional input audit reads it (``regional_input_surface``); the new model
    in the probe's environment.
-3. A 2,000-household sample of each file, drawn as
-   ``compatibility_probe.sample_household_ids`` describes, loads and runs
-   through .py under exactly the new model wheel (verified against PyPI's
-   SHA-256) and core, and every headline variable has a finite, positive
+3. Each file loads through .py under exactly the new model wheel (verified
+   against PyPI's SHA-256) and core: whole, or a part at a time when it is
+   too large for that (``compatibility_parts``).
+4. A 2,000-household sample of each file, drawn as
+   ``compatibility_probe.sample_household_ids`` describes, runs under that
+   model and core, and every headline variable has a finite, positive
    weighted total.
 
 A pass returns a ``CompatibilityRecord``, which ``certify-data
@@ -272,9 +274,10 @@ def _run_probe(
     run: Callable[..., Any], command: list[str], label: str, result_path: Path
 ) -> dict[str, Any]:
     try:
+        # Its output, the progress of a file loaded in parts, is shown as it runs.
         run(
             command,
-            capture_output=True,
+            stderr=subprocess.PIPE,
             text=True,
             check=True,
             env=probe_environment(),

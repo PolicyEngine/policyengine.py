@@ -1,0 +1,1 @@
+Keep Medicaid in 2027 for US adults who fall short of the federal work requirement in the states that put off denials and coverage losses for it, by moving to policyengine-us 2.2.5. Its other rules are those of policyengine-us 2.2.3.

@@ -10,7 +10,10 @@ request.json``) and writes the result to the request's ``result_path``:
 - for each H5 file, its household count, the sampled households' digest and
   the weighted totals of the headline variables over the sample.
 
-The sample is loaded and simulated through .py, as a user's run would be.
+The sample is loaded and simulated through .py, as a user's run would be. A
+file within ``compatibility_parts.PART_BYTES`` is loaded whole and its sample
+drawn from the result. A larger one is loaded a part at a time, and its
+sample run from a file that holds only those households.
 The model-version constructor asks for the bundle's data certificate, which
 names another model while the check runs; inside this process only that
 lookup is replaced (``replace_certificate_lookup``).
@@ -173,8 +176,12 @@ def run_probe(
     load_country: Optional[Callable[[str], tuple[Callable[..., Any], Any]]] = None,
     model_surface: Optional[Callable[[str, str], tuple[list, list, dict]]] = None,
     simulate: Optional[Callable[..., Any]] = None,
+    load_every_part: Optional[Callable[..., None]] = None,
 ) -> dict[str, Any]:
-    """Load and simulate each file's sample under the installed model."""
+    """Load each file and simulate its sample under the installed model."""
+    from policyengine.provenance import compatibility_parts
+
+    load_every_part = load_every_part or compatibility_parts.load_every_part
     load_country = load_country or _load_country
     model_surface = model_surface or _model_surface
     simulate = simulate or _simulate
@@ -188,8 +195,24 @@ def run_probe(
             raise CompatibilityProbeError(
                 f"The probe environment holds {package} {installed}, not {requested}."
             )
+    country = request["country"]
+    in_parts = set()
+    for name, artifact in request["artifacts"].items():
+        source = Path(artifact["path"])
+        parts = compatibility_parts.part_count(source, country)
+        if parts > 1:
+            # Before this process imports the country model, so that the
+            # process loading each part has the machine's memory.
+            load_every_part(
+                source,
+                country,
+                int(artifact["year"]),
+                parts,
+                Path(request["data_folder"]) / name / "parts",
+            )
+            in_parts.add(name)
     variables, inputs, aliases = model_surface(request["model_version"], model_package)
-    create_datasets, model = load_country(request["country"])
+    create_datasets, model = load_country(country)
     headline = list(request["headline_variables"])
     variable_entities = {
         variable: model.get_variable(variable).entity for variable in headline
@@ -199,10 +222,20 @@ def run_probe(
         variables_by_entity.setdefault(entity, []).append(variable)
     artifacts = {}
     for name, artifact in request["artifacts"].items():
+        path = Path(artifact["path"])
+        data_folder = Path(request["data_folder"]) / name
+        household_ids = None
+        if name in in_parts:
+            entities = compatibility_parts.ENTITIES[country]
+            household_ids = compatibility_parts.stored_household_ids(path, entities)
+            sample = sample_household_ids(household_ids, request["sample_size"])
+            sample_path = data_folder / "sample" / path.name
+            compatibility_parts.write_households(path, sample_path, entities, sample)
+            path = sample_path
         created = create_datasets(
-            datasets=[artifact["path"]],
+            datasets=[str(path)],
             years=[int(artifact["year"])],
-            data_folder=str(Path(request["data_folder"]) / name),
+            data_folder=str(data_folder),
             allow_unmanaged=True,
         )
         if len(created) != 1:
@@ -210,8 +243,9 @@ def run_probe(
                 f"{name}: .py created {len(created)} datasets, not one."
             )
         (dataset,) = created.values()
-        household_ids = dataset.data.household["household_id"].tolist()
-        sample = sample_household_ids(household_ids, request["sample_size"])
+        if household_ids is None:
+            household_ids = dataset.data.household["household_id"].tolist()
+            sample = sample_household_ids(household_ids, request["sample_size"])
         output = simulate(dataset, model, sample, variables_by_entity)
         artifacts[name] = {
             "households": len(household_ids),
