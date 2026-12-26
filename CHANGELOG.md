@@ -1,3 +1,10 @@
+## [6.31.5] - 2026-12-26
+
+### Changed
+
+- The UK Budget reform contract and the guides name National Insurance rates and thresholds by their scale paths.
+
+
 ## [6.31.4] - 2026-12-23
 
 ### Fixed
