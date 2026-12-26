@@ -445,7 +445,7 @@ person_df["person_household_id"] = [0, 0, 1]  # Persons 0,1 in household 0
 ### UK common parameters
 ```
 gov.hmrc.income_tax.allowances.personal_allowance.amount
-gov.hmrc.national_insurance.class_1.rates.main
+gov.hmrc.national_insurance.class_1.employee_scale[1].rate
 gov.dwp.universal_credit.means_test.reduction_rate
 gov.dwp.universal_credit.elements.child.first_child
 gov.dwp.child_benefit.amount.first_child

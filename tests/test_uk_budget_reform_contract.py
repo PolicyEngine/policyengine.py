@@ -229,6 +229,24 @@ def test_case_ids_are_unique_and_every_check_has_an_oracle():
         assert case.changes or case.representations, case.id
 
 
+def test_the_contract_names_thresholds_by_their_scale_paths():
+    national_insurance = "gov.hmrc.national_insurance"
+    employee_scale = f"{national_insurance}.class_1.employee_scale"
+    contribution_scale = f"{national_insurance}.class_4.contribution_scale"
+    assert contract.PRIMARY_THRESHOLD == f"{employee_scale}[1].threshold"
+    assert contract.UPPER_EARNINGS_LIMIT == f"{employee_scale}[2].threshold"
+    assert contract.LOWER_PROFITS_LIMIT == f"{contribution_scale}[1].threshold"
+    assert contract.UPPER_PROFITS_LIMIT == f"{contribution_scale}[2].threshold"
+    checked_parameters = {
+        check.name
+        for case in CASES
+        for check in case.checks
+        if check.target == "parameter" and check.name.startswith(national_insurance)
+    }
+    assert checked_parameters
+    assert not {name for name in checked_parameters if ".thresholds." in name}
+
+
 # Status logic, through a fake route.
 
 
@@ -325,9 +343,11 @@ def test_assertion_ids_change_no_verdict():
 
     The fixture holds the rows the runner produced on main 503d4998, before
     rows carried an ``assertion_id``, recorded again for contract 2.0.0
-    (only the extended freeze's checks after 2033-34 changed), for every
-    case and route under fixed fake routes plus focused verdict scenarios
-    (see ``tests/uk_contract_row_scenarios.py``).
+    (only the extended freeze's checks after 2033-34 changed) and for contract
+    2.1.1 (only the names of four National Insurance thresholds, and the fake
+    values made from those names, changed), for every case and route under
+    fixed fake routes plus focused verdict scenarios (see
+    ``tests/uk_contract_row_scenarios.py``).
     """
 
     from pathlib import Path
