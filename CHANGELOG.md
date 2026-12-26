@@ -1,3 +1,40 @@
+## [6.31.4] - 2026-12-23
+
+### Fixed
+
+- Update litellm to 1.103.1 and refresh twelve other locked dependencies to releases that fix known security issues.
+
+
+## [6.31.3] - 2026-12-23
+
+### Fixed
+
+- The US income distribution example counts households with `COUNT` instead of summing `household_weight`, which `Aggregate` weighted a second time. The output docs and agent guides use the variable and filter names that `Aggregate` accepts, and the docs explain how `relative_change_geq` treats a negative baseline.
+
+
+## [6.31.2] - 2026-12-23
+
+### Changed
+
+- Certify the UK populace data release `uk-frs-calibration-attempt-20261219T200441Z-ec078bb0` (microcosm_uk_2024_25, policyengine-uk 3.11.1) into the PolicyEngine bundle manifest.
+- Certify the US populace data release `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z` (microcosm_us_2024, policyengine-us 2.230.2) into the PolicyEngine bundle manifest. It moves policyengine-core from 3.43.0 to 3.49.22.
+- Tests read the pinned policyengine-core version from `pyproject.toml`, so moving it no longer needs hand edits to them.
+
+
+## [6.31.1] - 2026-12-22
+
+### Fixed
+
+- SUM in `Aggregate` and `ChangeAggregate` divides a group's value equally among its members when it maps the value to another entity, instead of copying the full value to every unit. A filtered SUM adds the shares of the units that pass. MEAN, COUNT and filters keep full values. Both classes can now map a variable other than an ID to people when the person table has a column of the same name, such as the UK's `universal_credit`.
+
+
+## [6.31.0] - 2026-12-22
+
+### Added
+
+- Each `Parameter` now has `period`: the period its value is for, such as "year" or "month", as written in the parameter's own `period` metadata in the country package, including metadata copied down from a node marked `propagate_metadata_to_children`. It is `None` when the parameter's metadata has no `period`, even if a node or scale above it states one.
+
+
 ## [6.30.0] - 2026-12-22
 
 ### Added
