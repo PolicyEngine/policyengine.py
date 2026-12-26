@@ -12,9 +12,12 @@ A merge into the branch runs the same jobs as a merge into main, except that:
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,3 +90,42 @@ def test_the_github_release_refuses_to_tag_a_commit_it_did_not_publish():
     )
 
     assert "--verify-tag" in release_step["run"]
+
+
+COMMIT, OTHER = "a" * 40, "b" * 40
+TAG = "refs/tags/6.25.3"
+
+
+@pytest.mark.parametrize(
+    ("remote_tags", "uploads"),
+    [
+        (f"{COMMIT}\t{TAG}\n", True),
+        # An annotated tag: its second line names the commit.
+        (f"{OTHER}\t{TAG}\n{COMMIT}\t{TAG}^{{}}\n", True),
+        (f"{OTHER}\t{TAG}\n", False),
+        (f"{COMMIT}\t{TAG}\n{OTHER}\t{TAG}^{{}}\n", False),
+        ("", False),
+    ],
+)
+def test_nothing_is_uploaded_unless_the_versions_tag_names_this_commit(
+    tmp_path, remote_tags, uploads
+):
+    steps = _workflow()["jobs"]["Publish"]["steps"]
+    names = [step.get("name") for step in steps]
+    check = names.index("Check that the version's tag names this commit")
+    assert names.index("Publish a git tag") < check
+    assert check < names.index("Publish a Python distribution to PyPI")
+
+    (tmp_path / "tags").write_text(remote_tags)
+    for name, body in (("git", f"cat {tmp_path}/tags"), ("python", "echo 6.25.3")):
+        program = tmp_path / name
+        program.write_text(f"#!/bin/sh\n{body}\n")
+        program.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", steps[check]["run"]],
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_SHA": COMMIT},
+        capture_output=True,
+        text=True,
+    )
+
+    assert (result.returncode == 0) is uploads, result.stdout + result.stderr

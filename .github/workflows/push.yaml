@@ -227,6 +227,16 @@ jobs:
           python scripts/release_lock.py
       - name: Publish a git tag
         run: ".github/publish-git-tag.sh"
+      - name: Check that the version's tag names this commit
+        # publish-git-tag.sh ignores a failed push. Without its own tag, or
+        # with a tag of that name on another commit, nothing is uploaded.
+        run: |
+          VERSION=$(python .github/fetch_version.py)
+          TAGGED=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" | tail -n 1 | cut -f 1)
+          if [[ "$TAGGED" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $VERSION names '${TAGGED:-no commit}', not $GITHUB_SHA."
+            exit 1
+          fi
       - name: Build package
         run: python -m build
       - name: Smoke-test the built wheel

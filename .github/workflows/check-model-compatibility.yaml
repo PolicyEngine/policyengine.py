@@ -79,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -122,7 +122,7 @@ jobs:
       # The checkout keeps no token: certify-build runs without one.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       # The US check downloads about 11 GB of builds and certify-build wants
       # 5 GB more free; a GitHub-hosted runner starts with about 14 GB. These

@@ -1149,8 +1149,10 @@ def test_a_pass_opens_a_draft_pull_request_as_the_github_app():
     assert app_token["uses"].startswith("actions/create-github-app-token@")
     assert app_token["with"]["app-id"] == "${{ secrets.APP_ID }}"
     assert app_token["with"]["private-key"] == "${{ secrets.APP_PRIVATE_KEY }}"
-    # The release branch's copy certifies the branch it is started from.
-    assert checkout["with"]["ref"] == "${{ github.ref_name }}"
+    # The release branch's copy certifies the commit it is started from, and
+    # so does its plan: a push in between changes neither.
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert steps_of(workflow()["jobs"]["plan"])[0]["with"]["ref"] == "${{ github.sha }}"
     assert pull_request["env"]["GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
     assert pull_request["env"]["BRANCH"] == "${{ matrix.branch }}"
     assert pull_request["id"] == "pull-request"
