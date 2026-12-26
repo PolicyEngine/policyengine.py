@@ -16,6 +16,7 @@ from policyengine.tax_benefit_models.us.datasets import (
     PolicyEngineUSDataset,
     USYearData,
 )
+from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_reform
 
 
 @pytest.fixture
@@ -190,10 +191,12 @@ def test_real_high_level_reform_and_baseline_share_selection(
     from policyengine.tax_benefit_models.us.model import PolicyEngineUSLatest
 
     tiny_spm_dataset.data.household.drop(columns=["county_fips"], inplace=True)
+    built = []
     configurations = []
     original = PolicyEngineUSLatest._build_simulation_from_dataset
 
     def capture(self, country_simulation, dataset, system):
+        built.append(country_simulation)
         configurations.append(country_simulation.spm_config)
         return original(self, country_simulation, dataset, system)
 
@@ -205,8 +208,9 @@ def test_real_high_level_reform_and_baseline_share_selection(
         policy={"gov.irs.credits.ctc.amount.base[0].amount": 3_000},
     )
     sim.run()
-    assert len(configurations) == 2
-    assert configurations == [sim.spm_config, sim.spm_config]
+    baseline, _ = loaded_current_law_copy_and_reform(built)
+    assert configurations == [sim.spm_config] * len(built)
+    assert baseline.spm_config == sim.spm_config
     assert sim.spm_provenance()["scenario"] == "zero_real"
 
 

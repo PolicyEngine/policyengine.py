@@ -15,6 +15,11 @@ from policyengine.provenance.dataset_materialization import (
 )
 from policyengine.provenance.manifest import get_release_manifest
 from policyengine.tax_benefit_models.common import MicrosimulationModelVersion
+from policyengine.tax_benefit_models.common.current_law_values import (
+    confirm_current_law_values_used,
+    export_current_law_run_values,
+    supply_current_law_run_values,
+)
 from policyengine.tax_benefit_models.common.model_version import (
     build_runtime_dataset_provenance,
 )
@@ -437,12 +442,20 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         legacy_input_renames: dict[str, str] = dict(
             simulation.dataset.metadata.get(RENAMES_RECORD_KEY) or {}
         )
-        if microsim.baseline is not None:
+        # Fill the current-law copy the simulation holds already (one the
+        # policyengine-us constructor built), as the simulation itself is
+        # filled. Never read ``microsim.baseline`` here: with no copy, that
+        # makes core build one from the still-empty simulation, and core then
+        # refuses supplied current-law values. Without a copy, core builds
+        # one only if a read needs it, as a branch holding this simulation's
+        # inputs.
+        existing_copy = _existing_current_law_copy(microsim)
+        if existing_copy is not None:
             legacy_input_renames.update(
                 self._build_simulation_from_dataset(
-                    microsim.baseline,
+                    existing_copy,
                     dataset,
-                    microsim.baseline.tax_benefit_system,
+                    existing_copy.tax_benefit_system,
                 )
             )
         legacy_input_renames.update(
@@ -455,9 +468,13 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             # raw legacy source are set on the simulation and its baseline.
             set_declarations(microsim, legacy_spm.in_memory, [dataset.year])
 
+        # Once every input core compares them with is set: a reform run
+        # paired with a current-law run uses that run's saved values.
+        supply_current_law_run_values(simulation, microsim)
+
+        # ``current_law_system`` names the copy's system without building it.
         input_variables = set(microsim.tax_benefit_system.variables)
-        if microsim.baseline is not None:
-            input_variables.update(microsim.baseline.tax_benefit_system.variables)
+        input_variables.update(microsim.current_law_system.variables)
         output_identity = self._output_cache_identity(
             simulation,
             scoped_tables=scoped_data,
@@ -554,6 +571,8 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
             output_metadata[LEGACY_SPM_RECORD_KEY] = legacy_spm.record.model_copy(
                 update={"model_mode": legacy_spm_mode}
             ).model_dump(mode="json")
+        export_current_law_run_values(simulation, microsim)
+        confirm_current_law_values_used(simulation, microsim)
         simulation.output_dataset = PolicyEngineUSDataset(
             id=simulation.id,
             name=dataset.name,
@@ -755,6 +774,17 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         # ``run`` builds a reform's baseline with its own call to this method.
         migrate_social_security_inputs(microsim, include_baseline=False)
         return renames
+
+
+def _existing_current_law_copy(microsim):
+    """The current-law copy a US simulation holds already, or None.
+
+    A policyengine-us release whose constructor builds the copy registers it
+    as the ``baseline`` branch. Unlike ``microsim.baseline``, this never
+    builds a copy. A copy core built earlier (as the legacy SPM adapter's walk
+    over branches makes it) is returned too.
+    """
+    return microsim.branches.get("baseline")
 
 
 def _us_runtime_versions() -> dict[str, str]:

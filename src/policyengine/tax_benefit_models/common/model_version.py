@@ -515,6 +515,12 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                     "Capital gains response settings changed since this output "
                     "was calculated; run again before saving"
                 )
+        from .current_law_values import (
+            remove_replaced_current_law_values,
+            save_current_law_values,
+        )
+
+        remove_replaced_current_law_values(simulation)
         if serialized_spm is None:
             simulation.output_dataset.save()
         else:
@@ -534,6 +540,9 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                         dtype=h5py.string_dtype("utf-8"),
                     )
                 temporary.replace(destination)
+        # A current-law run asked to store its values saves them beside the
+        # output (see ``current_law_values``).
+        save_current_law_values(simulation)
 
     def load(self, simulation: Simulation) -> None:
         """Rehydrate the simulation's output dataset from disk.
@@ -657,7 +666,24 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
             ):
                 raise StaleOutputError("Saved US simulation changed during loading")
 
+        from .current_law_values import current_law_values_missing
+
+        # A run asked to store its current-law values runs again when its
+        # output was saved without them, or with a file reform runs would
+        # refuse. Checked last, so a run with no saved output still fails on
+        # the missing output file above.
+        if current_law_values_missing(simulation):
+            raise StaleOutputError(
+                "no current-law values that reform runs can use were saved "
+                "with this output"
+            )
+
         simulation.output_dataset = output_dataset
+        # A load runs nothing: no values were supplied, and none were
+        # exported for ``save()``.
+        simulation.current_law_values_supply = None
+        simulation._current_law_values = None
+        simulation._replaces_saved_current_law_values = False
         if self.country_code == "us":
             from policyengine.core.spm import SPMSelection
 

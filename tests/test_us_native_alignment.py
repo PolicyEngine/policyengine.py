@@ -20,6 +20,7 @@ import policyengine as pe
 from policyengine.tax_benefit_models.us.datasets import PolicyEngineUSDataset
 from policyengine.tax_benefit_models.us.model import PolicyEngineUSLatest
 from policyengine.tax_benefit_models.us.spm import resolve_spm_selection
+from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_reform
 
 
 def _assert_unemployment_allocation_uses_source_keys(country, person_ids):
@@ -165,8 +166,11 @@ def test_native_inputs_and_calculated_outputs_align_by_id(
     )
     simulation.run()
     output = simulation.output_dataset.data.entity_data
+    if policy:
+        country_simulations = loaded_current_law_copy_and_reform(country_simulations)
+    else:
+        assert len(country_simulations) == 1
     country = country_simulations[0]
-    assert len(country_simulations) == (2 if policy else 1)
 
     # Query the live country variables, not only IDs copied into the output.
     # Population structure alone leaves these accessors at row IDs or zero.
