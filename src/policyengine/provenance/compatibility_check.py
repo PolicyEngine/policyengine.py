@@ -274,7 +274,7 @@ def _run_probe(
     run: Callable[..., Any], command: list[str], label: str, result_path: Path
 ) -> dict[str, Any]:
     try:
-        # Its output, a line for each part of a large file, is shown as it runs.
+        # Its output, the progress of a file loaded in parts, is shown as it runs.
         run(
             command,
             stderr=subprocess.PIPE,

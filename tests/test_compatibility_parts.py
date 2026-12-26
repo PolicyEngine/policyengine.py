@@ -258,9 +258,43 @@ def test_each_household_is_loaded_in_exactly_one_part(tmp_path):
     )
     # None is much larger than the others, so the limit holds for each.
     assert sorted(len(part) for part in loaded) == [2, 2, 2, 3]
-    assert [result["households"] for result in results] == [len(p) for p in loaded]
+    assert [result["tables"]["/household"].written.rows for result in results] == [
+        len(part) for part in loaded
+    ]
     # The disk holds one part at a time.
     assert [path for path in (tmp_path / "parts").rglob("*") if path.is_file()] == []
+
+
+def test_a_part_shows_its_progress_before_and_after_it_is_loaded(
+    tmp_path, monkeypatch, capsys
+):
+    """A machine that runs out of memory or disk while it loads is lost, and
+    then the log holds only what was shown before."""
+    source = write_us_source(tmp_path / "source.h5")
+    folder = tmp_path / "parts" / "1"
+    free_bytes = iter([98_400_000_000, 95_200_000_000])
+
+    def disk_usage(path):
+        # While the part, and then its year file, take up space.
+        assert path == folder and (folder / "source.h5").is_file()
+        return SimpleNamespace(free=next(free_bytes))
+
+    monkeypatch.setattr(compatibility_parts.shutil, "disk_usage", disk_usage)
+    shown_before_loading = []
+
+    def load_country(country):
+        shown_before_loading.extend(capsys.readouterr().out.splitlines())
+        return reading_loader([]), None
+
+    load_part(part_request(tmp_path, source, 1), load_country=load_country)
+
+    (written,) = shown_before_loading
+    (loaded,) = capsys.readouterr().out.splitlines()
+    assert written.startswith("source.h5, part 1 of 3, 3 households, written: ")
+    assert loaded.startswith("source.h5, part 1 of 3, 3 households, loaded: ")
+    assert "98.4 GB of disk free" in written and "95.2 GB of disk free" in loaded
+    for progress in (written, loaded):
+        assert "GB of memory at most" in progress
 
 
 def test_a_loader_that_changes_household_ids_is_refused(tmp_path):
@@ -292,13 +326,15 @@ def in_this_process(loaded):
     return run
 
 
-def test_every_part_is_loaded_in_a_process_of_its_own(tmp_path, capsys):
+def test_every_part_is_loaded_in_a_process_of_its_own(tmp_path):
     """So the memory one part used is free again for the next."""
     source = write_us_source(tmp_path / "source.h5")
     commands = []
 
     def run(command, **options):
         commands.append(command)
+        # Its progress goes straight to the log, not into this process.
+        assert "stdout" not in options and "capture_output" not in options
         return in_this_process([])(command, **options)
 
     load_every_part(source, "us", 2024, 3, tmp_path / "parts", run=run)
@@ -310,10 +346,6 @@ def test_every_part_is_loaded_in_a_process_of_its_own(tmp_path, capsys):
             "-m",
             "policyengine.provenance.compatibility_parts",
         ]
-    progress = capsys.readouterr().out.splitlines()
-    assert len(progress) == 3
-    assert progress[0].startswith("source.h5: part 1 of 3 loads: 3 households, ")
-    assert "GB of memory" in progress[0]
 
 
 def test_a_part_that_does_not_load_fails_the_check(tmp_path):
