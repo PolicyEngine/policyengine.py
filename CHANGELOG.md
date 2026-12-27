@@ -1,3 +1,10 @@
+## [6.31.6] - 2026-12-27
+
+### Changed
+
+- The scheduled compatibility check now moves policyengine-core, policyengine-us and policyengine-uk together: it takes the newest release of each country package and the newest core version that both accept and that passes policyengine-uk's core approval tests, certifies them, and opens one pull request for all three.
+
+
 ## [6.31.5] - 2026-12-26
 
 ### Changed
