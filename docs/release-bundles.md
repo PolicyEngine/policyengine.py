@@ -659,56 +659,44 @@ The key point is that `staged` and `certified` are different states. A staged ar
 
 The same for the US and the UK:
 
-### A new model release
+### A new policyengine-core, policyengine-us or policyengine-uk release
 
-1. The country model package publishes version `M` to PyPI.
-2. At 06:17 UTC on the next Tuesday or Friday, if `M` is still the newest
-   version on PyPI (a version released and then superseded before the run is
-   not checked automatically; run the workflow by hand for it),
-   `.github/workflows/check-model-compatibility.yaml` runs `certify-build` for
-   `M` on the national and local-area builds the bundle pins: the
-   compatibility check on each build not made with `M`, then certification
-   on its record.
-3. A pass opens a draft pull request from branch
-   `certify/<country>/<national build>/<local-area build>/<model package>-M`; a failure opens or comments on the
-   country's "Model compatibility check failed" issue, and no data rebuild
-   starts.
-4. A person reviews and merges the pull request, and the next
-   `policyengine.py` release ships a runtime bundle certifying the existing
-   builds for `M`. Pull requests for earlier versions stay open, so any
-   version that passed can be chosen.
-
-### A new policyengine-core release
-
-1. `policyengine-core` publishes version `C` to PyPI.
-2. At 06:17 UTC on the next Tuesday or Friday, if `C` is still the newest
-   version on PyPI, the bundle doesn't pin it, and no pull request or branch
-   exists yet for `C` on both countries' current pins,
-   `.github/workflows/check-model-compatibility.yaml` runs `certify-build
-   --core-version C` for the US, then for the UK on top of the US result,
-   each with the model version and the national and local-area builds the
-   bundle pins: the compatibility check on each build, then certification on
-   its record.
-3. When both countries pass, it opens one draft pull request moving the core
-   pin to `C`, from branch `certify/core/policyengine-core-C/<digest of both
-   countries' pinned builds and model versions>`; when either fails, it
+1. The package publishes its new version to PyPI.
+2. At 06:17 UTC on the next Tuesday or Friday,
+   `.github/workflows/check-model-compatibility.yaml` takes the newest
+   `policyengine-us` and `policyengine-uk` releases and lists the
+   `policyengine-core` versions that both accept, from the newest down to the
+   one the bundle pins.
+3. It installs each core version in turn and runs the tests that
+   `policyengine-uk` ships to show that a core version works with it, until one
+   passes. `policyengine-us` has no such tests. No pull request in either
+   country's repository is needed for this.
+4. It runs `certify-build --core-version` with those versions for the US, then
+   for the UK on top of the US result, each on the national and local-area
+   builds the bundle pins: the compatibility check on each build, then
+   certification on its record.
+5. When both countries pass, it opens one draft pull request that moves every
+   pin that changes, from branch
+   `certify/core/policyengine-core-<version>/<digest of both countries' pinned
+   builds and model versions>`. The body names the newer core versions that
+   did not pass the approval tests, and the tests that failed. When no core
+   version passes, or either country fails, the pins stay as they are and it
    opens or comments on the "policyengine-core compatibility check failed"
-   issue, and no data rebuild starts.
-4. A person reviews and merges the pull request, and the next
+   issue. No data rebuild starts.
+6. A person reviews and merges the pull request, and the next
    `policyengine.py` release ships a runtime bundle certifying both
-   countries' existing builds for `C`.
+   countries' existing builds for those versions.
 
-### A country release that needs another core version
+### Versions chosen by hand
 
-A scheduled model check keeps the pinned core, and a scheduled core check
-keeps the pinned model versions, so neither can certify a `policyengine-us`
-or `policyengine-uk` release that needs a core version the bundle doesn't
-pin. A run started by hand can move them together:
+A scheduled run chooses the versions itself. A run started by hand can
+certify a combination that a person names:
 
 1. A person starts `.github/workflows/check-model-compatibility.yaml` with
    `check: core`, the `core_version`, and the version of one or both country
    packages in `us_model_version` and `uk_model_version`.
-2. The run certifies the US builds, then the UK builds on top of the US
+2. The run first runs the approval tests on that combination, and stops when
+   they fail. It then certifies the US builds, then the UK builds on top of the US
    result, each for that core version and the country's named version. A
    country that isn't named keeps its pinned version.
 3. When both countries pass, it opens one draft pull request moving the core

@@ -48,7 +48,10 @@ NEVER_MOVED = {
     ("push.yaml", "Versioning"),
     ("push.yaml", "Publish"),
     ("push.yaml", "NotifyConsumers"),
+    ("check-model-compatibility.yaml", "candidates"),
+    ("check-model-compatibility.yaml", "approve-core"),
     ("check-model-compatibility.yaml", "plan"),
+    ("check-model-compatibility.yaml", "report-unapproved-core"),
     ("check-model-compatibility.yaml", "check"),
     ("check-model-compatibility.yaml", "check-core"),
 }

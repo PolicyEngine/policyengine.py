@@ -217,7 +217,9 @@ the commit that published it; tagged addresses are refused. See the
 [Microcosm certification runbook](engineering/runbooks/microcosm-certification.md)
 for every option, and the data certification skill for what certification
 checks. On Tuesdays and Fridays the `Check model compatibility` workflow does
-this for each country's newest model release and opens a draft pull request.
+this for the newest `policyengine-us` and `policyengine-uk` releases together,
+with the newest `policyengine-core` that works with them, and opens one draft
+pull request.
 
 US state and congressional-district regions, and UK constituency and
 local-authority regions, scope one certified local-area Microcosm dataset with
