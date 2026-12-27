@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import tempfile
 import warnings
@@ -23,6 +24,11 @@ from policyengine.provenance.dataset_materialization import (
     materialize_dataset,
 )
 from policyengine.provenance.manifest import (
+    _annual_selector_name,
+    _artifact_revision,
+    _dataset_for_year,
+    _dataset_years,
+    build_hf_uri,
     dataset_logical_name,
     get_release_manifest,
     resolve_dataset_reference,
@@ -35,6 +41,7 @@ from policyengine.tax_benefit_models.us.legacy_inputs import (
 )
 from policyengine.tax_benefit_models.us.legacy_inputs import (
     RENAMES_RECORD_KEY,
+    _read_json_dataset,
     apply_legacy_input_renames_to_microsimulation,
     check_yearly_periods,
     pending_legacy_input_renames,
@@ -148,37 +155,16 @@ class PolicyEngineUSDataset(Dataset):
             write_record(filepath, legacy_spm_record)
 
     def load(self) -> None:
-        """Load dataset from HDF5 file into this instance."""
-        filepath = self.filepath
-        path = Path(filepath)
-        renames = read_renames_record(path)
-        if renames is not None:
-            self.metadata[RENAMES_RECORD_KEY] = renames
-        # BACKWARD COMPATIBILITY (#597, #598): keep the stored record as it
-        # is, readable or not; runs and loaders judge it (``legacy_spm.record``).
-        legacy_spm_record = read_record_value(path)
-        if isinstance(legacy_spm_record, dict):
-            self.metadata[LEGACY_SPM_RECORD_KEY] = legacy_spm_record
-        elif legacy_spm_record is not _ABSENT_RECORD:
-            self.metadata[LEGACY_SPM_RECORD_KEY] = None
-        else:
-            self.metadata.pop(LEGACY_SPM_RECORD_KEY, None)
-        if _is_policyengine_core_h5(path):
-            self.data = _load_policyengine_core_h5(path, self.year)
-            return
+        """Load dataset from HDF5 file into this instance.
 
-        with pd.HDFStore(filepath, mode="r") as store:
-            data = {entity: store[entity] for entity in US_ENTITY_KEYS}
-        # Native producer files store calibrated household weights. Project
-        # missing weights through membership IDs on these in-memory copies,
-        # before constructing MicroDataFrames; the source HDF remains read-only.
-        _assign_missing_entity_weights(data)
-        self.data = USYearData(
-            **{
-                entity: MicroDataFrame(frame, weights=f"{entity}_weight")
-                for entity, frame in data.items()
-            }
-        )
+        An annual dataset reads its file only after the checks its loader
+        applies (``_validate_annual_hydration``), so one rebuilt from its
+        description, or reloaded, uses no tables its loader would refuse.
+        """
+        path = Path(self.filepath)
+        if self.metadata.get("annual_dataset_family"):
+            _validate_annual_hydration(path, self.year, self.metadata)
+        self.data = _read_us_dataset_file(path, self.year, self.metadata)
 
     def __repr__(self) -> str:
         if self.data is None:
@@ -191,6 +177,41 @@ class PolicyEngineUSDataset(Dataset):
             n_tax_units = len(self.data.tax_unit)
             n_households = len(self.data.household)
             return f"<PolicyEngineUSDataset id={self.id} year={self.year} filepath={self.filepath} people={n_people} marital_units={n_marital_units} families={n_families} spm_units={n_spm_units} tax_units={n_tax_units} households={n_households}>"
+
+
+def _read_us_dataset_file(path: Path, year: int, metadata: dict) -> USYearData:
+    """Read a US dataset file's tables, recording its stored records in ``metadata``.
+
+    Callers check the file first: ``PolicyEngineUSDataset.load()`` for any
+    dataset, ``_annual_dataset`` for the annual loader's own build.
+    """
+    renames = read_renames_record(path)
+    if renames is not None:
+        metadata[RENAMES_RECORD_KEY] = renames
+    # BACKWARD COMPATIBILITY (#597, #598): keep the stored record as it
+    # is, readable or not; runs and loaders judge it (``legacy_spm.record``).
+    legacy_spm_record = read_record_value(path)
+    if isinstance(legacy_spm_record, dict):
+        metadata[LEGACY_SPM_RECORD_KEY] = legacy_spm_record
+    elif legacy_spm_record is not _ABSENT_RECORD:
+        metadata[LEGACY_SPM_RECORD_KEY] = None
+    else:
+        metadata.pop(LEGACY_SPM_RECORD_KEY, None)
+    if _is_policyengine_core_h5(path):
+        return _load_policyengine_core_h5(path, year)
+
+    with pd.HDFStore(path, mode="r") as store:
+        data = {entity: store[entity] for entity in US_ENTITY_KEYS}
+    # Native producer files store calibrated household weights. Project
+    # missing weights through membership IDs on these in-memory copies,
+    # before constructing MicroDataFrames; the source HDF remains read-only.
+    _assign_missing_entity_weights(data)
+    return USYearData(
+        **{
+            entity: MicroDataFrame(frame, weights=f"{entity}_weight")
+            for entity, frame in data.items()
+        }
+    )
 
 
 US_ENTITY_KEYS = (
@@ -407,7 +428,9 @@ def _load_policyengine_core_h5(path: Path, year: int) -> USYearData:
     )
 
 
-def _require_self_contained_hdf5(path: str | Path) -> None:
+def _require_self_contained_hdf5(
+    path: str | Path, label: str = "Native local HDF5"
+) -> None:
     """Refuse HDF5 links or storage that refer to bytes outside the file."""
 
     def check_node(_name, node):
@@ -424,12 +447,297 @@ def _require_self_contained_hdf5(path: str | Path) -> None:
         else:
             return
         if external:
-            raise ValueError("Native local HDF5 must be self-contained")
+            raise ValueError(f"{label} must be self-contained")
 
     if h5py.is_hdf5(path):
         with h5py.File(path, "r") as file:
             check_node("/", file)
             file.visititems(check_node)
+
+
+def _validate_annual_file_year(path: str, year: int) -> None:
+    """Reject a mislabeled producer artifact before any engine interpretation.
+
+    Every annual route calls this first. The certified SHA-256 covers only
+    the file's own bytes, so a link to bytes elsewhere is refused before its
+    year, record or tables are read.
+    """
+    _require_self_contained_hdf5(path, f"Annual dataset {path}")
+    with pd.HDFStore(path, mode="r") as store:
+        if "_time_period" not in store:
+            raise ValueError(f"Annual dataset {path} requires _time_period={year}")
+        stored = store["_time_period"]
+        if len(stored) != 1 or stored.iloc[0] != year:
+            raise ValueError(
+                f"Annual dataset {path} has _time_period={stored.tolist()}, expected {year}"
+            )
+
+
+#: H5 dataset holding, as UTF-8 JSON, the record a projected annual year file
+#: carries of the engine it was materialized for and the series it used.
+ANNUAL_MATERIALIZATION_H5_DATASET = "policyengine_annual_materialization"
+
+#: Relative tolerance for a recorded series value against the installed
+#: engine's. Values are float64 round-tripped through JSON, so equal series
+#: match exactly; the tolerance only absorbs representation noise.
+_SERIES_REL_TOL = 1e-12
+
+
+def _validate_annual_materialization(
+    path: str, year: int, base_year: int
+) -> Optional[dict]:
+    """Refuse a projected year file whose series differ from the installed engine's.
+
+    A family's base-year file is the certified base and carries no record;
+    a declared base that carries one is a projected file and is refused.
+    Every later year file was materialized from that base for a named
+    policyengine-us version, with the uprating series it was solved against:
+    ``totals`` and ``indices``, each ``{parameter path: {year: value}}``, with
+    at least one series between them, canonical year keys and values read as
+    ``parameter("<year>-01-01")``. The file is refused when it carries no
+    readable record, when the record does not describe this year and base or
+    names no series, or when any recorded value differs from the installed
+    engine's baseline value for that path and year, so its values are never
+    read under series they were not built for.
+
+    Returns:
+        The record for a projected year, or ``None`` for the base year.
+    """
+    with h5py.File(path, "r") as file:
+        record = _read_json_dataset(file, ANNUAL_MATERIALIZATION_H5_DATASET)
+    if year == base_year:
+        if record is not _ABSENT_RECORD:
+            raise ValueError(
+                f"Annual base {year} file {path} carries a materialization "
+                f"record ({ANNUAL_MATERIALIZATION_H5_DATASET}), so it is a "
+                "projected file, not a certified base"
+            )
+        return None
+    engine = record.get("engine") if isinstance(record, dict) else None
+    if (
+        not isinstance(record, dict)
+        or not isinstance(engine, dict)
+        or engine.get("package") != "policyengine-us"
+        or not isinstance(engine.get("version"), str)
+        or not engine["version"].strip()
+        or record.get("year") != year
+        or record.get("base_year") != base_year
+        or not isinstance(record.get("totals"), dict)
+        or not isinstance(record.get("indices"), dict)
+        or not (record["totals"] or record["indices"])
+    ):
+        raise ValueError(
+            f"Annual {year} file {path} has no readable materialization record "
+            f"for {year} from base {base_year} "
+            f"({ANNUAL_MATERIALIZATION_H5_DATASET}), so its series cannot be "
+            "checked against the installed engine"
+        )
+    built_for = engine["version"]
+    installed = importlib_metadata.version("policyengine-us")
+    for kind in ("totals", "indices"):
+        for name, values in record[kind].items():
+            from policyengine_core.parameters.operations.get_parameter import (
+                get_parameter,
+            )
+            from policyengine_us.system import system
+
+            if not isinstance(values, dict) or not {
+                str(base_year),
+                str(year),
+            } <= set(values):
+                raise ValueError(
+                    f"Annual {year} file {path} records {kind} series {name!r} "
+                    f"without its {base_year} and {year} values"
+                )
+            try:
+                parameter = get_parameter(system.parameters, name)
+            except ValueError as error:
+                raise ValueError(
+                    f"Annual {year} file {path} was materialized for "
+                    f"policyengine-us {built_for} with series {name!r}, which "
+                    f"the installed policyengine-us {installed} does not have"
+                ) from error
+            for value_year, recorded in values.items():
+                # A finite number under a canonical year key. A key such as
+                # "02025", a boolean, an infinity or an integer too large for
+                # a float is refused here; a string fails the comparison.
+                current = None
+                try:
+                    current = float(parameter(f"{int(value_year)}-01-01"))
+                    matches = (
+                        value_year == str(int(value_year))
+                        and not isinstance(recorded, bool)
+                        and math.isfinite(recorded)
+                        and math.isclose(
+                            current, recorded, rel_tol=_SERIES_REL_TOL, abs_tol=0
+                        )
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    # The engine's value, if read, still goes in the message.
+                    matches = False
+                if not matches:
+                    raise ValueError(
+                        f"Annual {year} file {path} was materialized for "
+                        f"policyengine-us {built_for}: its {kind} series "
+                        f"{name!r} is {recorded!r} in {value_year}, but the "
+                        f"installed policyengine-us {installed} gives {current!r}. "
+                        "Use the engine it was materialized for, or a release "
+                        "materialized for this engine."
+                    )
+    return record
+
+
+def _validate_annual_hydration(path: Path, year: int, metadata: dict) -> None:
+    """Check an annual dataset's file as its loader did, before reading it.
+
+    The file must be the one its recorded pin names (SHA-256), self-contained,
+    labelled with its year, and, for a projected year, carry a record whose
+    series match the installed engine.
+    """
+    references = metadata.get("annual_input_sources") or {}
+    reference = references.get(str(year))
+    if not isinstance(reference, dict):
+        raise ValueError(
+            f"Annual dataset {path} has no recorded pin for {year}, so its "
+            "file cannot be checked"
+        )
+    if sha256_file(path) != reference.get("sha256"):
+        raise ValueError(
+            f"Annual {year} file {path} does not match its recorded SHA-256 "
+            f"({reference.get('sha256')})"
+        )
+    _validate_annual_file_year(str(path), year)
+    _validate_annual_materialization(
+        str(path), year, min(int(input_year) for input_year in references)
+    )
+
+
+def _annual_history_problem(dataset: Any) -> Optional[str]:
+    """Why an annual dataset can neither run nor reuse a saved output, if so.
+
+    ``run()`` and both output caches (in memory and on disk) ask this, so no
+    cache serves an output that a fresh run would refuse.
+    """
+    metadata = getattr(dataset, "metadata", None) or {}
+    if not metadata.get("annual_dataset_family"):
+        return None
+    for reference in (metadata.get("annual_input_sources") or {}).values():
+        if legacy_spm_source(reference.get("sha256")) is not None:
+            return "Annual dataset families do not support legacy SPM declarations."
+    return None
+
+
+def _annual_dataset(
+    source: DatasetSource,
+    family: str,
+    year: int,
+    input_sources: Optional[dict] = None,
+    *,
+    base_year: int,
+) -> PolicyEngineUSDataset:
+    if input_sources:
+        _require_annual_pin(source, input_sources.get(str(year)), year)
+    _validate_annual_file_year(source.path, year)
+    _validate_annual_materialization(source.path, year, base_year)
+    identity = hashlib.sha256(
+        json.dumps(
+            {
+                "source": source.source_uri,
+                "sha256": source.bundle_dataset.sha256
+                if source.bundle_dataset is not None
+                else sha256_file(Path(source.path)),
+                "year": year,
+                "annual_input_sources": input_sources or {},
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    metadata = {
+        "annual_dataset_family": family,
+        "annual_input_sources": input_sources or {},
+        **build_runtime_dataset_provenance(
+            source.source_uri, source.path, source.bundle_dataset
+        ),
+    }
+    # The checks above ran on this file, so the tables are read here, once,
+    # rather than by load(), which would repeat them.
+    data = _read_us_dataset_file(Path(source.path), year, metadata)
+    return PolicyEngineUSDataset(
+        id=f"{family}_{year}_{identity}",
+        name=f"{family}-year-{year}",
+        description=f"Certified annual US inputs for {year} from {family}",
+        filepath=source.path,
+        year=year,
+        metadata=metadata,
+        data=data,
+    )
+
+
+def _require_annual_pin(source: DatasetSource, pin: Any, year: int) -> None:
+    """Refuse a materialized bundle file other than the one a year's pin names.
+
+    Materialization checks a bundle file's SHA-256 against the key it fetched;
+    this checks that key's file is the one the family recorded for the year.
+    """
+    if source.bundle_dataset is None:
+        return
+    if (
+        not isinstance(pin, dict)
+        or source.source_uri != pin.get("uri")
+        or source.bundle_dataset.sha256 != pin.get("sha256")
+    ):
+        raise ValueError(
+            f"Annual {year} input {source.source_uri} does not match the pin "
+            f"its family records for {year}"
+        )
+
+
+def _annual_input_sources(manifest, dataset: Optional[str], year: int) -> dict:
+    """Freeze the history pins without fetching any earlier inputs."""
+    return {
+        str(input_year): {
+            "dataset": artifact,
+            "uri": build_hf_uri(
+                reference.repo_id or manifest.data_package.repo_id,
+                reference.path,
+                reference.revision or _artifact_revision(manifest.data_package),
+            ),
+            "sha256": reference.sha256,
+        }
+        for input_year, artifact in _dataset_years(
+            manifest, dataset, include_history=True
+        ).items()
+        if input_year <= year
+        for reference in [manifest.datasets[artifact]]
+    }
+
+
+def _validate_annual_tables(reference: dict, annual: dict, year: int) -> None:
+    for entity, baseline_table in reference.items():
+        baseline_table = pd.DataFrame(baseline_table)
+        annual_table = pd.DataFrame(annual[entity])
+        identifiers = [name for name in baseline_table if name.endswith("_id")]
+        if (
+            not baseline_table.columns.equals(annual_table.columns)
+            or len(baseline_table) != len(annual_table)
+            or not baseline_table[identifiers].equals(annual_table[identifiers])
+        ):
+            raise ValueError(
+                f"Annual {year} {entity} schema, rows or IDs differ from the source year"
+            )
+
+
+def _derived_cache_identity() -> dict:
+    from .spm import resolve_spm_selection
+
+    return {
+        # 2: annual year files are checked against the engine's series.
+        "format": 2,
+        "model": _runtime_policyengine_us_metadata(),
+        "core": importlib_metadata.version("policyengine-core"),
+        "wrapper": importlib_metadata.version("policyengine"),
+        "spm": resolve_spm_selection(),
+    }
 
 
 def create_datasets(
@@ -452,7 +760,8 @@ def create_datasets(
         data_folder: Directory to save the dataset files
 
     Returns:
-        Datasets keyed by artifact filename stem and year.
+        Datasets keyed by artifact filename stem and year. An annual family's
+        are keyed by the family's bundle key and year.
     """
     from policyengine_us import Microsimulation
 
@@ -461,7 +770,32 @@ def create_datasets(
 
     dataset_requests: list[Optional[str]] = datasets or [None]
     result = {}
+    manifest = get_release_manifest("us")
     for dataset in dataset_requests:
+        annual_years = _dataset_years(manifest, dataset)
+        if annual_years:
+            # Every selector of a family (its key, an alias, its URI) shares
+            # one result key: the key the bundle stores.
+            family = _annual_selector_name(manifest, dataset)
+            for year in years:
+                _dataset_for_year(manifest, dataset, year)
+                source = materialize_dataset(
+                    "us",
+                    dataset,
+                    year=year,
+                    allow_unmanaged=allow_unmanaged,
+                    data_dir=Path(data_folder),
+                )
+                result[f"{family}_{year}"] = _annual_dataset(
+                    source,
+                    family,
+                    year,
+                    input_sources=_annual_input_sources(manifest, dataset, year),
+                    base_year=min(
+                        _dataset_years(manifest, dataset, include_history=True)
+                    ),
+                )
+            continue
         # A bundle URI supplied by a region registry selects the same source
         # as its logical name.
         selection = dataset
@@ -802,6 +1136,10 @@ def load_datasets(
     WIC take-up draw. The error says why, and names the renames the file may
     lack when its register is the reason.
 
+    An annual family has no year files. Its pinned source files are
+    materialized as ``create_datasets`` does, and any not yet cached are
+    fetched.
+
     Args:
         datasets: US bundle selectors, including supported aliases, Hugging
             Face references, or local source paths
@@ -809,11 +1147,20 @@ def load_datasets(
         data_folder: Directory containing the dataset files
 
     Returns:
-        Datasets keyed by artifact filename stem and year.
+        Datasets keyed by artifact filename stem and year. An annual family's
+        are keyed by the family's bundle key and year.
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
     result = {}
+    manifest = get_release_manifest("us")
     for dataset in datasets:
+        if _dataset_years(manifest, dataset):
+            result.update(
+                create_datasets(
+                    datasets=[dataset], years=years, data_folder=data_folder
+                )
+            )
+            continue
         dataset_stem, identity = _year_file_request(
             dataset, data_folder, allow_local=True
         )
@@ -1425,6 +1772,17 @@ def load_managed_long_term_datasets(
                 f"Managed long-term dataset {key!r} is missing a sha256 in "
                 "the bundled US release manifest."
             )
+        # An annual family member loads only through its family, which
+        # checks its year and materialization record.
+        if any(
+            key in family.values()
+            for family in (getattr(manifest, "dataset_years", None) or {}).values()
+        ):
+            raise ValueError(
+                f"{key!r} is an annual dataset family member, not a long-term "
+                f"dataset; load it with ensure_datasets(datasets=[{key!r}], "
+                f"years=[{year}])"
+            )
         source = materialize_dataset(
             "us",
             key,
@@ -1506,9 +1864,34 @@ def ensure_datasets(
         data_folder: Directory containing or to save the dataset files
 
     Returns:
-        Datasets keyed by artifact filename stem and year.
+        Datasets keyed by artifact filename stem and year. An annual family's
+        are keyed by the family's bundle key and year.
     """
     datasets = datasets or [get_release_manifest("us").default_dataset]
+
+    manifest = get_release_manifest("us")
+    if any(_dataset_years(manifest, dataset) for dataset in datasets):
+        result = {}
+        for dataset in datasets:
+            if _dataset_years(manifest, dataset):
+                result.update(
+                    create_datasets(
+                        datasets=[dataset],
+                        years=years,
+                        data_folder=data_folder,
+                        allow_unmanaged=allow_unmanaged,
+                    )
+                )
+            else:
+                result.update(
+                    ensure_datasets(
+                        datasets=[dataset],
+                        years=years,
+                        data_folder=data_folder,
+                        allow_unmanaged=allow_unmanaged,
+                    )
+                )
+        return result
 
     # Check that every year file exists and is current. A year file cut
     # under another register of renamed stored inputs may have lost one, so
