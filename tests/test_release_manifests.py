@@ -48,13 +48,13 @@ POLICYENGINE_VERSION = re.search(
 ).group(1)
 #: The one policyengine-core release both country models install with.
 PINNED_CORE_VERSION = pinned_core_version()
-US_MODEL_VERSION = "2.230.2"
+US_MODEL_VERSION = "2.276.19"
 US_BUILT_WITH_MODEL_VERSION = "2.145.3"
 US_DATA_RELEASE_VERSION = "0.1.0"
 US_DATA_RELEASE_ID = "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z"
 # populace-us publishes builds in their own release folders, read at the
 # commit that published them.
-US_DATA_RELEASE_REVISION = "2155df16b8cae2c30b30000355835a3a2d2c2a19"
+US_DATA_RELEASE_REVISION = "dcff49e3a8b66b8c016ea94b096eb42059882d8e"
 US_DATA_RELEASE_FOLDER = f"releases/microcosm-us-2024-national/{US_DATA_RELEASE_ID}"
 US_DATA_RELEASE_PATH = f"{US_DATA_RELEASE_FOLDER}/release_manifest.json"
 US_DATA_ARTIFACT_REVISION = US_DATA_RELEASE_REVISION
@@ -81,7 +81,7 @@ US_LOCAL_AREA_RELEASE_ID = (
 US_LOCAL_AREA_SHA256 = (
     "c5c2f642e63c8e77ad958f60b8d6915401a396cd6d53c4d3e4f13c36ea243cc9"
 )
-US_LOCAL_AREA_REVISION = "931efd6c3015bc8a5b24480608fde9c47ce5d003"
+US_LOCAL_AREA_REVISION = "7a5b6532fec7b2d70729f8fc343e421d2ec096bd"
 US_LOCAL_AREA_PATH = (
     f"releases/microcosm-us-2024-local/{US_LOCAL_AREA_RELEASE_ID}/"
     "microcosm_us_2024_acs_local.h5"
