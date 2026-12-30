@@ -152,3 +152,39 @@ def test_us_programs_entities_match_model_metadata():
         assert program_name in us_latest.variables_by_name, (
             f"{program_name} is not defined in the US model"
         )
+
+
+@pytest.mark.parametrize("program", ["employee_payroll_tax", "eitc"])
+@pytest.mark.parametrize(
+    "before,after,increases,decreases",
+    [
+        (800, 800, 0, 0),
+        (800, 1600, 2, 0),
+        (800, 0, 0, 2),
+        (0, 0.01, 2, 0),
+        (0.01, 0, 0, 2),
+        (0, 0.009, 0, 0),
+        (0.009, 0, 0, 0),
+    ],
+)
+def test_weighted_winners_and_losers(
+    tmp_path, program, before, after, increases, decreases
+):
+    baseline = _make_us_output_simulation(tmp_path, "baseline", 1.0)
+    reform = _make_us_output_simulation(tmp_path, "reform", 1.0)
+    baseline.output_dataset.data.tax_unit[program] = [0.0, before]
+    reform.output_dataset.data.tax_unit[program] = [0.0, after]
+    is_tax = program == "employee_payroll_tax"
+    stats = ProgramStatistics(
+        baseline_simulation=baseline,
+        reform_simulation=reform,
+        program_name=program,
+        entity="tax_unit",
+        is_tax=is_tax,
+    )
+    stats.run()
+    assert stats.baseline_total == 2 * before
+    assert stats.reform_total == 2 * after
+    assert stats.change == 2 * (after - before)
+    assert stats.winners == (decreases if is_tax else increases)
+    assert stats.losers == (increases if is_tax else decreases)

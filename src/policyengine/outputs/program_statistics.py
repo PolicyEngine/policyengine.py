@@ -82,25 +82,28 @@ class ProgramStatistics(Output):
         reform_count.run()
 
         # Winners and losers
-        winners = ChangeAggregate(
+        increases = ChangeAggregate(
             baseline_simulation=self.baseline_simulation,
             reform_simulation=self.reform_simulation,
             variable=self.program_name,
             aggregate_type=ChangeAggregateType.COUNT,
             entity=self.entity,
-            change_geq=0.01 if not self.is_tax else -0.01,
+            change_geq=0.01,
         )
-        winners.run()
+        increases.run()
 
-        losers = ChangeAggregate(
+        decreases = ChangeAggregate(
             baseline_simulation=self.baseline_simulation,
             reform_simulation=self.reform_simulation,
             variable=self.program_name,
             aggregate_type=ChangeAggregateType.COUNT,
             entity=self.entity,
-            change_leq=-0.01 if not self.is_tax else 0.01,
+            change_leq=-0.01,
         )
-        losers.run()
+        decreases.run()
+        winners, losers = (
+            (decreases, increases) if self.is_tax else (increases, decreases)
+        )
 
         # Populate results
         self.baseline_total = float(baseline_total.result)
