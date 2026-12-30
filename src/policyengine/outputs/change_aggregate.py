@@ -1,6 +1,8 @@
 from enum import Enum
 from typing import Any, Optional
 
+import numpy as np
+import pandas as pd
 from microdf import MicroSeries
 
 from policyengine.core import Output, Simulation
@@ -16,6 +18,26 @@ class ChangeAggregateType(str, Enum):
     COUNT = "count"
     SUM = "sum"
     MEAN = "mean"
+
+
+def _reform_positions(baseline: Any, reform: Any, entity: str) -> np.ndarray:
+    """Find each baseline unit in the reform, independently of table order."""
+    key = f"{entity}_id"
+    if key in baseline.columns and key in reform.columns:
+        before = pd.Index(baseline[key].array)
+        after = pd.Index(reform[key].array)
+    elif key not in baseline.columns and key not in reform.columns:
+        # Custom tables without ID columns use their existing row labels.
+        before, after = baseline.index, reform.index
+    else:
+        raise ValueError(f"Both simulations must provide {key}")
+    for ids in (before, after):
+        if ids.hasnans or not ids.is_unique:
+            raise ValueError(f"ChangeAggregate requires unique, non-null {key} values")
+    positions = np.asarray(after.get_indexer(before))
+    if len(before) != len(after) or (positions < 0).any():
+        raise ValueError(f"Baseline and reform must have the same {key} values")
+    return positions
 
 
 class ChangeAggregate(Output):
@@ -144,13 +166,20 @@ class ChangeAggregate(Output):
             baseline_series = baseline_data[self.variable]
             reform_series = reform_data[self.variable]
 
-        # Calculate change (reform - baseline)
-        change_series = reform_series - baseline_series
+        positions = _reform_positions(baseline_data, reform_data, target_entity)
+
+        def difference(before: MicroSeries, after: MicroSeries) -> MicroSeries:
+            # Apply the same permutation to full values and member shares.
+            return MicroSeries(
+                after.array.take(positions) - before.array,
+                index=before.index,
+                weights=after.weights.array.take(positions),
+            )
+
+        change_series = difference(baseline_series, reform_series)
 
         # Calculate relative change (handling division by zero)
         # Where baseline is 0, relative change is undefined; we'll mask these out if relative filters are used
-        import numpy as np
-
         with np.errstate(divide="ignore", invalid="ignore"):
             relative_change_series = change_series / baseline_series
             relative_change_series = relative_change_series.replace(
@@ -243,7 +272,7 @@ class ChangeAggregate(Output):
                 baseline_shares, reform_shares = self._map_variable(
                     var_obj.entity, target_entity, split=True
                 )
-                filtered_change = (reform_shares - baseline_shares)[mask]
+                filtered_change = difference(baseline_shares, reform_shares)[mask]
             self.result = filtered_change.sum()
         elif self.aggregate_type == ChangeAggregateType.MEAN:
             self.result = filtered_change.mean()

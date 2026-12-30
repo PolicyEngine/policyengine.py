@@ -115,16 +115,30 @@ def map_output_column(
         and variable in getattr(data, person).columns
         and not variable.endswith("_id")
     )
+    source = getattr(data, source_entity)
+    source_id = f"{source_entity}_id"
+    if source_id in source.columns and not source[source_id].is_unique:
+        raise ValueError(f"Mapping {variable} requires unique {source_id} values")
     if divide or renamed:
-        return data.map_to_entity(
+        mapped = data.map_to_entity(
             source_entity,
             target_entity,
-            values=getattr(data, source_entity)[variable].array,
+            values=source[variable].array,
             how="divide" if divide else "sum",
         )
-    return data.map_to_entity(source_entity, target_entity, columns=[variable])[
-        variable
-    ]
+    else:
+        mapped = data.map_to_entity(source_entity, target_entity, columns=[variable])[
+            variable
+        ]
+
+    # The mapper returns rows in target order with fresh integer labels.
+    target = getattr(data, target_entity)
+    if len(mapped) != len(target):
+        raise ValueError(
+            f"Mapping {variable} from {source_entity} to {target_entity} returned "
+            f"{len(mapped)} rows for {len(target)} target rows"
+        )
+    return MicroSeries(mapped.array, index=target.index, weights=mapped.weights.array)
 
 
 class Aggregate(Output):
