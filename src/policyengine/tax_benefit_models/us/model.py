@@ -605,6 +605,9 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
         from policyengine_us.tools.social_security_inputs import (
             migrate_social_security_inputs,
         )
+        from policyengine_us.variables.gov.simulation.behavioral_response_measurements import (
+            PRE_RESPONSE_INPUTS,
+        )
         from spm_calculator.policyengine_adapter import validate_policyengine_inputs
 
         validate_policyengine_inputs(dataset.data.entity_data)
@@ -738,8 +741,18 @@ class PolicyEngineUSLatest(MicrosimulationModelVersion):
                     stored_inputs.append(live_name)
             for column in df.columns:
                 if column not in _POPULATION_ID_COLUMNS and column in system.variables:
-                    microsim.set_input(column, dataset.year, df[column].values)
-                    stored_inputs.append(column)
+                    # The US constructor ran before these inputs arrived. Keep
+                    # the aggregate formulas free to apply behavioral responses.
+                    name = PRE_RESPONSE_INPUTS.get(column, column)
+                    if name != column and name in df:
+                        original = df[column].astype(object)
+                        if not original.equals(df[name].astype(object)):
+                            raise ValueError(
+                                f"{column} and {name} disagree. Supply one input."
+                            )
+                        continue
+                    microsim.set_input(name, dataset.year, df[column].values)
+                    stored_inputs.append(name)
 
         # policyengine-core lists ``input_variables`` only at construction, and
         # this simulation was constructed empty. ``marginal_tax_rate`` (and

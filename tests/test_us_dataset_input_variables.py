@@ -229,7 +229,9 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
         # policyengine-us lists a stored Social Security benefit as a reported
         # amount, which a benefit reform can change.
         stored_inputs = {
-            f"{column}_reported" if column in SOCIAL_SECURITY_BENEFITS else column
+            f"{column}_reported"
+            if column in SOCIAL_SECURITY_BENEFITS
+            else PRE_RESPONSE_NAMES.get(column, column)
             for column in stored_columns
         }
         missing = stored_inputs - set(country_simulation.input_variables)
@@ -297,3 +299,62 @@ def test_across_the_board_reduction_changes_every_stored_social_security_benefit
     for benefit, stored in SOCIAL_SECURITY_BENEFITS.items():
         assert from_situation[benefit] == pytest.approx(0.9 * stored, abs=0.01)
     assert from_dataset == pytest.approx(from_situation, abs=0.01)
+
+
+PRE_RESPONSE_NAMES = {
+    "employment_income": "employment_income_before_lsr",
+    "self_employment_income": "self_employment_income_before_lsr",
+    "sstb_self_employment_income": "sstb_self_employment_income_before_lsr",
+    "weekly_hours_worked": "weekly_hours_worked_before_lsr",
+    "long_term_capital_gains": "long_term_capital_gains_before_response",
+}
+
+
+def test_pre_response_inputs_in_both_arms(built_simulations):
+    amounts = dict(zip(PRE_RESPONSE_NAMES, (39_910, 5000, 2000, 40, 8000), strict=True))
+    canonical = {PRE_RESPONSE_NAMES[key]: value for key, value in amounts.items()}
+    outputs = tuple(amounts)
+    expected = _dataset_person_values({"age": 41, **canonical}, outputs, HIGHER_RATE)
+    actual = _dataset_person_values({"age": 41, **amounts}, outputs, HIGHER_RATE)
+    assert actual == pytest.approx(expected, abs=0.01)
+    assert len(built_simulations) == 4
+    for arm in built_simulations:
+        for alias, name in PRE_RESPONSE_NAMES.items():
+            assert alias not in arm.input_variables
+            assert name in arm.input_variables
+            assert arm.get_array(name, YEAR).tolist() == [amounts[alias]]
+
+
+def test_earnings_response_with_either_column_name():
+    outputs = (
+        "employment_income_before_lsr",
+        "employment_income_behavioral_response",
+        "employment_income",
+    )
+    for name in ("employment_income", "employment_income_before_lsr"):
+        actual = _dataset_person_values(
+            {"age": 41, name: 39_910, "taxable_interest_income": 8500},
+            outputs,
+            HIGHER_RATE_WITH_LABOR_SUPPLY_RESPONSES,
+        )
+        assert actual == pytest.approx(
+            dict(zip(outputs, (39_910, -752.08, 39_157.92), strict=True)), abs=0.01
+        )
+
+
+def test_conflicting_pre_response_inputs():
+    with pytest.raises(
+        ValueError, match="employment_income and employment_income_before_lsr"
+    ):
+        _dataset_person_values(
+            {**WORKER, "employment_income": 1}, ("employment_income",)
+        )
+
+
+def test_matching_pre_response_inputs(built_simulations):
+    _dataset_person_values(
+        {**WORKER, "employment_income": 40_000}, ("employment_income",)
+    )
+    (arm,) = built_simulations
+    assert "employment_income" not in arm.input_variables
+    assert arm.input_variables.count("employment_income_before_lsr") == 1
