@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from policyengine.provenance.dataset_materialization import MaterializedDataset
 
 
-def output_dataset_filepath(simulation: Simulation) -> Path:
+def output_dataset_filepath(simulation: Simulation, *, legacy: bool = False) -> Path:
     """Destination path for a simulation's output dataset.
 
     Sits beside the input dataset's file when it has one. An in-memory input
@@ -65,7 +65,8 @@ def output_dataset_filepath(simulation: Simulation) -> Path:
     parent = (
         Path(input_filepath).parent if input_filepath else Path(tempfile.gettempdir())
     )
-    return parent / (simulation.storage_id + ".h5")
+    key = None if legacy or simulation._legacy_load else simulation.cache_key
+    return parent / ((key or simulation.storage_id) + ".h5")
 
 
 def build_runtime_dataset_provenance(
@@ -528,6 +529,7 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 )
                 output.save()
                 with h5py.File(temporary, "a") as stream:
+                    stream.attrs["policyengine_storage_id"] = simulation.storage_id
                     stream.create_dataset(
                         "policyengine_spm",
                         data=serialized_spm,
@@ -547,6 +549,18 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
 
         receipt = None
         if self.country_code == "us":
+            # An explicit load by run ID can still diagnose a stale request
+            # after its inputs changed. Never scan on the ensure() hot path.
+            if simulation._legacy_load and not Path(filepath).exists():
+                for candidate in Path(filepath).parent.glob("simulation-*.h5"):
+                    try:
+                        with h5py.File(candidate, "r") as stream:
+                            owner = stream.attrs.get("policyengine_storage_id")
+                    except OSError:
+                        continue
+                    if owner == simulation.storage_id:
+                        filepath = str(candidate)
+                        break
             before = Path(filepath).stat()
             from policyengine.core.spm import SPMProvenance
             from policyengine.tax_benefit_models.us.legacy_inputs import (
@@ -605,6 +619,11 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
                 raise StaleOutputError(
                     "Saved US simulation has a missing or different input or runtime identity"
                 )
+            if (
+                simulation._legacy_load
+                and Path(filepath).name != f"{simulation.storage_id}.h5"
+            ):
+                raise StaleOutputError("Saved US simulation request changed")
 
         if self.country_code == "uk":
             from policyengine.tax_benefit_models.uk.datasets import (

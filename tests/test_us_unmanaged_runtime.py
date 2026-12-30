@@ -1134,11 +1134,17 @@ def test_managed_year_replaces_a_same_stem_explicit_local_year(monkeypatch, tmp_
 
 
 def test_saved_us_output_refuses_a_different_runtime(monkeypatch, tmp_path):
+    import shutil
+
     from policyengine.core import Simulation
     from policyengine.core.tax_benefit_model_version import StaleOutputError
     from tests.test_us_legacy_inputs_integration import _saved_run
 
     original = _saved_run(tmp_path, "different-runtime")
+    key = original.cache_key
+    shutil.copy(
+        original.output_dataset.filepath, tmp_path / f"{original.storage_id}.h5"
+    )
     certificate = get_release_manifest("us").certification.model_copy(
         update={"certified_for_model_version": "2.3.0"}
     )
@@ -1157,9 +1163,10 @@ def test_saved_us_output_refuses_a_different_runtime(monkeypatch, tmp_path):
     retry = Simulation(
         id=original.id,
         dataset=original.dataset,
+        extra_variables=original.extra_variables,
         tax_benefit_model_version=us_model.us_latest,
     )
-    assert original.storage_id == retry.storage_id
+    assert key != retry.cache_key
     with pytest.raises(StaleOutputError, match="input or runtime identity"):
         retry.load()
     assert retry.output_dataset is None
@@ -1191,7 +1198,7 @@ def test_memory_cache_misses_same_id_and_spm_with_different_input(tmp_path):
         data = _in_memory_dataset(tmp_path, frames)
         data.id = initial.dataset.id
         changed = new_request(data)
-        assert changed.storage_id == initial.storage_id
+        assert changed.cache_key != initial.cache_key
         changed.ensure()
         assert changed.output_dataset is not initial.output_dataset
         assert changed.output_dataset.data.person["age"].tolist() == [31, 1, 3]
@@ -1355,6 +1362,7 @@ def test_us_output_cache_misses_when_scope_weights_change(
     try:
         initial = request()
         initial.ensure()
+        initial_key = initial.cache_key
         assert weights(initial) == [2.0, 3.0]
 
         with h5py.File(weight_file, "r+") as file:
@@ -1366,7 +1374,7 @@ def test_us_output_cache_misses_when_scope_weights_change(
         if cache == "disk":
             _cache.clear()
         changed = request()
-        assert changed.storage_id == initial.storage_id
+        assert changed.cache_key != initial_key
         changed.ensure()
         assert weights(changed) == weights(fresh)
     finally:

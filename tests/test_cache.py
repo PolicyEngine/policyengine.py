@@ -68,19 +68,19 @@ def test_simulation_cache_hit():
             output_dataset=dataset,
         )
 
-        # Import the cache
-        from policyengine.core.simulation import _cache
-
-        # Manually add to cache (simulating what ensure() does)
-        _cache.add(simulation.id, simulation)
+        _cache = LRUCache()
+        _cache.add(simulation.cache_key, simulation)
 
         # Verify simulation is in cache
-        assert simulation.id in _cache._cache
+        assert simulation.cache_key in _cache._cache
         assert len(_cache) >= 1
 
         # Verify cache returns same object
-        cached_sim = _cache.get(simulation.id)
+        other = Simulation(dataset=dataset, tax_benefit_model_version=uk_latest)
+        cached_sim = _cache.get(other.cache_key)
         assert cached_sim is simulation
+        dataset.data.person.loc[0, "age"] += 1
+        assert _cache.get(other.cache_key) is None
 
         # Clear cache for other tests
         _cache.clear()

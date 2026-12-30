@@ -173,6 +173,16 @@ class PolicyEngineUKLatest(MicrosimulationModelVersion):
     def _dataset_class(self):
         return PolicyEngineUKDataset
 
+    def _matches_cached_output(self, simulation, cached) -> bool:
+        from policyengine.tax_benefit_models.uk.capital_gains_responses import (
+            RECORD_KEY,
+            saved_record_problem,
+            simulation_request,
+        )
+
+        record = cached.output_dataset.metadata.get(RECORD_KEY)
+        return saved_record_problem(record, simulation_request(simulation)) is None
+
     # --- run -------------------------------------------------------------
     def run(self, simulation: "Simulation") -> "Simulation":
         from policyengine_uk import Microsimulation

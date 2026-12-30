@@ -57,7 +57,7 @@ class LRUCache(Generic[T]):
         for threshold in _MEMORY_THRESHOLDS_GB:
             if memory_gb >= threshold and threshold not in _warned_thresholds:
                 logger.warning(
-                    f"Memory usage has reached {memory_gb:.2f}GB (threshold: {threshold}GB). "
+                    f"Process-wide RSS has reached {memory_gb:.2f}GB (threshold: {threshold}GB). "
                     f"Cache contains {len(self._cache)} items."
                 )
                 _warned_thresholds.add(threshold)

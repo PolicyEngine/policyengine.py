@@ -2,15 +2,19 @@ import copy
 import hashlib
 import json
 import logging
+import weakref
+from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional, Union
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from .cache import LRUCache
 from .dataset import Dataset
 from .dynamic import Dynamic
+from .output_cache import output_cache_key
 from .policy import Policy
 from .scoping_strategy import ScopingStrategy
 from .spm import SPMProvenance, SPMSelection
@@ -18,7 +22,15 @@ from .tax_benefit_model_version import StaleOutputError, TaxBenefitModelVersion
 
 logger = logging.getLogger(__name__)
 
-_cache: LRUCache["Simulation"] = LRUCache(max_size=100)
+
+@dataclass
+class _CachedOutput:
+    output: weakref.ReferenceType[Dataset]
+    selection: SPMSelection | None
+    receipt: SPMProvenance | None
+
+
+_cache: LRUCache[_CachedOutput] = LRUCache(max_size=100)
 
 
 class Simulation(BaseModel):
@@ -147,6 +159,29 @@ class Simulation(BaseModel):
                 storage_id += f"-cgr-{digest}"
         return storage_id
 
+    _legacy_load: bool = PrivateAttr(default=False)
+
+    @property
+    def cache_key(self) -> str | None:
+        """Shared output identity, independent of this run's UUID."""
+        return output_cache_key(self)
+
+    def remove_legacy_output(self) -> None:
+        """Delete only this UUID's old output, with its exact settings suffix."""
+        from policyengine.tax_benefit_models.common.model_version import (
+            output_dataset_filepath,
+        )
+
+        if str(UUID(self.id, version=4)) != self.id:
+            raise ValueError("Expected a legacy run UUID")
+        path = output_dataset_filepath(self, legacy=True)
+        if (
+            self.dataset.filepath
+            and path.resolve() == Path(self.dataset.filepath).resolve()
+        ):
+            raise ValueError("Cannot remove the input dataset")
+        path.unlink()
+
     @model_validator(mode="after")
     def _compile_dict_reforms(self) -> "Simulation":
         """Coerce dict ``policy`` / ``dynamic`` inputs into proper objects.
@@ -192,21 +227,25 @@ class Simulation(BaseModel):
         self.tax_benefit_model_version.run(self)
 
     def ensure(self):
-        cache_key = self.storage_id
-        cached_result = _cache.get(cache_key)
-        if cached_result:
-            self.tax_benefit_model_version._validate_cached_output()
-        if cached_result and self.tax_benefit_model_version._matches_cached_output(
-            self, cached_result
-        ):
-            self.output_dataset = cached_result.output_dataset
-            self.spm = cached_result.spm
-            self.spm_receipt = (
-                cached_result.spm_receipt.model_copy(deep=True)
-                if cached_result.spm_receipt is not None
-                else None
-            )
+        cache_key = self.cache_key
+        if cache_key is None:
+            self.run()
+            self.save()
             return
+        cached = _cache.get(cache_key)
+        if cached is not None:
+            self.tax_benefit_model_version._validate_cached_output()
+            output = cached.output()
+            if (
+                output is not None
+                and self.tax_benefit_model_version._matches_cached_output(
+                    self, self.model_copy(update={"output_dataset": output})
+                )
+            ):
+                self.output_dataset = output
+                self.spm = copy.deepcopy(cached.selection)
+                self.spm_receipt = copy.deepcopy(cached.receipt)
+                return
         # Run after leaving the except blocks. An error raised inside one
         # would carry the handled load error as its context, and Python
         # would print the load error's traceback before its own.
@@ -232,19 +271,20 @@ class Simulation(BaseModel):
             self.run()
             self.save()
 
-        if not self.tax_benefit_model_version._should_cache_output():
+        if (
+            self.output_dataset is None
+            or not self.tax_benefit_model_version._should_cache_output()
+        ):
             return
 
         # Cache a snapshot: changing this Simulation's selection then running
         # it again must not overwrite the receipt for an earlier cache key.
         _cache.add(
             cache_key,
-            self.model_copy(
-                update={
-                    "spm_receipt": self.spm_receipt.model_copy(deep=True)
-                    if self.spm_receipt is not None
-                    else None
-                }
+            _CachedOutput(
+                weakref.ref(self.output_dataset),
+                copy.deepcopy(self.spm),
+                copy.deepcopy(self.spm_receipt),
             ),
         )
 
@@ -254,7 +294,19 @@ class Simulation(BaseModel):
 
     def load(self):
         """Load the simulation's output dataset."""
-        self.tax_benefit_model_version.load(self)
+        try:
+            self.tax_benefit_model_version.load(self)
+        except FileNotFoundError:
+            if "id" not in self.model_fields_set or self.cache_key in (
+                None,
+                self.storage_id,
+            ):
+                raise
+            self._legacy_load = True
+            try:
+                self.tax_benefit_model_version.load(self)
+            finally:
+                self._legacy_load = False
 
     def write_run_record(self, directory, **kwargs):
         """Write a citable, offline-verifiable run record directory.

@@ -16,6 +16,7 @@ import pytest
 from pydantic import Field
 
 from policyengine.core import (
+    Dataset,
     Simulation,
     StaleOutputError,
     TaxBenefitModel,
@@ -49,6 +50,7 @@ class ScriptedModelVersion(TaxBenefitModelVersion):
         self.calls.append("run")
         if self.run_error is not None:
             raise self.run_error
+        simulation.output_dataset = Dataset(name="scripted", description="", year=2026)
         return simulation
 
     def save(self, simulation):
@@ -183,7 +185,7 @@ def test_preemption_during_the_load_propagates_without_a_run():
 
     assert caught.value is interruption
     assert simulation.tax_benefit_model_version.calls == ["load"]
-    assert _cache.get(simulation.id) is None
+    assert _cache.get(simulation.cache_key) is None
 
 
 def test_ensure_uses_the_cached_result_of_an_earlier_run():
@@ -209,7 +211,7 @@ def test_ensure_caches_nothing_when_the_run_or_save_fails(failing_step):
     with pytest.raises(RuntimeError, match=f"{failing_step} failed"):
         simulation.ensure()
 
-    assert _cache.get(simulation.id) is None
+    assert _cache.get(simulation.cache_key) is None
 
 
 def test_ensure_logs_nothing_when_no_output_is_saved(caplog):

@@ -32,6 +32,18 @@ total_snap.result
 
 `Simulation.ensure()` loads a cached result if one exists, or runs and caches on miss. Call `Simulation.run()` explicitly if you want to bypass the cache. A UK simulation's explicit capital gains response settings are part of its cache and saved-output identity; see [The UK capital gains realisation response](#the-uk-capital-gains-realisation-response).
 
+Each run keeps its own `id`. Equivalent requests in the same data directory
+share a `cache_key` and a `simulation-<digest>.h5` output across processes.
+The key covers model and data versions, input tables, year, reforms, scope,
+requested variables and measurement settings. The in-memory cache holds
+weak references to outputs. Once callers release them, the next request
+loads the saved file. Treat shared results as read-only.
+
+To recover an older UUID output, supply the original `id`, input and settings
+and call `simulation.load()` explicitly. After checking that the file is
+obsolete, `simulation.remove_legacy_output()` deletes that UUID's file with
+the matching settings suffix. It never sweeps the directory.
+
 ### Canonical US SPM settings and provenance
 
 The coordinated canonical SPM integration resolves measurement settings from
@@ -341,9 +353,8 @@ records the response it applied, read after every reform and modifier.
     elasticity. It is `null` with a release that doesn't report it.
 - **Modifiers.** Changes a simulation modifier makes aren't listed under
   `request`, as run records don't describe modifiers. `resolved` reflects them.
-  Neither the `storage_id` nor `Simulation.load()` sees them, so two
-  simulations with the same `id` whose modifiers set the response differently
-  share a saved output. Give such simulations different ids.
+  For callable modifiers, `ensure()` recalculates and saves by run ID.
+  Use distinct IDs because explicit `load()` cannot identify Python behavior.
 - **Identity.** A simulation with explicit settings adds `-cgr-<digest>` to its
   `storage_id`, so its cache entry and saved output are kept apart from runs
   with other settings. The digest covers each setting as given, including
