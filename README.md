@@ -47,12 +47,9 @@ import policyengine as pe
 from policyengine.core import Simulation
 from policyengine.outputs.aggregate import Aggregate, AggregateType
 
-datasets = pe.uk.ensure_datasets(
-    datasets=["enhanced_frs_2023_24"],
-    years=[2026],
-    data_folder="./data",
-)
-dataset = datasets["enhanced_frs_2023_24_2026"]
+# With no dataset named, this loads the release's default UK data
+datasets = pe.uk.ensure_datasets(years=[2026], data_folder="./data")
+dataset = next(iter(datasets.values()))
 
 simulation = Simulation(dataset=dataset, tax_benefit_model_version=pe.uk.model)
 simulation.run()
@@ -93,16 +90,15 @@ before running UK population examples. To download the raw `.h5` file directly, 
 
 ### As a library
 
-```bash
-pip install policyengine
-```
-
-This installs both UK and US country models. To install only one:
+Name the country models you want:
 
 ```bash
-pip install policyengine[uk]    # UK model only
-pip install policyengine[us]    # US model only
+pip install "policyengine[us,uk]"  # both country models
+pip install "policyengine[uk]"     # UK model only
+pip install "policyengine[us]"     # US model only
 ```
+
+`pip install policyengine` on its own installs neither model.
 
 For a certified package-plus-dataset bundle, use the bundle installer as the
 single setup command:
@@ -143,9 +139,9 @@ uv pip install -e .[dev]        # install with dev dependencies (pytest, ruff, m
 
 | Configuration | Install | Use case |
 |---------------|---------|----------|
-| **Library user** | `pip install policyengine` | Using the package in your own code |
-| **UK only** | `pip install policyengine[uk]` | Only need UK simulations |
-| **US only** | `pip install policyengine[us]` | Only need US simulations |
+| **Both countries** | `pip install "policyengine[us,uk]"` | Using the package in your own code |
+| **UK only** | `pip install "policyengine[uk]"` | Only need UK simulations |
+| **US only** | `pip install "policyengine[us]"` | Only need US simulations |
 | **Certified bundle** | `uvx --from policyengine policyengine bundle install` | Reproducible model-plus-data setup |
 | **Developer** | `uv pip install -e .[dev]` | Contributing to the package |
 
