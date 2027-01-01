@@ -234,12 +234,34 @@ class MicrosimulationModelVersion(TaxBenefitModelVersion):
 
     # --- Shared loading helpers ------------------------------------------
     def _populate_entities(self, system) -> None:
-        """Copy the entities and basic inputs the country package declares."""
+        """Copy the entities and basic inputs the country package declares.
+
+        Each entity's ``is_person`` and ``is_root`` flags are policyengine-core's
+        own. A root entity, such as a population of firms, has no members and is
+        neither the person entity nor a group. policyengine-core before root
+        entities has no ``is_root`` flag, so its entities publish ``False``.
+
+        Raises:
+            ValueError: unless exactly one entity is a person entity. A country
+                package must declare any other population without members as a
+                root entity (``build_entity(..., is_root=True)``), not as a
+                second person entity.
+        """
+        persons = [entity.key for entity in system.entities if entity.is_person]
+        if len(persons) != 1:
+            package = getattr(self, "package_name", "") or "The country package"
+            raise ValueError(
+                f"{package} declares {len(persons)} person entities "
+                f"({', '.join(persons) or 'none'}); a country model has exactly "
+                "one. Declare any other population without members as a root "
+                "entity with build_entity(..., is_root=True)."
+            )
         self.entities = [
             Entity(
                 key=core_entity.key,
                 plural=core_entity.plural,
                 is_person=bool(core_entity.is_person),
+                is_root=bool(getattr(core_entity, "is_root", False)),
             )
             for core_entity in system.entities
         ]
