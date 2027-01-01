@@ -2606,9 +2606,9 @@ requires-dist = [
     { name = "policyengine-core", marker = "extra == 'models'", specifier = "==3.64.1" },
     { name = "policyengine-core", marker = "extra == 'uk'", specifier = "==3.64.1" },
     { name = "policyengine-core", marker = "extra == 'us'", specifier = "==3.64.1" },
-    { name = "policyengine-uk", marker = "extra == 'dev'", specifier = "==3.11.1" },
-    { name = "policyengine-uk", marker = "extra == 'models'", specifier = "==3.11.1" },
-    { name = "policyengine-uk", marker = "extra == 'uk'", specifier = "==3.11.1" },
+    { name = "policyengine-uk", marker = "extra == 'dev'", specifier = "==3.35.24" },
+    { name = "policyengine-uk", marker = "extra == 'models'", specifier = "==3.35.24" },
+    { name = "policyengine-uk", marker = "extra == 'uk'", specifier = "==3.35.24" },
     { name = "policyengine-us", marker = "extra == 'dev'", specifier = "==2.301.28" },
     { name = "policyengine-us", marker = "extra == 'models'", specifier = "==2.301.28" },
     { name = "policyengine-us", marker = "extra == 'us'", specifier = "==2.301.28" },
@@ -2658,7 +2658,7 @@ wheels = [
 
 [[package]]
 name = "policyengine-uk"
-version = "3.11.1"
+version = "3.35.24"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "microdf-python" },
@@ -2666,9 +2666,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "tables" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7e/f7/0b51d1f3c525addc3f2a4946782158e2bccb369b0795a4a06326a3914917/policyengine_uk-3.11.1.tar.gz", hash = "sha256:75c320153c7b121ab14d35bfe78b696374b95fafa16b8e854b29b3e614585fa9", size = 5902594, upload-time = "2026-12-21T21:31:42.862Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/b6/855eeb1553de1860e9579a232ef7263907f1bf51ad4299e9b9f65ea6f3c5/policyengine_uk-3.35.24.tar.gz", hash = "sha256:c4acf483d9a9118dc73930dc6fc3941224230e2e3ace0a4a9f8831d278fb49ba", size = 7815502, upload-time = "2027-01-01T06:00:19.641Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/18/8c531699c10da14105745a11b547683fe558bc11b1f5b96de9fb0db2f336/policyengine_uk-3.11.1-py3-none-any.whl", hash = "sha256:5c46882ca9aadea5639175c81f7b103980d7c9e145975958e314021392d91782", size = 8216343, upload-time = "2026-12-21T21:31:40.076Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/b2/c6d5a6dd877c6b291cfca0600624471092f0b1071509a0b7e6209f4ac347/policyengine_uk-3.35.24-py3-none-any.whl", hash = "sha256:d46df8df52c1655218d9bdf7077c6a40bbb0ca14e2c6d70b9a7749e3f60e8429", size = 10958530, upload-time = "2027-01-01T06:00:15.043Z" },
 ]
 
 [[package]]

@@ -45,12 +45,12 @@ graph = [
 models = [
     "policyengine-core==3.64.1",
     "policyengine-us==2.301.28",
-    "policyengine-uk==3.11.1",
+    "policyengine-uk==3.35.24",
     "spm-calculator==1.1.0",
 ]
 uk = [
     "policyengine-core==3.64.1",
-    "policyengine-uk==3.11.1",
+    "policyengine-uk==3.35.24",
 ]
 us = [
     "policyengine-core==3.64.1",
@@ -76,7 +76,7 @@ dev = [
     "rfc8785>=0.1.4",
     "policyengine-core==3.64.1",
     "policyengine-us==2.301.28",
-    "policyengine-uk==3.11.1",
+    "policyengine-uk==3.35.24",
     "spm-calculator==1.1.0",
 ]
 
