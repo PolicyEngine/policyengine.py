@@ -39,6 +39,7 @@ from policyengine.tax_benefit_models.us.datasets import (  # noqa: E402
 from policyengine.tax_benefit_models.us.model import (  # noqa: E402
     PolicyEngineUSLatest,
 )
+from tests.fixtures.us_current_law_copy import loaded_current_law_copy_and_reform  # noqa: E402
 
 YEAR = 2026
 NORTH_CAROLINA_STATE_FIPS = 37
@@ -206,8 +207,7 @@ def test_reform_and_baseline_list_every_stored_dataset_column_as_an_input(
     )
     simulation.run()
 
-    baseline, reform = built_simulations
-    assert baseline is reform.baseline
+    baseline, reform = loaded_current_law_copy_and_reform(built_simulations)
     for country_simulation in (baseline, reform):
         variables = country_simulation.tax_benefit_system.variables
         stored_columns = {
@@ -279,8 +279,7 @@ def test_benefit_formula_reform_changes_a_stored_disability_benefit(built_simula
     assert 0 < from_situation[benefit] < DISABLED_WORKER[benefit]
     assert from_dataset[benefit] == pytest.approx(from_situation[benefit], abs=0.01)
     # Under current law the same person keeps the stored benefit.
-    baseline, reform = built_simulations
-    assert baseline is reform.baseline
+    baseline, reform = loaded_current_law_copy_and_reform(built_simulations)
     assert baseline.calculate(benefit, YEAR).tolist() == [DISABLED_WORKER[benefit]]
 
 

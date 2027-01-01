@@ -26,6 +26,7 @@ from .scoping_strategy import ScopingStrategy as ScopingStrategy
 from .scoping_strategy import (
     WeightReplacementStrategy as WeightReplacementStrategy,
 )
+from .simulation import CurrentLawValuesSupply as CurrentLawValuesSupply
 from .simulation import Simulation as Simulation
 from .tax_benefit_model import TaxBenefitModel as TaxBenefitModel
 from .tax_benefit_model_version import StaleOutputError as StaleOutputError
