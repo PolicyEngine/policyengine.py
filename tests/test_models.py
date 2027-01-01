@@ -43,7 +43,7 @@ class TestUKModel:
         assert uk_latest.release_manifest is not None
         assert uk_latest.release_manifest.country_id == "uk"
         assert uk_latest.model_package.name == "policyengine-uk"
-        assert uk_latest.model_package.version == "3.11.1"
+        assert uk_latest.model_package.version == "3.35.24"
         assert uk_latest.data_package.name == "microcosm-data"
         assert uk_latest.data_package.version == "0.1.0"
         assert (
@@ -136,14 +136,14 @@ class TestUSModel:
         assert us_latest.release_manifest is not None
         assert us_latest.release_manifest.country_id == "us"
         assert us_latest.model_package.name == "policyengine-us"
-        assert us_latest.model_package.version == "2.230.2"
+        assert us_latest.model_package.version == "2.301.28"
         assert us_latest.data_package.name == "microcosm-data"
         assert us_latest.data_package.version == "0.1.0"
         assert (
             us_latest.default_dataset_uri
             == "hf://policyengine/populace-us/releases/microcosm-us-2024-national/"
             "populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z/microcosm_us_2024.h5"
-            "@2155df16b8cae2c30b30000355835a3a2d2c2a19"
+            "@dcff49e3a8b66b8c016ea94b096eb42059882d8e"
         )
 
     def test_has_hundreds_of_parameters(self):
