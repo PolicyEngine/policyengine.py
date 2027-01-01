@@ -1,3 +1,10 @@
+## [6.31.7] - 2027-01-01
+
+### Fixed
+
+- README install commands now name the country models, and its UK example loads the release's default data.
+
+
 ## [6.31.6] - 2026-12-27
 
 ### Changed
